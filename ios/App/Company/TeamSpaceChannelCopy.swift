@@ -1,3 +1,4 @@
+import AtumChat
 import Foundation
 
 // Team Space wave 1 (phone): the words of browse, join, create, members, edit,
@@ -95,72 +96,9 @@ extension TeamSpaceCopy {
 enum TeamSpaceWave1Round2Copy {
     static let prefix = "ios.team-space-w1r2.copy."
 
-    static let tables: [String: [String: String]] = [
-        prefix + "settingUp": [
-            "en": "Setting up…", "vi": "Đang thiết lập…", "ja": "準備中…", "zh": "正在设置…", "zh-Hant": "正在設定…",
-        ],
-        prefix + "settingUpChannel": [
-            "en": "You're in. The channel shows in your list as soon as it's ready.",
-            "vi": "Bạn đã vào. Kênh sẽ hiện trong danh sách ngay khi sẵn sàng.",
-            "ja": "参加しました。準備ができ次第、リストに表示されます。",
-            "zh": "你已加入。频道准备好后会出现在你的列表中。",
-            "zh-Hant": "你已加入。頻道準備好後會出現在你的列表中。",
-        ],
-        prefix + "convertToPrivate": [
-            "en": "Convert to private channel", "vi": "Chuyển thành kênh riêng tư",
-            "ja": "プライベートチャンネルに変換", "zh": "转换为私有频道", "zh-Hant": "轉換為私人頻道",
-        ],
-        prefix + "convertToPrivateTitle": [
-            "en": "Convert {0} to a private channel?", "vi": "Chuyển {0} thành kênh riêng tư?",
-            "ja": "{0} をプライベートチャンネルに変換しますか？", "zh": "将 {0} 转换为私有频道？",
-            "zh-Hant": "將 {0} 轉換為私人頻道？",
-        ],
-        prefix + "convertToPrivateBody": [
-            "en": "Members and history stay. After this, people join only when someone adds them.",
-            "vi": "Thành viên và lịch sử được giữ nguyên. Sau đó, chỉ ai được thêm vào mới tham gia được.",
-            "ja": "メンバーと履歴はそのまま残ります。以降は追加された人だけが参加できます。",
-            "zh": "成员和历史记录都会保留。之后只有被添加的人才能加入。",
-            "zh-Hant": "成員和歷史記錄都會保留。之後只有被新增的人才能加入。",
-        ],
-        prefix + "convertToPrivateConfirm": [
-            "en": "Convert", "vi": "Chuyển", "ja": "変換", "zh": "转换", "zh-Hant": "轉換",
-        ],
-        prefix + "convertToPublic": [
-            "en": "Convert to public channel", "vi": "Chuyển thành kênh công khai",
-            "ja": "パブリックチャンネルに変換", "zh": "转换为公开频道", "zh-Hant": "轉換為公開頻道",
-        ],
-        prefix + "convertToPublicTitle": [
-            "en": "Make {0} public?", "vi": "Công khai {0}?", "ja": "{0} を公開しますか？",
-            "zh": "公开 {0}？", "zh-Hant": "公開 {0}？",
-        ],
-        prefix + "convertToPublicBody": [
-            "en": "Anyone in the company can then find and join it. People who join later can read earlier messages, including ones sent while it was private.",
-            "vi": "Sau đó, mọi người trong công ty đều có thể tìm và tham gia. Người tham gia sau có thể đọc tin nhắn trước đó, kể cả tin gửi khi kênh còn riêng tư.",
-            "ja": "会社の誰でも見つけて参加できるようになります。後から参加した人も、プライベートだった間のメッセージを含む過去のメッセージを読めます。",
-            "zh": "之后公司里的任何人都能找到并加入。之后加入的人可以阅读之前的消息，包括频道私有期间发送的消息。",
-            "zh-Hant": "之後公司裡的任何人都能找到並加入。之後加入的人可以閱讀之前的訊息，包括頻道私人期間傳送的訊息。",
-        ],
-        prefix + "convertToPublicConfirm": [
-            "en": "Make public", "vi": "Công khai", "ja": "公開する", "zh": "公开", "zh-Hant": "公開",
-        ],
-        prefix + "groupConvertBody": [
-            "en": "This group becomes a private channel. The person you add can read earlier messages and files.",
-            "vi": "Nhóm này sẽ thành kênh riêng tư. Người bạn thêm có thể đọc tin nhắn và tệp trước đó.",
-            "ja": "このグループはプライベートチャンネルになります。追加した人は過去のメッセージとファイルを読めます。",
-            "zh": "这个群组会变成私有频道。你添加的人可以阅读之前的消息和文件。",
-            "zh-Hant": "這個群組會變成私人頻道。你新增的人可以閱讀之前的訊息和檔案。",
-        ],
-        prefix + "groupConvertSubmit": [
-            "en": "Convert and add", "vi": "Chuyển và thêm", "ja": "変換して追加", "zh": "转换并添加",
-            "zh-Hant": "轉換並新增",
-        ],
-        prefix + "directoryPeople": [
-            "en": "People", "vi": "Mọi người", "ja": "ユーザー", "zh": "用户", "zh-Hant": "使用者",
-        ],
-        prefix + "directoryInvite": [
-            "en": "Invite", "vi": "Mời", "ja": "招待", "zh": "邀请", "zh-Hant": "邀請",
-        ],
-    ]
+    static let tables: [String: [String: String]] = AtumCopyTable.load(
+        named: "TeamSpaceWave1Round2Copy", bundle: AtumCopyTable.resourceBundle
+    ).entries
 }
 
 extension TeamSpaceCopy {

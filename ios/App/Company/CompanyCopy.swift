@@ -173,126 +173,17 @@ struct CompanyCopy {
 /// 2026-10-24 switcher adds `emptyTitle`, `emptyBody` and `creationClosed`) so
 /// the pin replaces them with no wording change. Listed in the session logs.
 enum CompanyPendingCopy {
-    private static let tables: [String: [String: String]] = [
-        "en": [
-            "membersTitle": "Members",
-            "memberStateInvited": "Invited",
-            "memberStateRevoking": "Removing access",
-            "memberStateRemoved": "Removed",
-            "joinAction": "Join",
-            "laterAction": "Not now",
-            "notEncrypted": "Company channels are not end-to-end encrypted",
-            "defaultChannelName": "general",
-            "convergeFailed": "The channel is still being prepared. You can open it when it is ready.",
-            "leavePendingCopy": "Finishing your departure…",
-            "lastAdmin": "Make another person an admin before you leave.",
-            "leaveAction": "Leave company",
-            "leaveTitle": "Leave company?",
-            "leaveBody": "You will not read new messages. Messages you already sent stay visible to everyone.",
-            "leaveReturnBody": "You will not read new messages. Messages you already sent stay visible to everyone. You will need an invite to come back.",
-            "leaveConfirm": "Leave company",
-            "someone": "Someone",
-            "emptyTitle": "Create your company",
-            "emptyBody": "Give your team one place to talk. You can add channels later.",
-            "creationClosed": "Creating companies is not open yet.",
-        ],
-        "vi": [
-            "membersTitle": "Thành viên",
-            "memberStateInvited": "Đang mời",
-            "memberStateRevoking": "Đang gỡ quyền",
-            "memberStateRemoved": "Đã gỡ",
-            "joinAction": "Tham gia",
-            "laterAction": "Để sau",
-            "notEncrypted": "Kênh công ty không mã hóa đầu cuối",
-            "defaultChannelName": "chung",
-            "convergeFailed": "Kênh đang được chuẩn bị. Bạn có thể mở khi kênh sẵn sàng.",
-            "leavePendingCopy": "Đang hoàn tất việc rời công ty…",
-            "lastAdmin": "Hãy chuyển quyền quản trị cho người khác trước khi rời.",
-            "leaveAction": "Rời công ty",
-            "leaveTitle": "Rời công ty?",
-            "leaveBody": "Bạn sẽ không đọc được tin mới. Tin nhắn đã gửi vẫn hiển thị với mọi người.",
-            "leaveReturnBody": "Bạn sẽ không đọc được tin mới. Tin nhắn đã gửi vẫn hiển thị với mọi người. Bạn sẽ cần được mời lại để quay về.",
-            "leaveConfirm": "Rời công ty",
-            "someone": "Một người",
-            "emptyTitle": "Tạo công ty của bạn",
-            "emptyBody": "Cho cả nhóm một nơi chung để trò chuyện. Bạn có thể thêm kênh sau.",
-            "creationClosed": "Hiện chưa mở tạo công ty.",
-        ],
-        "ja": [
-            "membersTitle": "メンバー",
-            "memberStateInvited": "招待中",
-            "memberStateRevoking": "アクセス解除中",
-            "memberStateRemoved": "解除済み",
-            "joinAction": "参加",
-            "laterAction": "後で",
-            "notEncrypted": "会社のチャンネルはエンドツーエンド暗号化されていません",
-            "defaultChannelName": "general",
-            "convergeFailed": "チャンネルを準備しています。準備ができたら開けます。",
-            "leavePendingCopy": "退出を完了しています…",
-            "lastAdmin": "退出する前に他の人を管理者にしてください。",
-            "leaveAction": "会社を退出",
-            "leaveTitle": "会社を退出しますか？",
-            "leaveBody": "新しいメッセージは読めなくなります。すでに送信したメッセージは全員に表示されたままです。",
-            "leaveReturnBody": "新しいメッセージは読めなくなります。すでに送信したメッセージは全員に表示されたままです。戻るには、あらためて招待が必要です。",
-            "leaveConfirm": "会社を退出",
-            "someone": "誰か",
-            "emptyTitle": "会社を作成",
-            "emptyBody": "チームが話せる場所を一つ用意します。チャンネルは後から追加できます。",
-            "creationClosed": "会社の作成はまだ利用できません。",
-        ],
-        "zh": [
-            "membersTitle": "成员",
-            "memberStateInvited": "邀请中",
-            "memberStateRevoking": "正在移除权限",
-            "memberStateRemoved": "已移除",
-            "joinAction": "加入",
-            "laterAction": "稍后",
-            "notEncrypted": "公司频道未进行端到端加密",
-            "defaultChannelName": "general",
-            "convergeFailed": "频道仍在准备中。就绪后即可打开。",
-            "leavePendingCopy": "正在完成退出…",
-            "lastAdmin": "离开前请先将另一位成员设为管理员。",
-            "leaveAction": "离开公司",
-            "leaveTitle": "离开公司？",
-            "leaveBody": "你将无法阅读新消息。已发送的消息仍对所有人可见。",
-            "leaveReturnBody": "你将无法阅读新消息。已发送的消息仍对所有人可见。如需回来，需要再次收到邀请。",
-            "leaveConfirm": "离开公司",
-            "someone": "某人",
-            "emptyTitle": "创建你的公司",
-            "emptyBody": "给团队一个共同的交流空间。之后可以再添加频道。",
-            "creationClosed": "暂未开放创建公司。",
-        ],
-        "zh-Hant": [
-            "membersTitle": "成員",
-            "memberStateInvited": "邀請中",
-            "memberStateRevoking": "正在移除權限",
-            "memberStateRemoved": "已移除",
-            "joinAction": "加入",
-            "laterAction": "稍後",
-            "notEncrypted": "公司頻道未進行端對端加密",
-            "defaultChannelName": "general",
-            "convergeFailed": "頻道仍在準備中。就緒後即可開啟。",
-            "leavePendingCopy": "正在完成退出…",
-            "lastAdmin": "離開前請先將另一位成員設為管理員。",
-            "leaveAction": "離開公司",
-            "leaveTitle": "離開公司？",
-            "leaveBody": "你將無法閱讀新訊息。已傳送的訊息仍對所有人可見。",
-            "leaveReturnBody": "你將無法閱讀新訊息。已傳送的訊息仍對所有人可見。如需回來，需要再次收到邀請。",
-            "leaveConfirm": "離開公司",
-            "someone": "某人",
-            "emptyTitle": "建立你的公司",
-            "emptyBody": "給團隊一個共同的交流空間。之後可以再新增頻道。",
-            "creationClosed": "暫未開放建立公司。",
-        ],
-    ]
+    private static let tables: [String: [String: String]] = AtumCopyTable.load(
+        named: "CompanyPendingCopy", bundle: AtumCopyTable.resourceBundle
+    ).byLocale()
 
     private static func table(_ locale: String) -> [String: String] {
-        tables[locale] ?? tables["en"]!
+        tables[locale] ?? tables["en"] ?? [:]
     }
 
     static func text(_ key: String, locale: String) -> String {
         let name = key.replacingOccurrences(of: "shared.matrix-company-copy.copy.", with: "")
-        return table(locale)[name] ?? tables["en"]![name] ?? name
+        return table(locale)[name] ?? tables["en"]?[name] ?? name
     }
 
     static func openChannel(_ name: String, locale: String) -> String {
