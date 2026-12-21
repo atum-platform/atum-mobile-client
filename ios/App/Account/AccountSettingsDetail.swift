@@ -350,7 +350,9 @@ struct AccountSettingsDetail: View {
         // Desktop's Protons wording while the wallet is read (`protons.checking`),
         // then its wallet-unavailable line. Totals only: never a paid, earned or
         // bonus figure, and never a rate (owner ruling 1).
-        if store.availability == .loading { return copy("desktop.atum.protons.checking") }
+        if store.isWalletLoading {
+            return copy("desktop.atum.protons.checking")
+        }
         return text(.walletUnavailableHelp)
     }
 

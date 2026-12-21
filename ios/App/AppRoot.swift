@@ -1774,6 +1774,7 @@ private struct SignedInShell: View {
         RootTabsHost(shell: shell, account: account)
             .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
             .environment(\.protonTopUp, model.protonTopUp)
+            .environment(\.domainLoadRevision, model.domainLoadRevision)
             // W4-AK2: the place icon beside each assistant's name.
             .environment(\.assistantPlaces, model.assistantPlaceReads)
             .background { ShellRosterObserver(shell: shell) }
@@ -2454,7 +2455,7 @@ private struct StoreTabHost: View {
         StoreScreen(
             design: design,
             store: model.storePresentation(rooms: model.cachedProductRooms()),
-            onRefresh: { await model.refreshProduct() },
+            onRefresh: { await model.refreshStoreSurface() },
             onOpenRoom: { shell.routeFromRootDestination($0) },
             onStartApp: { shell.startAppChat($0) },
             commerce: model.storeCommerce,
@@ -2462,7 +2463,8 @@ private struct StoreTabHost: View {
             onShelfShown: { router.storeShelfShown() },
             onOpenPurchased: { router.openStorePurchased() },
             // RD-1b: Discover's Preferences, Settings › Discover.
-            onOpenPreferences: { router.presentSettings(entrance: .discover) }
+            onOpenPreferences: { router.presentSettings(entrance: .discover) },
+            onAppearLoad: { await model.ensureStoreAndWalletLoaded() }
         )
     }
 }
@@ -2769,7 +2771,9 @@ private struct AccountSheetHost: View {
                       actions: accountActions,
                       store: model.storePresentation(rooms: rooms),
                       storeCommerce: model.storeCommerce,
-                      refreshStore: { await model.refreshProduct() },
+                      refreshStore: { await model.refreshStoreSurface() },
+                      onLoadStore: { await model.ensureStoreAndWalletLoaded() },
+                      onLoadWallet: { force in await model.ensureWalletLoaded(force: force) },
                       openStoreRoom: { roomID in
                           router.dismissAccount()
                           shell.requestRoomOpen(roomID)
