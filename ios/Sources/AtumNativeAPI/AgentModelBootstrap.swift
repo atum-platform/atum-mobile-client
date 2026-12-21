@@ -718,6 +718,19 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                 }
             }
 
+            // Only the standalone registry allows additive device and model fields.
+            private static func closedRows<T: Decodable>(_ c: KeyedDecodingContainer<Field>,
+                                                         _ key: String, fields: Set<String>) throws -> [T] {
+                var rows = try c.nestedUnkeyedContainer(forKey: Field(key))
+                var result: [T] = []
+                while !rows.isAtEnd {
+                    let row = try rows.superDecoder()
+                    try row.openFields().closed(fields)
+                    result.append(try T(from: row))
+                }
+                return result
+            }
+
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: Field.self)
                 let id: String = try c.value("id")
@@ -735,11 +748,13 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                           try c.value("custody", as: String.self) == "device" else {
                         throw ContractViolation.invalidValue
                     }
-                    let devices: [AccountConnectionDevice] = try c.value("devices")
+                    let devices: [AccountConnectionDevice] = try Self.closedRows(
+                        c, "devices", fields: ["deviceServiceId", "displayName", "status", "observedAt"])
                     guard devices.count <= AgentModelBootstrapContract.maxPlanFacts else {
                         throw ContractViolation.invalidValue
                     }
-                    let models: [AccountConnectionModel] = try c.value("models")
+                    let models: [AccountConnectionModel] = try Self.closedRows(
+                        c, "models", fields: ["id", "displayName"])
                     connection = AccountConnection(id: id, kind: .plan, status: status, devices: devices, models: models)
                 case .apiKey:
                     try c.closed(["id", "kind", "provider", "custody", "status", "models", "reach"])
@@ -747,7 +762,8 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                           try c.value("custody", as: String.self) == "cloud" else {
                         throw ContractViolation.invalidValue
                     }
-                    let models: [AccountConnectionModel] = (try c.optional("models")) ?? []
+                    let models: [AccountConnectionModel] = c.contains(Field("models"))
+                        ? try Self.closedRows(c, "models", fields: ["id", "displayName"]) : []
                     connection = AccountConnection(id: id, kind: .apiKey, status: status, models: models)
                 case .integration, .tools, .app, .unknown:
                     throw ContractViolation.invalidValue

@@ -24,27 +24,14 @@ public enum GoogleProposalsContract {
             && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    /// Strict proposal path-segment validator (UUID or safe alphanumeric/dash/underscore
-    /// identifier, 1..128 bytes). Rejects `.`, `..`, `/`, `\`, `%`, `?`, `#`,
-    /// whitespace, and control characters so path injection is impossible.
+    /// Platform accepts only UUID path segments. Never normalize caller input.
     public static func isValidProposalID(_ value: String) -> Bool {
-        (1...128).contains(value.utf8.count)
-            && value.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\z"#, options: .regularExpression) != nil
+        value.utf8.count == 36 && UUID(uuidString: value) != nil
     }
 
-    /// Builds and validates `POST /api/connections/google/proposals/<proposalId>/<action>`.
     public static func actionURL(proposalId: String, action: Action) throws -> URL {
         guard isValidProposalID(proposalId) else { throw GoogleProposalsFailure.invalidProposalID }
-        let expectedPath = baseURL.path + "/" + proposalId + "/" + action.rawValue
-        guard let url = URL(string: baseURL.absoluteString + "/" + proposalId + "/" + action.rawValue),
-              url.scheme == "https",
-              url.host == "api.atumplatform.com",
-              url.path == expectedPath,
-              url.query == nil,
-              url.fragment == nil else {
-            throw GoogleProposalsFailure.invalidProposalID
-        }
-        return url
+        return baseURL.appendingPathComponent(proposalId).appendingPathComponent(action.rawValue)
     }
 
     public static func isApprovedPath(_ path: String) -> Bool {
@@ -124,7 +111,7 @@ public struct GoogleProposalAttachment: Equatable, Hashable, Sendable, Decodable
         let c = try decoder.openFields()
         filename = try c.value("filename")
         mimeType = try c.value("mimeType")
-        size = try GoogleConnectionContract.decodeNonNegativeInt64(from: c, key: "size")
+        size = try c.integer("size")
         sha256 = try c.decodeIfPresent(String.self, forKey: Field("sha256"))
     }
 }
@@ -156,7 +143,7 @@ public struct GoogleProposalForwardedEmail: Equatable, Hashable, Sendable, Decod
         date = try c.value("date")
         subject = try c.value("subject")
         quotePreview = try c.value("quotePreview")
-        quoteLength = try GoogleConnectionContract.decodeNonNegativeInt64(from: c, key: "quoteLength")
+        quoteLength = try c.integer("quoteLength")
         truncated = try c.decodeIfPresent(Bool.self, forKey: Field("truncated")) ?? false
     }
 }
@@ -299,15 +286,11 @@ public struct GoogleProposalDraft: Equatable, Hashable, Sendable, Decodable,
     }
 
     public init(from decoder: Decoder) throws {
+        rawFields = try [String: GoogleJSONValue](from: decoder)
         let c = try decoder.openFields()
-        var fields: [String: GoogleJSONValue] = [:]
-        for key in c.allKeys {
-            fields[key.stringValue] = try c.decode(GoogleJSONValue.self, forKey: key)
-        }
-        rawFields = fields
-        let wireAction = fields["action"]?.stringValue
-        action = wireAction
-        preview = Self.parsePreview(action: wireAction, fields: fields, container: c)
+        action = try c.optional("action")
+        // Never present a partial recipient, attachment or target list as safe to approve.
+        preview = (try? Self.parsePreview(action, c)) ?? .unknown(action: action)
     }
 
     public var description: String {
@@ -316,91 +299,55 @@ public struct GoogleProposalDraft: Equatable, Hashable, Sendable, Decodable,
 
     public var debugDescription: String { description }
 
-    private static func parsePreview(action: String?,
-                                     fields: [String: GoogleJSONValue],
-                                     container: KeyedDecodingContainer<Field>) -> Preview {
+    private static func parsePreview(_ action: String?, _ c: KeyedDecodingContainer<Field>) throws -> Preview {
         switch action {
         case nil, "send_email", "send-email", "create_draft", "update_draft":
-            guard let to = stringArray(fields["to"]),
-                  let subject = fields["subject"]?.stringValue,
-                  let body = fields["body"]?.stringValue else {
-                return .unknown(action: action)
-            }
             let mode: GoogleEmailDraftPreview.Mode = switch action {
             case "create_draft": .createDraft
             case "update_draft": .updateDraft
             default: .sendEmail
             }
-            let attachments = (try? container.decodeIfPresent([GoogleProposalAttachment].self,
-                                                              forKey: Field("attachments"))) ?? []
-            let forwarded = try? container.decodeIfPresent(GoogleProposalForwardedEmail.self,
-                                                           forKey: Field("forwarded"))
-            return .email(GoogleEmailDraftPreview(
+            return .email(try GoogleEmailDraftPreview(
                 mode: mode,
-                sourceId: fields["sourceId"]?.stringValue,
-                draftId: fields["draftId"]?.stringValue,
-                to: to,
-                cc: stringArray(fields["cc"]) ?? [],
-                bcc: stringArray(fields["bcc"]) ?? [],
-                subject: subject,
-                body: body,
-                quote: fields["quote"]?.stringValue,
-                threadId: fields["threadId"]?.stringValue,
-                inReplyTo: fields["inReplyTo"]?.stringValue,
-                forwarded: forwarded,
-                attachments: attachments
+                sourceId: c.optional("sourceId"),
+                draftId: mode == .updateDraft ? c.value("draftId", as: String.self) : c.optional("draftId"),
+                to: c.value("to"),
+                cc: c.optional("cc") ?? [],
+                bcc: c.optional("bcc") ?? [],
+                subject: c.value("subject"),
+                body: c.value("body"),
+                quote: c.optional("quote"),
+                threadId: c.optional("threadId"),
+                inReplyTo: c.optional("inReplyTo"),
+                forwarded: c.optional("forwarded"),
+                attachments: c.optional("attachments") ?? []
             ))
         case "create_event", "create-event", "update_event", "update-event":
-            guard let title = fields["title"]?.stringValue,
-                  let start = fields["start"]?.stringValue,
-                  let end = fields["end"]?.stringValue else {
-                return .unknown(action: action)
-            }
-            let mode: GoogleCalendarEventDraftPreview.Mode =
-                (action == "update_event" || action == "update-event") ? .updateEvent : .createEvent
-            return .calendarEvent(GoogleCalendarEventDraftPreview(
-                mode: mode,
-                sourceId: fields["sourceId"]?.stringValue,
-                eventId: fields["eventId"]?.stringValue,
-                title: title,
-                start: start,
-                end: end,
-                location: fields["location"]?.stringValue,
-                description: fields["description"]?.stringValue
+            let update = action == "update_event" || action == "update-event"
+            return .calendarEvent(try GoogleCalendarEventDraftPreview(
+                mode: update ? .updateEvent : .createEvent,
+                sourceId: c.optional("sourceId"),
+                eventId: update ? c.value("eventId", as: String.self) : c.optional("eventId"),
+                title: c.value("title"),
+                start: c.value("start"),
+                end: c.value("end"),
+                location: c.optional("location"),
+                description: c.optional("description")
             ))
         case "mailbox":
-            guard let operation = fields["operation"]?.stringValue, !operation.isEmpty else {
-                return .unknown(action: action)
-            }
-            return .mailbox(GoogleMailboxDraftPreview(
-                sourceId: fields["sourceId"]?.stringValue,
-                operation: operation,
-                threadId: fields["threadId"]?.stringValue,
-                messageId: fields["messageId"]?.stringValue,
-                labels: stringArray(fields["labels"]) ?? []
+            let operation: String = try c.value("operation")
+            let thread: String? = try c.optional("threadId")
+            let message: String? = try c.optional("messageId")
+            guard !operation.isEmpty, (thread == nil) != (message == nil) else { return .unknown(action: action) }
+            return .mailbox(try GoogleMailboxDraftPreview(
+                sourceId: c.optional("sourceId"), operation: operation, threadId: thread,
+                messageId: message, labels: c.optional("labels") ?? []
             ))
         case "create_label":
-            guard let name = fields["name"]?.stringValue else {
-                return .unknown(action: action)
-            }
-            return .createLabel(GoogleCreateLabelDraftPreview(
-                sourceId: fields["sourceId"]?.stringValue,
-                name: name
-            ))
+            return .createLabel(try GoogleCreateLabelDraftPreview(sourceId: c.optional("sourceId"), name: c.value("name")))
         default:
             return .unknown(action: action)
         }
-    }
-
-    private static func stringArray(_ value: GoogleJSONValue?) -> [String]? {
-        guard case let .array(items)? = value else { return nil }
-        var strings: [String] = []
-        strings.reserveCapacity(items.count)
-        for item in items {
-            guard let str = item.stringValue else { return nil }
-            strings.append(str)
-        }
-        return strings
     }
 }
 
@@ -443,20 +390,14 @@ public struct GoogleWriteProposal: Identifiable, Equatable, Hashable, Sendable, 
             throw ContractViolation.invalidValue
         }
         proposalId = wireProposalId
-        let wireOperationId: String = try c.value("operationId")
-        guard GoogleConnectionContract.isOperationID(wireOperationId) else {
-            throw ContractViolation.invalidValue
-        }
-        operationId = wireOperationId
-        source = try c.decodeIfPresent(String.self, forKey: Field("source"))
-        agent = try c.decodeIfPresent(String.self, forKey: Field("agent"))
-        if let wireRoom = try c.decodeIfPresent(String.self, forKey: Field("room")) {
-            guard source == "work" || !wireRoom.isEmpty else { throw ContractViolation.invalidValue }
-            room = wireRoom
-        } else if source == "work" {
-            room = ""
+        operationId = try c.value("operationId", as: NativeID.self).rawValue
+        source = try c.optional("source")
+        agent = try c.nullable("agent")
+        room = try c.nullable("room") ?? ""
+        if source == "work" {
+            guard agent == nil, room.isEmpty else { throw ContractViolation.invalidValue }
         } else {
-            throw ContractViolation.missingField
+            guard source == nil, agent?.isEmpty == false, !room.isEmpty else { throw ContractViolation.invalidValue }
         }
         draft = try c.value("draft")
         let wireDigest: String = try c.value("digest")
@@ -465,6 +406,7 @@ public struct GoogleWriteProposal: Identifiable, Equatable, Hashable, Sendable, 
         }
         digest = wireDigest
         status = try c.value("status")
+        guard status == .awaitingOwner else { throw ContractViolation.invalidValue }
     }
 }
 
@@ -482,8 +424,8 @@ public struct GoogleProposalsResponse: Equatable, Sendable, Decodable {
         guard decoded.count <= GoogleProposalsContract.maximumProposals else {
             throw ContractViolation.invalidValue
         }
-        var seen = Set<String>()
-        proposals = decoded.filter { seen.insert($0.proposalId).inserted }
+        guard Set(decoded.map(\.proposalId)).count == decoded.count else { throw ContractViolation.invariant }
+        proposals = decoded
     }
 }
 
@@ -584,10 +526,8 @@ extension NativeDomainClient: GoogleProposalsAPI {
     public func googleProposals(
         isCurrent: @escaping NativeDispatchGate = { true }
     ) async throws -> GoogleProposalsResponse {
-        let result = try await googleProposalsHTTP(url: GoogleProposalsContract.baseURL,
-                                                   method: "GET",
-                                                   body: nil,
-                                                   isCurrent: isCurrent)
+        let result = try await googleHTTP(url: GoogleProposalsContract.baseURL, method: "GET",
+                                          body: nil, isCurrent: isCurrent)
         switch result.status {
         case 200:
             do { return try NativeAPI.decode(GoogleProposalsResponse.self, from: result.body) }
@@ -649,7 +589,7 @@ extension NativeDomainClient: GoogleProposalsAPI {
         let body: Data
         do { body = try JSONEncoder().encode(payload) }
         catch { throw GoogleProposalsFailure.invalidRequest }
-        let result = try await googleProposalsHTTP(url: url, method: "POST", body: body, isCurrent: isCurrent)
+        let result = try await googleHTTP(url: url, method: "POST", body: body, isCurrent: isCurrent)
         switch result.status {
         case 200:
             let receipt: GoogleProposalReceipt
@@ -712,6 +652,7 @@ public final class GoogleProposalsStore {
 
     @ObservationIgnored private let client: any GoogleProposalsAPI
     @ObservationIgnored private var refreshSequence: UInt64 = 0
+    @ObservationIgnored private var resolvedDigests: [String: String] = [:]
     @ObservationIgnored private var deliveredKeys: Set<DeliveryKey> = []
     @ObservationIgnored private var inFlightDeliveries: Set<DeliveryKey> = []
 
@@ -739,6 +680,7 @@ public final class GoogleProposalsStore {
         proposals = []
         inFlightDecisions = [:]
         resolvedProposals = [:]
+        resolvedDigests = [:]
         deliveredKeys = []
         inFlightDeliveries = []
         isLoading = false
@@ -760,18 +702,25 @@ public final class GoogleProposalsStore {
     /// Refreshes pending proposals from `GET /api/connections/google/proposals`.
     @discardableResult
     public func refresh() async -> [GoogleWriteProposal]? {
+        guard activeAccountID != nil else { return nil }
         let generation = accountGeneration
         refreshSequence &+= 1
         let sequence = refreshSequence
         isLoading = true
         lastError = nil
-        let gate = dispatchGate(generation: generation)
+        let gate: NativeDispatchGate = { [weak self] in self?.refreshSequence == sequence }
         do {
             let response = try await client.googleProposals(isCurrent: gate)
             guard accountGeneration == generation, refreshSequence == sequence else { return nil }
-            proposals = response.proposals
+            // A list read can have started before a decision or conflict landed.
+            proposals = response.proposals.filter { row in
+                guard row.status == .awaitingOwner, resolvedDigests[row.id] != row.digest else { return false }
+                resolvedProposals[row.id] = nil
+                resolvedDigests[row.id] = nil
+                return true
+            }
             isLoading = false
-            return response.proposals
+            return proposals
         } catch {
             guard accountGeneration == generation, refreshSequence == sequence else { return nil }
             isLoading = false
@@ -782,8 +731,8 @@ public final class GoogleProposalsStore {
 
     /// Idempotently marks a proposal as delivered at most once per `(proposalId, digest)`.
     @discardableResult
-    public func markDelivered(proposalId: String) async -> GoogleProposalDeliveryOutcome {
-        guard let proposal = proposals.first(where: { $0.proposalId == proposalId }) else {
+    public func markDelivered(_ proposal: GoogleWriteProposal) async -> GoogleProposalDeliveryOutcome {
+        guard proposals.contains(proposal) else {
             return .proposalNotFound
         }
         let key = DeliveryKey(proposalId: proposal.proposalId, digest: proposal.digest)
@@ -801,16 +750,16 @@ public final class GoogleProposalsStore {
             )
             guard accountGeneration == generation else { return .cancelled }
             inFlightDeliveries.remove(key)
+            guard proposals.contains(proposal) else { return .cancelled }
             deliveredKeys.insert(key)
             return .delivered(receipt)
         } catch {
             guard accountGeneration == generation else { return .cancelled }
             inFlightDeliveries.remove(key)
+            guard proposals.contains(proposal) else { return .cancelled }
             let failure = Self.classify(error)
             if case let .conflict(statusCode, reason) = failure {
-                deliveredKeys.insert(key)
-                proposals.removeAll { $0.proposalId == proposal.proposalId }
-                resolvedProposals[proposal.proposalId] = .conflict(statusCode: statusCode, reason: reason)
+                resolve(proposal, as: .conflict(statusCode: statusCode, reason: reason))
                 return .conflict(statusCode: statusCode, reason: reason)
             }
             if failure == .cancelled { return .cancelled }
@@ -820,30 +769,38 @@ public final class GoogleProposalsStore {
 
     /// Marks every currently visible proposal for `roomID` as delivered (idempotently).
     public func markDeliveredForRoom(_ roomID: String) async {
-        let targets = proposals(forRoom: roomID)
-        for proposal in targets {
-            _ = await markDelivered(proposalId: proposal.proposalId)
+        let generation = accountGeneration
+        for proposal in proposals(forRoom: roomID) {
+            guard generation == accountGeneration, !Task.isCancelled else { return }
+            await markDelivered(proposal)
         }
     }
 
-    /// Approves `proposalId` with its exact digest, deduplicated per proposal while in flight.
+    /// Always pass the snapshot shown on the card. An ID alone could approve a replacement draft.
     @discardableResult
-    public func approve(proposalId: String) async -> GoogleProposalDecisionOutcome {
-        await decide(proposalId: proposalId, decision: .approve)
+    public func approve(_ proposal: GoogleWriteProposal) async -> GoogleProposalDecisionOutcome {
+        if case .unknown = proposal.draft.preview { return .failed(.invalidRequest) }
+        return await decide(proposal, decision: .approve)
     }
 
-    /// Declines `proposalId` with its exact digest, deduplicated per proposal while in flight.
     @discardableResult
-    public func decline(proposalId: String) async -> GoogleProposalDecisionOutcome {
-        await decide(proposalId: proposalId, decision: .decline)
+    public func decline(_ proposal: GoogleWriteProposal) async -> GoogleProposalDecisionOutcome {
+        await decide(proposal, decision: .decline)
     }
 
-    private func decide(proposalId: String,
+    private func resolve(_ proposal: GoogleWriteProposal, as resolution: GoogleProposalResolution) {
+        proposals.removeAll { $0.id == proposal.id }
+        resolvedDigests[proposal.id] = proposal.digest
+        resolvedProposals[proposal.id] = resolution
+    }
+
+    private func decide(_ proposal: GoogleWriteProposal,
                         decision: GoogleProposalDecision) async -> GoogleProposalDecisionOutcome {
+        let proposalId = proposal.id
         if inFlightDecisions[proposalId] != nil {
             return .alreadyInFlight
         }
-        guard let proposal = proposals.first(where: { $0.proposalId == proposalId }) else {
+        guard proposals.contains(proposal) else {
             return .proposalNotFound
         }
         let generation = accountGeneration
@@ -864,22 +821,26 @@ public final class GoogleProposalsStore {
             }
             guard accountGeneration == generation else { return .cancelled }
             inFlightDecisions.removeValue(forKey: proposalId)
-            proposals.removeAll { $0.proposalId == proposalId }
+            guard !proposals.contains(where: { $0.id == proposalId && $0.digest != proposal.digest }) else {
+                return .cancelled
+            }
             switch decision {
             case .approve:
-                resolvedProposals[proposalId] = .confirmed
+                resolve(proposal, as: .confirmed)
                 return .confirmed(receipt)
             case .decline:
-                resolvedProposals[proposalId] = .declined
+                resolve(proposal, as: .declined)
                 return .declined(receipt)
             }
         } catch {
             guard accountGeneration == generation else { return .cancelled }
             inFlightDecisions.removeValue(forKey: proposalId)
+            guard !proposals.contains(where: { $0.id == proposalId && $0.digest != proposal.digest }) else {
+                return .cancelled
+            }
             let failure = Self.classify(error)
             if case let .conflict(statusCode, reason) = failure {
-                proposals.removeAll { $0.proposalId == proposalId }
-                resolvedProposals[proposalId] = .conflict(statusCode: statusCode, reason: reason)
+                resolve(proposal, as: .conflict(statusCode: statusCode, reason: reason))
                 return .conflict(statusCode: statusCode, reason: reason)
             }
             if failure == .cancelled { return .cancelled }

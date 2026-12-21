@@ -105,6 +105,11 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         """.utf8)
         XCTAssertThrowsError(try NativeAPI.decode(AccountConnections.self, from: badID))
 
+        for id in ["app:a", "app:Upper", "app:a_b", "home_hub:bad_slug", "home_hub:", "codex", "claude-plan"] {
+            let bad = String(decoding: badID, as: UTF8.self).replacingOccurrences(of: "../gbrain", with: id)
+            XCTAssertThrowsError(try NativeAPI.decode(AccountConnections.self, from: Data(bad.utf8)), id)
+        }
+
         // Google projection helpers on AccountConnectionsView.
         let googleRow = AccountConnectionsView.googleRow(decoded)
         XCTAssertEqual(googleRow, AccountGoogleRow(status: .needsAttention, presentInRegistry: true))
@@ -147,7 +152,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
           "approvedAgents": ["11111111-1111-4111-8111-111111111111"],
           "latchState": "open",
           "modelPolicy": { "mode": "google_protected", "providers": ["google"] },
-          "connectedAt": "2026-12-20T09:30:00Z",
+          "connectedAt": 1791100800000,
           "googleEmail": "owner@example.com",
           "reason": null,
           "refusal": null,
@@ -155,13 +160,14 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         }
         """.utf8)
 
+        let connectOperationID = UUID().uuidString.lowercased()
         let connectJSON = Data("""
         {
           "profile": "atum.google-connection/1",
           "state": "authorization_required",
-          "operationId": "op-connect-1",
+          "operationId": "\(connectOperationID)",
           "authorizeUrl": "https://accounts.google.com/o/oauth2/v2/auth?client_id=cid&state=super_secret_state_value&code_challenge=xyz",
-          "expiresAt": "2026-12-21T16:00:00Z"
+          "expiresAt": 1791101400000
         }
         """.utf8)
 
@@ -169,7 +175,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         {
           "profile": "atum.google-connection/1",
           "state": "revoking",
-          "operationId": "op-disconnect-1",
+          "operationId": "20a315b4-c6d7-4e8f-9a0b-1c2d3e4f5a61",
           "revision": 8
         }
         """.utf8)
@@ -186,7 +192,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         XCTAssertEqual(status.latchState, .string("open"))
         XCTAssertEqual(status.modelPolicy?.objectValue?["mode"], .string("google_protected"))
         XCTAssertEqual(status.googleEmail, "owner@example.com")
-        XCTAssertNotNil(status.connectedAtDate)
+        XCTAssertEqual(status.connectedAtDate, Date(timeIntervalSince1970: 1_791_100_800))
         XCTAssertFalse(status.description.contains("owner@example.com"))
         XCTAssertEqual(authCalls, [false, true])
 
@@ -204,7 +210,8 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         let connectRequestID = try NativeID("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
         let auth = try await client.beginGoogleConnection(requestID: connectRequestID)
         XCTAssertEqual(auth.state, .authorizationRequired)
-        XCTAssertEqual(auth.operationId, "op-connect-1")
+        XCTAssertEqual(auth.expiresAtDate, Date(timeIntervalSince1970: 1_791_101_400))
+        XCTAssertEqual(auth.operationId, connectOperationID)
         XCTAssertEqual(auth.authorizeUrl.host, "accounts.google.com")
         // Secret redaction in description & debugDescription
         XCTAssertFalse(auth.description.contains("super_secret_state_value"))
@@ -214,6 +221,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         let connectReq = try XCTUnwrap(GoogleCoreTestURLProtocol.recorded.first)
         XCTAssertEqual(connectReq.method, "POST")
         XCTAssertEqual(connectReq.url.absoluteString, "https://api.atumplatform.com/api/matrix/v1/google/connect")
+        XCTAssertEqual(connectReq.headers["Authorization"], "Bearer fixture-bearer-initial")
         XCTAssertNil(connectReq.headers["Cookie"])
         XCTAssertNil(connectReq.headers["x-atum-principal"])
         let connectBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(connectReq.body)) as? [String: Any])
@@ -229,17 +237,28 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         let disconnected = try await client.disconnectGoogleConnection(requestID: disconnectRequestID,
                                                                        expectedRevision: 7)
         XCTAssertEqual(disconnected.state, .revoking)
-        XCTAssertEqual(disconnected.operationId, "op-disconnect-1")
+        XCTAssertEqual(disconnected.operationId, "20a315b4-c6d7-4e8f-9a0b-1c2d3e4f5a61")
         XCTAssertEqual(disconnected.revision, 8)
 
         let disconnectReq = try XCTUnwrap(GoogleCoreTestURLProtocol.recorded.first)
         XCTAssertEqual(disconnectReq.method, "POST")
         XCTAssertEqual(disconnectReq.url.absoluteString, "https://api.atumplatform.com/api/matrix/v1/google/disconnect")
+        XCTAssertEqual(disconnectReq.headers["Authorization"], "Bearer fixture-bearer-initial")
+        XCTAssertNil(disconnectReq.headers["Cookie"])
+        XCTAssertNil(disconnectReq.headers["x-atum-principal"])
         let disconnectBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(disconnectReq.body)) as? [String: Any])
         XCTAssertEqual(Set(disconnectBody.keys), ["profile", "requestId", "expectedRevision"])
         XCTAssertEqual(disconnectBody["profile"] as? String, "atum.google-connection/1")
         XCTAssertEqual(disconnectBody["requestId"] as? String, "12345678-1234-4123-8123-1234567890ab")
         XCTAssertEqual(disconnectBody["expectedRevision"] as? Int, 7)
+    }
+
+    func testDisconnectRejectsWrongState() {
+        let data = Data("""
+        {"profile":"atum.google-connection/1","state":"ready",
+         "operationId":"20a315b4-c6d7-4e8f-9a0b-1c2d3e4f5a61","revision":8}
+        """.utf8)
+        XCTAssertThrowsError(try NativeAPI.decode(GoogleDisconnectResponse.self, from: data))
     }
 
     func testGoogleConnectionForwardCompatibleStateAndAuthorizeAndCallbackURLValidation() throws {
@@ -264,7 +283,10 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
             URL(string: "https://accounts.google.com/o/oauth2/v2/auth?state=abc")!
         ))
         let rejectedAuthorizeURLs = [
-            "http://accounts.google.com/o/oauth2/v2/auth",
+            "https://accounts.google.com/other?state=abc",
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://accounts.google.com/o/oauth2/v2/auth?state=abc#fragment",
+            "http://accounts.google.com/o/oauth2/v2/auth?state=abc",
             "https://user:pass" + "@accounts.google.com/o/oauth2/v2/auth",
             "https://accounts.google.com:8443/o/oauth2/v2/auth",
             "https://evil.example.com/o/oauth2/v2/auth",
@@ -280,9 +302,9 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
             {
               "profile": "atum.google-connection/1",
               "state": "authorization_required",
-              "operationId": "op-1",
+              "operationId": "20a315b4-c6d7-4e8f-9a0b-1c2d3e4f5a62",
               "authorizeUrl": "\(raw)",
-              "expiresAt": "2026-12-21T16:00:00Z"
+              "expiresAt": 1791101400000
             }
             """.utf8)
             XCTAssertThrowsError(try NativeAPI.decode(GoogleConnectAuthorization.self, from: json),
@@ -291,7 +313,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
 
         // Strict callback URL validation (`atum://connections/google`)
         XCTAssertTrue(GoogleConnectionContract.isValidCallbackURL(URL(string: "atum://connections/google")!))
-        XCTAssertTrue(GoogleConnectionContract.isValidCallbackURL(URL(string: "atum://connections/google?status=ok")!))
+        XCTAssertFalse(GoogleConnectionContract.isValidCallbackURL(URL(string: "atum://connections/google?status=ok")!))
         let rejectedCallbackURLs = [
             "https://connections/google",
             "atum://other/google",
@@ -316,19 +338,20 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
 
         let authURL = URL(string: "https://accounts.google.com/o/oauth2/v2/auth?state=secret123")!
         api.nextConnect = .success(try GoogleConnectAuthorization(
-            operationId: "op-1",
+            operationId: "20a315b4-c6d7-4e8f-9a0b-1c2d3e4f5a62",
             authorizeUrl: authURL,
-            expiresAt: "2026-12-21T16:00:00Z"
+            expiresAt: 1791101400000
         ))
 
         let returnedURL = try await store.beginConnect()
         XCTAssertEqual(returnedURL, authURL)
         XCTAssertEqual(api.lastConnectRequestID, fixedRequestID)
-        XCTAssertEqual(store.pendingAuthorization?.operationId, "op-1")
+        XCTAssertEqual(store.pendingAuthorization?.operationId, "20a315b4-c6d7-4e8f-9a0b-1c2d3e4f5a62")
 
+        let operationID = try XCTUnwrap(store.pendingAuthorization?.operationId)
         // Reject invalid callback URL without polling /status
         do {
-            _ = try await store.completeCallbackAndRefresh(url: URL(string: "https://evil.example.com/google")!)
+            _ = try await store.completeCallbackAndRefresh(url: URL(string: "https://evil.example.com/google")!, operationId: operationID)
             XCTFail("expected invalidCallbackURL")
         } catch {
             XCTAssertEqual(error as? GoogleConnectionFailure, .invalidCallbackURL)
@@ -338,17 +361,27 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         // Valid callback clears pendingAuthorization and polls /status
         let readyStatus = GoogleConnectionStatus(revision: 3, state: .ready, scopes: ["gmail.send"])
         api.nextStatus = .success(readyStatus)
-        let refreshed = try await store.completeCallbackAndRefresh(url: URL(string: "atum://connections/google")!)
+        let refreshed = try await store.completeCallbackAndRefresh(url: URL(string: "atum://connections/google")!, operationId: operationID)
         XCTAssertEqual(refreshed, readyStatus)
         XCTAssertEqual(store.status, readyStatus)
         XCTAssertNil(store.pendingAuthorization)
         XCTAssertEqual(api.statusCalls, 1)
 
+        let lateStatus = DelayedOutcome<GoogleConnectionStatus>()
+        api.delayedStatus = lateStatus
+        let oldRead = Task { await store.refresh() }
+        await lateStatus.waitUntilStarted()
         // Disconnect uses loaded revision 3
-        api.nextDisconnect = .success(GoogleDisconnectResponse(state: .revoking, operationId: "op-disc", revision: 4))
+        api.nextDisconnect = .success(GoogleDisconnectResponse(state: .revoking, operationId: "20a315b4-c6d7-4e8f-9a0b-1c2d3e4f5a63", revision: 4))
         let disc = try await store.disconnect()
         XCTAssertEqual(disc.state, .revoking)
         XCTAssertEqual(api.lastDisconnectExpectedRevision, 3)
+
+        lateStatus.resume(with: .success(readyStatus))
+        let obsolete = await oldRead.value
+        XCTAssertNil(obsolete)
+        XCTAssertNil(store.status)
+        XCTAssertFalse(store.isLoading)
 
         // Account reset fencing: late response from prior accountGeneration is discarded
         let delayed = DelayedOutcome<GoogleConnectionStatus>()
@@ -364,6 +397,52 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         let result = await inFlightTask.value
         XCTAssertNil(result)
         XCTAssertNil(store.status, "late response from pre-reset generation must be dropped")
+    }
+
+    @MainActor
+    func testOAuthFencesOldOperationsAndOverlappingMutations() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        let api = StubGoogleConnectionAPI()
+        let store = GoogleConnectionStore(client: api)
+        let unbound = await store.refresh()
+        XCTAssertNil(unbound)
+        store.bindAccount("first")
+        let oldID = UUID().uuidString.lowercased()
+        let newID = UUID().uuidString.lowercased()
+        let url = try XCTUnwrap(URL(string: "https://accounts.google.com/o/oauth2/v2/auth?state=xyz"))
+        let delayed = DelayedOutcome<GoogleConnectAuthorization>()
+        api.delayedConnect = delayed
+        let task = Task { try await store.beginConnect() }
+        await delayed.waitUntilStarted()
+        do {
+            _ = try await store.disconnect(expectedRevision: 4)
+            XCTFail("concurrent mutation")
+        } catch { XCTAssertEqual(error as? GoogleConnectionFailure, .cancelled) }
+        XCTAssertNil(api.lastDisconnectExpectedRevision)
+        store.bindAccount("second")
+        api.nextConnect = .success(try GoogleConnectAuthorization(operationId: newID, authorizeUrl: url, expiresAt: 1791101400000))
+        _ = try await store.beginConnect()
+        delayed.resume(with: .success(try GoogleConnectAuthorization(operationId: oldID, authorizeUrl: url, expiresAt: 1791101400000)))
+        do {
+            _ = try await task.value
+            XCTFail("obsolete authorization")
+        } catch { XCTAssertEqual(error as? GoogleConnectionFailure, .cancelled) }
+        do {
+            _ = try await store.completeCallbackAndRefresh(url: URL(string: "atum://connections/google")!, operationId: oldID)
+            XCTFail("obsolete callback")
+        } catch { XCTAssertEqual(error as? GoogleConnectionFailure, .cancelled) }
+        XCTAssertEqual(store.pendingAuthorization?.operationId, newID)
+        XCTAssertEqual(api.statusCalls, 0)
+        XCTAssertFalse(store.isConnecting)
+        XCTAssertFalse(store.isDisconnecting)
+    }
+
+    func testPartialDraftNeverBecomesAnApprovablePreview() throws {
+        for field in [#""bcc": ["one@example.org", 42]"#, #""attachments": [{"filename": "hidden.pdf"}]"#,
+                      #""forwarded": {"messageId":"missing-quote"}"#] {
+            let draft = Data(#"{"to":["a@example.org"],"subject":"subject","body":"message",\#(field)}"#.utf8)
+            XCTAssertEqual(try NativeAPI.decode(GoogleProposalDraft.self, from: draft).preview, .unknown(action: nil))
+        }
     }
 
     // MARK: - GoogleProposals Contract, Path Injection, Header & Store
@@ -509,6 +588,8 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
             XCTAssertEqual(recorded.method, expected.2)
             XCTAssertEqual(recorded.url.path, expected.0)
             XCTAssertNil(recorded.url.query)
+            XCTAssertNil(recorded.headers["Cookie"])
+            XCTAssertNil(recorded.headers["x-atum-principal"])
             XCTAssertEqual(recorded.headers["X-Atum-Host-Bridge-Contract"], "atum.s2.host-bridge/1.0.0")
             XCTAssertEqual(recorded.headers["Authorization"], "Bearer fixture-owner-jwt")
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(recorded.body)) as? [String: String])
@@ -522,6 +603,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
             ".",
             "..",
             "../admin",
+            "not-a-uuid",
             "abc/def",
             "abc\\def",
             "abc%2fdef",
@@ -547,6 +629,16 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         }
         XCTAssertEqual(GoogleCoreTestURLProtocol.recorded.count, 0, "invalid inputs must never touch network")
 
+        for status in [404, 409] {
+            GoogleCoreTestURLProtocol.enqueue(status: status, body: Data("gone".utf8), contentType: "text/plain")
+            do {
+                _ = try await client.approveGoogleProposal(proposalId: proposal1, digest: digest1)
+                XCTFail("expected conflict")
+            } catch {
+                XCTAssertEqual(error as? GoogleProposalsFailure, .conflict(statusCode: status, reason: nil))
+            }
+        }
+
         // Redirect refusal enforced on proposals route
         GoogleCoreTestURLProtocol.reset()
         GoogleCoreTestURLProtocol.enqueueRedirect(to: URL(string: "https://evil.example.com/steal")!)
@@ -556,6 +648,44 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? NativeDomainClientFailure, .redirectRefused)
         }
+    }
+
+    @MainActor
+    func testDeliveryConflictCannotOverwriteApprovalOrCrossAccounts() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        let api = StubGoogleProposalsAPI()
+        let store = GoogleProposalsStore(client: api)
+        let rows = ["first", "second"].map { title in
+            GoogleWriteProposal(proposalId: UUID().uuidString.lowercased(), operationId: UUID().uuidString.lowercased(),
+                                agent: "agent", room: "!room:example.invalid",
+                                draft: .init(action: nil, preview: .email(.init(to: ["a@example.org"], subject: title, body: "body"))),
+                                digest: String(repeating: "a", count: 64))
+        }
+        api.nextList = .success(.init(proposals: rows))
+        store.bindAccount("one")
+        await store.refresh()
+        let late = DelayedOutcome<GoogleProposalReceipt>()
+        api.delayedDelivery = late
+        let delivery = Task { await store.markDelivered(rows[0]) }
+        await late.waitUntilStarted()
+        _ = await store.approve(rows[0])
+        late.resume(with: .failure(GoogleProposalsFailure.conflict(statusCode: 404, reason: nil)))
+        let result = await delivery.value
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertEqual(store.resolvedProposals[rows[0].id], .confirmed)
+
+        store.bindAccount("two")
+        await store.refresh()
+        let blocked = DelayedOutcome<GoogleProposalReceipt>()
+        api.delayedDelivery = blocked
+        let batch = Task { await store.markDeliveredForRoom(rows[0].room) }
+        await blocked.waitUntilStarted()
+        store.bindAccount("three")
+        await store.refresh()
+        blocked.resume(with: .success(.init(proposalId: rows[0].id, digest: rows[0].digest, status: .delivered)))
+        await batch.value
+        XCTAssertEqual(api.deliveredCalls.map { $0.0 }, [rows[0].id, rows[0].id])
+        XCTAssertFalse(store.isDelivered(proposalId: rows[0].id))
     }
 
     @MainActor
@@ -573,7 +703,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
             operationId: "11111111-1111-4111-8111-111111111111",
             agent: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             room: "!room-1:example.invalid",
-            draft: GoogleProposalDraft(action: nil, preview: .unknown(action: nil)),
+            draft: GoogleProposalDraft(action: nil, preview: .email(.init(to: ["a@example.org"], subject: "A", body: "B"))),
             digest: digestA
         )
         let propB = GoogleWriteProposal(
@@ -593,10 +723,10 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         XCTAssertEqual(store.proposals(forRoom: "").count, 0)
 
         // Idempotent markDelivered: once per (proposalId, digest)
-        let firstDeliver = await store.markDelivered(proposalId: propA.proposalId)
+        let firstDeliver = await store.markDelivered(propA)
         guard case .delivered = firstDeliver else { return XCTFail("expected delivered") }
         XCTAssertTrue(store.isDelivered(proposalId: propA.proposalId))
-        let secondDeliver = await store.markDelivered(proposalId: propA.proposalId)
+        let secondDeliver = await store.markDelivered(propA)
         XCTAssertEqual(secondDeliver, .alreadyDelivered)
         XCTAssertEqual(api.deliveredCalls.count, 1)
 
@@ -611,22 +741,29 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         )
         api.nextList = .success(GoogleProposalsResponse(proposals: [propAUpdated, propB]))
         _ = await store.refresh()
-        let updatedDeliver = await store.markDelivered(proposalId: propA.proposalId)
+        let staleTap = await store.approve(propA)
+        XCTAssertEqual(staleTap, .proposalNotFound)
+        XCTAssertTrue(api.approveCalls.isEmpty)
+        let updatedDeliver = await store.markDelivered(propAUpdated)
         guard case .delivered = updatedDeliver else { return XCTFail("expected delivered for new digest") }
         XCTAssertEqual(api.deliveredCalls.count, 2)
 
         // Double-tap approve/decline deduplication: second call while in-flight returns .alreadyInFlight
         let approveGate = DelayedOutcome<GoogleProposalReceipt>()
         api.delayedApprove = approveGate
-        let firstTap = Task { await store.approve(proposalId: propA.proposalId) }
+        let firstTap = Task { await store.approve(propAUpdated) }
         await approveGate.waitUntilStarted()
-        let secondTap = await store.approve(proposalId: propA.proposalId)
-        let crossTap = await store.decline(proposalId: propA.proposalId)
+        let secondTap = await store.approve(propAUpdated)
+        let crossTap = await store.decline(propAUpdated)
         XCTAssertEqual(secondTap, .alreadyInFlight)
         XCTAssertEqual(crossTap, .alreadyInFlight)
         XCTAssertEqual(api.approveCalls.count, 1)
         XCTAssertEqual(api.declineCalls.count, 0)
 
+        let olderList = DelayedOutcome<GoogleProposalsResponse>()
+        api.delayedList = olderList
+        let staleRead = Task { await store.refresh() }
+        await olderList.waitUntilStarted()
         approveGate.resume(with: .success(GoogleProposalReceipt(
             proposalId: propA.proposalId,
             digest: digestA2,
@@ -637,12 +774,36 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         XCTAssertEqual(store.resolvedProposals[propA.proposalId], .confirmed)
         XCTAssertEqual(store.proposals.map(\.proposalId), [propB.proposalId])
 
+        olderList.resume(with: .success(.init(proposals: [propAUpdated, propB])))
+        let afterDecision = await staleRead.value
+        XCTAssertEqual(afterDecision, [propB])
+        let unsupported = await store.approve(propB)
+        XCTAssertEqual(unsupported, .failed(.invalidRequest))
+        XCTAssertEqual(api.approveCalls.count, 1)
+
         // 409 already-resolved / expired conflict handled cleanly
         api.nextDeclineError = .conflict(statusCode: 409, reason: "already_resolved")
-        let conflictOutcome = await store.decline(proposalId: propB.proposalId)
+        let conflictOutcome = await store.decline(propB)
         XCTAssertEqual(conflictOutcome, .conflict(statusCode: 409, reason: "already_resolved"))
         XCTAssertEqual(store.resolvedProposals[propB.proposalId], .conflict(statusCode: 409, reason: "already_resolved"))
         XCTAssertTrue(store.proposals.isEmpty)
+
+        // A late conflict for the old digest cannot remove the replacement draft.
+        store.bindAccount("acct-2")
+        api.nextList = .success(.init(proposals: [propA]))
+        await store.refresh()
+        let oldApproval = DelayedOutcome<GoogleProposalReceipt>()
+        api.delayedApprove = oldApproval
+        let action = Task { await store.approve(propA) }
+        await oldApproval.waitUntilStarted()
+        api.nextList = .success(.init(proposals: [propAUpdated]))
+        await store.refresh()
+        oldApproval.resume(with: .failure(GoogleProposalsFailure.conflict(statusCode: 409, reason: nil)))
+        let superseded = await action.value
+        XCTAssertEqual(superseded, .cancelled)
+        XCTAssertEqual(store.proposals, [propAUpdated])
+        XCTAssertTrue(store.inFlightDecisions.isEmpty)
+        XCTAssertTrue(store.resolvedProposals.isEmpty)
 
         // Account-reset fencing: late refresh response discarded after sign-out / account switch
         let delayedList = DelayedOutcome<GoogleProposalsResponse>()
@@ -722,6 +883,7 @@ private final class StubGoogleConnectionAPI: GoogleConnectionAPI {
     var nextConnect: Result<GoogleConnectAuthorization, any Error>?
     var nextDisconnect: Result<GoogleDisconnectResponse, any Error>?
     var delayedStatus: DelayedOutcome<GoogleConnectionStatus>?
+    var delayedConnect: DelayedOutcome<GoogleConnectAuthorization>?
 
     func googleConnectionStatus(isCurrent: @escaping NativeDispatchGate) async throws -> GoogleConnectionStatus {
         statusCalls += 1
@@ -735,6 +897,10 @@ private final class StubGoogleConnectionAPI: GoogleConnectionAPI {
     func beginGoogleConnection(requestID: NativeID,
                                isCurrent: @escaping NativeDispatchGate) async throws -> GoogleConnectAuthorization {
         lastConnectRequestID = requestID
+        if let delayed = delayedConnect {
+            delayedConnect = nil
+            return try await delayed.waitForResult()
+        }
         return try nextConnect!.get()
     }
 
@@ -750,6 +916,7 @@ private final class StubGoogleConnectionAPI: GoogleConnectionAPI {
 private final class StubGoogleProposalsAPI: GoogleProposalsAPI {
     var nextList: Result<GoogleProposalsResponse, any Error> = .success(GoogleProposalsResponse(proposals: []))
     var delayedList: DelayedOutcome<GoogleProposalsResponse>?
+    var delayedDelivery: DelayedOutcome<GoogleProposalReceipt>?
     var delayedApprove: DelayedOutcome<GoogleProposalReceipt>?
     var nextDeclineError: GoogleProposalsFailure?
 
@@ -769,6 +936,10 @@ private final class StubGoogleProposalsAPI: GoogleProposalsAPI {
                                      digest: String,
                                      isCurrent: @escaping NativeDispatchGate) async throws -> GoogleProposalReceipt {
         deliveredCalls.append((proposalId, digest))
+        if let delayed = delayedDelivery {
+            delayedDelivery = nil
+            return try await delayed.waitForResult()
+        }
         return GoogleProposalReceipt(proposalId: proposalId, digest: digest, status: .delivered)
     }
 

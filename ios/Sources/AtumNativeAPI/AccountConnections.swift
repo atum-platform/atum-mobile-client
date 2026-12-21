@@ -9,9 +9,8 @@ import Foundation
 /// Shell derives the owner from the signed-in session; the body names nothing.
 ///
 /// Device-held plans are facts ("a Mac has Claude signed in, these model
-/// names"). No token, login or e-mail is ever part of it. Read as strictly as
-/// the desktop's zod schema (`shared/account-connections.ts`): an answer that
-/// does not parse is not shown, never partly shown.
+/// names"). No token, login or e-mail is ever part of it. Additive registry fields are ignored.
+/// NativeAPI rejects credentials throughout the response before typed decoding.
 public enum AccountConnectionsContract {
     public static let profile = "atum.account-connections/1"
     public static let operation = "account_connections_read"
@@ -169,7 +168,8 @@ public struct AccountConnection: Equatable, Sendable, Decodable {
             models = try c.value("models")
         } else {
             guard provider == id else { throw ContractViolation.invariant }
-            guard Self.isCloudID(id), try c.value("custody", as: String.self) == "cloud"
+            guard AccountPlan(registryID: id) == nil, !c.contains(Field("devices")),
+                  Self.isCloudID(id), try c.value("custody", as: String.self) == "cloud"
             else { throw ContractViolation.invalidValue }
             plan = nil
             devices = []
@@ -200,7 +200,6 @@ public struct AccountConnection: Equatable, Sendable, Decodable {
         if id.hasPrefix("app:") {
             return id.range(of: #"\Aapp:[a-z0-9][a-z0-9-]{1,62}\z"#, options: .regularExpression) != nil
         }
-        if ["opencode_go", "google", "owner_chats", "drive"].contains(id) { return true }
         return id.range(of: #"\A[a-z][a-z0-9_-]{0,63}(?::[a-z0-9][a-z0-9_-]{0,62})?\z"#,
                         options: .regularExpression) != nil
     }

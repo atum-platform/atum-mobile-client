@@ -39,40 +39,16 @@ public enum GoogleConnectionContract {
         }
     }
 
-    /// Validates that an OAuth authorization URL is strictly HTTPS on
-    /// `accounts.google.com` with no userinfo, non-standard port, or control
-    /// characters. Rejects `http:`, `javascript:`, `file:`, `data:`, userinfo,
-    /// and non-Google hosts.
+    /// Platform returns exactly the Google OAuth v2 endpoint with a nonempty query.
     public static func isValidAuthorizeURL(_ url: URL) -> Bool {
         let raw = url.absoluteString
-        guard !raw.isEmpty, raw.utf8.count <= 4_096,
-              !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || $0 == " " }),
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.scheme?.lowercased() == "https",
-              components.host?.lowercased() == "accounts.google.com",
-              components.port == nil,
-              components.user == nil,
-              components.password == nil,
-              !components.path.isEmpty,
-              components.path.hasPrefix("/") else {
-            return false
-        }
-        return true
+        return raw.utf8.count <= 4_096
+            && raw.hasPrefix("https://accounts.google.com/o/oauth2/v2/auth?")
+            && url.query?.isEmpty == false && url.fragment == nil
     }
 
-    /// Validates the mobile OAuth completion callback URL:
-    /// `atum://connections/google` (no userinfo, no port, no path traversal).
     public static func isValidCallbackURL(_ url: URL) -> Bool {
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.scheme?.lowercased() == callbackScheme,
-              components.host?.lowercased() == callbackHost,
-              components.port == nil,
-              components.user == nil,
-              components.password == nil,
-              components.path == callbackPath else {
-            return false
-        }
-        return true
+        url.absoluteString == "\(callbackScheme)://\(callbackHost)\(callbackPath)"
     }
 
     /// Strips query parameters, fragments, and any userinfo so OAuth state,
@@ -88,28 +64,6 @@ public enum GoogleConnectionContract {
         components.fragment = nil
         let base = components.string ?? "<redacted-url>"
         return hadQueryOrFragment ? base + "?<redacted>" : base
-    }
-
-    static func parseISO8601Date(_ raw: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: raw) { return date }
-        let whole = ISO8601DateFormatter()
-        whole.formatOptions = [.withInternetDateTime]
-        return whole.date(from: raw)
-    }
-
-    static func isOperationID(_ value: String) -> Bool {
-        (1...128).contains(value.utf8.count)
-            && value.range(of: #"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\z"#, options: .regularExpression) != nil
-    }
-
-    static func decodeNonNegativeInt64(from container: KeyedDecodingContainer<Field>, key: String) throws -> Int64 {
-        let value = try container.decode(Int64.self, forKey: Field(key))
-        guard (0...NativeAPI.maximumInteger).contains(value) else {
-            throw ContractViolation.invalidValue
-        }
-        return value
     }
 }
 
@@ -231,7 +185,7 @@ public struct GoogleConnectionStatus: Equatable, Sendable, Decodable,
     public let approvedAgents: [String]
     public let latchState: GoogleJSONValue?
     public let modelPolicy: GoogleJSONValue?
-    public let connectedAt: String?
+    public let connectedAt: Int64?
     public let googleEmail: String?
     public let reason: String?
     public let refusal: GoogleJSONValue?
@@ -243,7 +197,7 @@ public struct GoogleConnectionStatus: Equatable, Sendable, Decodable,
                 approvedAgents: [String] = [],
                 latchState: GoogleJSONValue? = nil,
                 modelPolicy: GoogleJSONValue? = nil,
-                connectedAt: String? = nil,
+                connectedAt: Int64? = nil,
                 googleEmail: String? = nil,
                 reason: String? = nil,
                 refusal: GoogleJSONValue? = nil) {
@@ -267,32 +221,20 @@ public struct GoogleConnectionStatus: Equatable, Sendable, Decodable,
             throw ContractViolation.invalidValue
         }
         profile = wireProfile
-        let rev = try GoogleConnectionContract.decodeNonNegativeInt64(from: c, key: "revision")
-        guard let intRev = Int(exactly: rev) else { throw ContractViolation.invalidValue }
-        revision = intRev
+        revision = try Int(c.integer("revision"))
         state = try c.value("state")
-        scopes = try c.decodeIfPresent([String].self, forKey: Field("scopes")) ?? []
-        approvedAgents = try c.decodeIfPresent([String].self, forKey: Field("approvedAgents")) ?? []
-        latchState = Self.nonNull(try c.decodeIfPresent(GoogleJSONValue.self, forKey: Field("latchState")))
-        modelPolicy = Self.nonNull(try c.decodeIfPresent(GoogleJSONValue.self, forKey: Field("modelPolicy")))
-        if c.contains(Field("connectedAt")), !(try c.decodeNil(forKey: Field("connectedAt"))) {
-            if let str = try? c.decode(String.self, forKey: Field("connectedAt")) {
-                guard !str.isEmpty, str.utf8.count <= 64 else { throw ContractViolation.invalidValue }
-                connectedAt = str
-            } else {
-                let epoch = try GoogleConnectionContract.decodeNonNegativeInt64(from: c, key: "connectedAt")
-                connectedAt = String(epoch)
-            }
-        } else {
-            connectedAt = nil
-        }
+        scopes = try c.value("scopes")
+        approvedAgents = try c.value("approvedAgents")
+        latchState = try c.nullable("latchState")
+        modelPolicy = try c.nullable("modelPolicy")
+        connectedAt = c.contains(Field("connectedAt")) ? try c.integer("connectedAt") : nil
         googleEmail = try c.decodeIfPresent(String.self, forKey: Field("googleEmail"))
         reason = try c.decodeIfPresent(String.self, forKey: Field("reason"))
-        refusal = Self.nonNull(try c.decodeIfPresent(GoogleJSONValue.self, forKey: Field("refusal")))
+        refusal = try c.decodeIfPresent(GoogleJSONValue.self, forKey: Field("refusal"))
     }
 
     public var connectedAtDate: Date? {
-        connectedAt.flatMap(GoogleConnectionContract.parseISO8601Date)
+        connectedAt.map { Date(timeIntervalSince1970: Double($0) / 1_000) }
     }
 
     public var description: String {
@@ -300,11 +242,6 @@ public struct GoogleConnectionStatus: Equatable, Sendable, Decodable,
     }
 
     public var debugDescription: String { description }
-
-    private static func nonNull(_ value: GoogleJSONValue?) -> GoogleJSONValue? {
-        guard let value, value != .null else { return nil }
-        return value
-    }
 }
 
 /// Exact request body for `POST /api/matrix/v1/google/connect`:
@@ -330,18 +267,18 @@ public struct GoogleConnectAuthorization: Equatable, Sendable, Decodable,
     public let state: GoogleConnectionState
     public let operationId: String
     public let authorizeUrl: URL
-    public let expiresAt: String
+    public let expiresAt: Int64
 
     public init(profile: String = GoogleConnectionContract.profile,
                 state: GoogleConnectionState = .authorizationRequired,
                 operationId: String,
                 authorizeUrl: URL,
-                expiresAt: String) throws {
+                expiresAt: Int64) throws {
         guard profile == GoogleConnectionContract.profile,
               state == .authorizationRequired,
-              GoogleConnectionContract.isOperationID(operationId),
+              (try? NativeID(operationId)) != nil,
               GoogleConnectionContract.isValidAuthorizeURL(authorizeUrl),
-              !expiresAt.isEmpty else {
+              (0...NativeAPI.maximumInteger).contains(expiresAt) else {
             throw ContractViolation.invalidValue
         }
         self.profile = profile
@@ -357,20 +294,18 @@ public struct GoogleConnectAuthorization: Equatable, Sendable, Decodable,
         let wireState: GoogleConnectionState = try c.value("state")
         let wireOperationId: String = try c.value("operationId")
         let rawURL: String = try c.value("authorizeUrl")
-        guard let parsedURL = URL(string: rawURL) else { throw ContractViolation.invalidValue }
-        let wireExpiresAt: String = try c.value("expiresAt")
-        guard GoogleConnectionContract.parseISO8601Date(wireExpiresAt) != nil else {
+        guard let parsedURL = URL(string: rawURL), parsedURL.absoluteString == rawURL else {
             throw ContractViolation.invalidValue
         }
         try self.init(profile: wireProfile,
                       state: wireState,
                       operationId: wireOperationId,
                       authorizeUrl: parsedURL,
-                      expiresAt: wireExpiresAt)
+                      expiresAt: c.integer("expiresAt"))
     }
 
-    public var expiresAtDate: Date? {
-        GoogleConnectionContract.parseISO8601Date(expiresAt)
+    public var expiresAtDate: Date {
+        Date(timeIntervalSince1970: Double(expiresAt) / 1_000)
     }
 
     public var description: String {
@@ -422,14 +357,9 @@ public struct GoogleDisconnectResponse: Equatable, Sendable, Decodable {
         }
         profile = wireProfile
         state = try c.value("state")
-        let wireOperationId: String = try c.value("operationId")
-        guard GoogleConnectionContract.isOperationID(wireOperationId) else {
-            throw ContractViolation.invalidValue
-        }
-        operationId = wireOperationId
-        let rev = try GoogleConnectionContract.decodeNonNegativeInt64(from: c, key: "revision")
-        guard let intRev = Int(exactly: rev) else { throw ContractViolation.invalidValue }
-        revision = intRev
+        guard state == .revoking else { throw ContractViolation.invalidValue }
+        operationId = try c.value("operationId", as: NativeID.self).rawValue
+        revision = try Int(c.integer("revision", minimum: 1))
     }
 }
 
@@ -459,10 +389,8 @@ extension NativeDomainClient: GoogleConnectionAPI {
     public func googleConnectionStatus(
         isCurrent: @escaping NativeDispatchGate = { true }
     ) async throws -> GoogleConnectionStatus {
-        let result = try await googleConnectionHTTP(url: GoogleConnectionContract.statusURL,
-                                                    method: "GET",
-                                                    body: nil,
-                                                    isCurrent: isCurrent)
+        let result = try await googleHTTP(url: GoogleConnectionContract.statusURL, method: "GET",
+                                          body: nil, isCurrent: isCurrent)
         return try Self.decodeGoogleConnectionResponse(GoogleConnectionStatus.self, result: result)
     }
 
@@ -473,10 +401,8 @@ extension NativeDomainClient: GoogleConnectionAPI {
         let body: Data
         do { body = try JSONEncoder().encode(GoogleConnectRequest(requestID: requestID)) }
         catch { throw GoogleConnectionFailure.invalidRequest }
-        let result = try await googleConnectionHTTP(url: GoogleConnectionContract.connectURL,
-                                                    method: "POST",
-                                                    body: body,
-                                                    isCurrent: isCurrent)
+        let result = try await googleHTTP(url: GoogleConnectionContract.connectURL, method: "POST",
+                                          body: body, isCurrent: isCurrent)
         return try Self.decodeGoogleConnectionResponse(GoogleConnectAuthorization.self, result: result)
     }
 
@@ -492,16 +418,14 @@ extension NativeDomainClient: GoogleConnectionAPI {
         } catch {
             throw GoogleConnectionFailure.invalidRequest
         }
-        let result = try await googleConnectionHTTP(url: GoogleConnectionContract.disconnectURL,
-                                                    method: "POST",
-                                                    body: body,
-                                                    isCurrent: isCurrent)
+        let result = try await googleHTTP(url: GoogleConnectionContract.disconnectURL, method: "POST",
+                                          body: body, isCurrent: isCurrent)
         return try Self.decodeGoogleConnectionResponse(GoogleDisconnectResponse.self, result: result)
     }
 
     private static func decodeGoogleConnectionResponse<T: Decodable>(
         _ type: T.Type,
-        result: (status: Int, headers: [String: String], body: Data)
+        result: (status: Int, body: Data)
     ) throws -> T {
         switch result.status {
         case 200:
@@ -537,7 +461,6 @@ public final class GoogleConnectionStore {
     @ObservationIgnored private let client: any GoogleConnectionAPI
     @ObservationIgnored private let requestIDGenerator: @MainActor () -> NativeID
     @ObservationIgnored private var requestSequence: UInt64 = 0
-    @ObservationIgnored private var mutationSequence: UInt64 = 0
 
     public init(client: any GoogleConnectionAPI,
                 requestIDGenerator: @escaping @MainActor () -> NativeID = {
@@ -563,7 +486,6 @@ public final class GoogleConnectionStore {
     public func reset() {
         accountGeneration &+= 1
         requestSequence &+= 1
-        mutationSequence &+= 1
         activeAccountID = nil
         status = nil
         pendingAuthorization = nil
@@ -577,12 +499,13 @@ public final class GoogleConnectionStore {
     /// Fetches authoritative `/api/matrix/v1/google/status`.
     @discardableResult
     public func refresh() async -> GoogleConnectionStatus? {
+        guard activeAccountID != nil, !isDisconnecting else { return nil }
         let generation = accountGeneration
         requestSequence &+= 1
         let sequence = requestSequence
         isLoading = true
         lastError = nil
-        let gate = dispatchGate(generation: generation)
+        let gate: NativeDispatchGate = { [weak self] in self?.requestSequence == sequence }
         do {
             let fresh = try await client.googleConnectionStatus(isCurrent: gate)
             guard accountGeneration == generation, requestSequence == sequence else { return nil }
@@ -600,32 +523,26 @@ public final class GoogleConnectionStore {
     /// Initiates Mobile Google OAuth (`returnTo: "mobile"`) and returns the
     /// strictly validated `authorizeUrl` for `ASWebAuthenticationSession(callbackURLScheme: "atum")`.
     public func beginConnect() async throws -> URL {
+        guard activeAccountID != nil, !isConnecting, !isDisconnecting else { throw GoogleConnectionFailure.cancelled }
+        pendingAuthorization = nil
         let generation = accountGeneration
-        mutationSequence &+= 1
-        let sequence = mutationSequence
         isConnecting = true
         lastError = nil
         let requestID = requestIDGenerator()
         let gate = dispatchGate(generation: generation)
         do {
             let authorization = try await client.beginGoogleConnection(requestID: requestID, isCurrent: gate)
-            guard accountGeneration == generation, mutationSequence == sequence else {
+            guard accountGeneration == generation else {
                 throw GoogleConnectionFailure.cancelled
-            }
-            guard GoogleConnectionContract.isValidAuthorizeURL(authorization.authorizeUrl) else {
-                isConnecting = false
-                lastError = .invalidResponse
-                throw GoogleConnectionFailure.invalidResponse
             }
             pendingAuthorization = authorization
             isConnecting = false
             return authorization.authorizeUrl
         } catch {
+            guard accountGeneration == generation else { throw GoogleConnectionFailure.cancelled }
+            isConnecting = false
             let failure = Self.classify(error)
-            if accountGeneration == generation, mutationSequence == sequence {
-                isConnecting = false
-                lastError = failure
-            }
+            lastError = failure
             throw failure
         }
     }
@@ -633,7 +550,11 @@ public final class GoogleConnectionStore {
     /// Verifies the `ASWebAuthenticationSession` callback URL (`atum://connections/google`)
     /// and re-polls `/api/matrix/v1/google/status` as the source of truth.
     @discardableResult
-    public func completeCallbackAndRefresh(url: URL) async throws -> GoogleConnectionStatus? {
+    public func completeCallbackAndRefresh(url: URL, operationId: String) async throws -> GoogleConnectionStatus? {
+        // The callback has no nonce. Match the operation captured when presenting the web session.
+        guard pendingAuthorization?.operationId == operationId, !isDisconnecting else {
+            throw GoogleConnectionFailure.cancelled
+        }
         guard GoogleConnectionContract.isValidCallbackURL(url) else {
             lastError = .invalidCallbackURL
             throw GoogleConnectionFailure.invalidCallbackURL
@@ -645,13 +566,14 @@ public final class GoogleConnectionStore {
     /// Requests disconnect using the caller-provided or last-loaded `revision`.
     @discardableResult
     public func disconnect(expectedRevision: Int? = nil) async throws -> GoogleDisconnectResponse {
+        guard activeAccountID != nil, !isConnecting, !isDisconnecting else { throw GoogleConnectionFailure.cancelled }
         guard let revision = expectedRevision ?? status?.revision else {
             lastError = .missingRevision
             throw GoogleConnectionFailure.missingRevision
         }
         let generation = accountGeneration
-        mutationSequence &+= 1
-        let sequence = mutationSequence
+        requestSequence &+= 1
+        isLoading = false
         isDisconnecting = true
         lastError = nil
         let requestID = requestIDGenerator()
@@ -660,19 +582,19 @@ public final class GoogleConnectionStore {
             let response = try await client.disconnectGoogleConnection(requestID: requestID,
                                                                        expectedRevision: revision,
                                                                        isCurrent: gate)
-            guard accountGeneration == generation, mutationSequence == sequence else {
+            guard accountGeneration == generation else {
                 throw GoogleConnectionFailure.cancelled
             }
             pendingAuthorization = nil
+            status = nil
             lastDisconnect = response
             isDisconnecting = false
             return response
         } catch {
+            guard accountGeneration == generation else { throw GoogleConnectionFailure.cancelled }
+            isDisconnecting = false
             let failure = Self.classify(error)
-            if accountGeneration == generation, mutationSequence == sequence {
-                isDisconnecting = false
-                lastError = failure
-            }
+            lastError = failure
             throw failure
         }
     }

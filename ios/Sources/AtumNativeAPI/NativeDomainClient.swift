@@ -2799,94 +2799,38 @@ public struct AgentsRead: Sendable {
         }
     }
 
-    /// Internal (not private) so `GoogleConnection.swift` reuses the exact bearer
-    /// custody, single-flight 401 refresh, redirect refusal, and `NativeDispatchGate`
-    /// on the allowlisted `atum.google-connection/1` routes.
-    func googleConnectionHTTP(url: URL,
-                              method: String,
-                              body: Data?,
-                              isCurrent: @escaping NativeDispatchGate = { true }) async throws
-        -> (status: Int, headers: [String: String], body: Data) {
-        guard isApprovedURL(url),
-              GoogleConnectionContract.isApprovedPath(url.path),
-              GoogleConnectionContract.admitsMethod(path: url.path, method: method, body: body) else {
-            throw NativeDomainClientFailure.invalidRequest
-        }
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDispatchBlocked() }
-        let nonJSONStatuses = Set([401, 403, 404, 409]).union(500...599)
-        let maxRequestBytes = method == "GET" ? 0 : GoogleConnectionContract.maximumRequestBodyBytes
-        let token = try await authorize(isCurrent: isCurrent)
-        try requireActiveTask()
-        var result = try await perform(url: url, token: token, method: method, body: body,
-                                       maximumRequestBodyBytes: maxRequestBytes,
-                                       maximumResponseBodyBytes: GoogleConnectionContract.maximumResponseBytes,
-                                       allowNonJSONStatuses: nonJSONStatuses,
-                                       dispatchGate: isCurrent, isCurrent: isCurrent)
-        try requireActiveTask()
-        if result.status == 401 {
-            guard isCurrent() else { throw NativeDispatchBlocked() }
-            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
-                                                isCurrent: isCurrent)
-            try requireActiveTask()
-            result = try await perform(url: url, token: refreshed, method: method, body: body,
-                                       maximumRequestBodyBytes: maxRequestBytes,
-                                       maximumResponseBodyBytes: GoogleConnectionContract.maximumResponseBytes,
-                                       allowNonJSONStatuses: nonJSONStatuses,
-                                       dispatchGate: isCurrent, isCurrent: isCurrent)
-            try requireActiveTask()
-            if result.status == 401, isCurrent() {
-                reportTerminalRejection(refreshed)
-            }
-        }
-        return (result.status, result.headers, result.body)
-    }
+    /// Both Google APIs use the same MAS owner and one 401 replay. Only proposal
+    /// routes receive the host-bridge header. Recheck the owner before each dispatch.
+    func googleHTTP(url: URL, method: String, body: Data?, isCurrent: @escaping NativeDispatchGate)
+        async throws -> (status: Int, body: Data) {
+        let proposal = GoogleProposalsContract.isApprovedPath(url.path)
+        guard isApprovedURL(url), url.query == nil,
+              proposal ? GoogleProposalsContract.admitsMethod(path: url.path, method: method, body: body)
+                       : GoogleConnectionContract.admitsMethod(path: url.path, method: method, body: body)
+        else { throw NativeDomainClientFailure.invalidRequest }
 
-    /// Internal (not private) so `GoogleProposals.swift` reuses the exact bearer
-    /// custody, mandatory `X-Atum-Host-Bridge-Contract` header, single-flight 401
-    /// refresh, redirect refusal, and `NativeDispatchGate` on the allowlisted
-    /// `/api/connections/google/proposals*` routes.
-    func googleProposalsHTTP(url: URL,
-                             method: String,
-                             body: Data?,
-                             isCurrent: @escaping NativeDispatchGate = { true }) async throws
-        -> (status: Int, headers: [String: String], body: Data) {
-        guard isApprovedURL(url),
-              GoogleProposalsContract.isApprovedPath(url.path),
-              GoogleProposalsContract.admitsMethod(path: url.path, method: method, body: body) else {
-            throw NativeDomainClientFailure.invalidRequest
-        }
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDispatchBlocked() }
-        let nonJSONStatuses = Set([401, 403, 404, 409]).union(500...599)
-        let maxRequestBytes = method == "GET" ? 0 : GoogleProposalsContract.maximumRequestBodyBytes
-        let headers = [GoogleProposalsContract.contractHeader: GoogleProposalsContract.contractVersion]
-        let token = try await authorize(isCurrent: isCurrent)
-        try requireActiveTask()
-        var result = try await perform(url: url, token: token, method: method, body: body,
-                                       maximumRequestBodyBytes: maxRequestBytes,
-                                       maximumResponseBodyBytes: GoogleProposalsContract.maximumResponseBytes,
-                                       extraHeaders: headers,
-                                       allowNonJSONStatuses: nonJSONStatuses,
-                                       dispatchGate: isCurrent, isCurrent: isCurrent)
-        try requireActiveTask()
-        if result.status == 401 {
+        let headers = proposal ? [GoogleProposalsContract.contractHeader: GoogleProposalsContract.contractVersion] : [:]
+        let requestLimit = proposal ? GoogleProposalsContract.maximumRequestBodyBytes : GoogleConnectionContract.maximumRequestBodyBytes
+        let responseLimit = proposal ? GoogleProposalsContract.maximumResponseBytes : GoogleConnectionContract.maximumResponseBytes
+        var rejection: MatrixBearerRejection?
+        while true {
+            try requireActiveTask()
             guard isCurrent() else { throw NativeDispatchBlocked() }
-            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
-                                                isCurrent: isCurrent)
+            let token = try await authorize(rejecting: rejection, isCurrent: isCurrent)
             try requireActiveTask()
-            result = try await perform(url: url, token: refreshed, method: method, body: body,
-                                       maximumRequestBodyBytes: maxRequestBytes,
-                                       maximumResponseBodyBytes: GoogleProposalsContract.maximumResponseBytes,
-                                       extraHeaders: headers,
-                                       allowNonJSONStatuses: nonJSONStatuses,
-                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+            let result = try await perform(url: url, token: token, method: method, body: body,
+                                           maximumRequestBodyBytes: requestLimit, maximumResponseBodyBytes: responseLimit,
+                                           extraHeaders: headers, allowNonJSONStatuses: Set([401, 403, 404, 409]).union(500...599),
+                                           isCurrent: isCurrent)
             try requireActiveTask()
-            if result.status == 401, isCurrent() {
-                reportTerminalRejection(refreshed)
+            guard isCurrent() else { throw NativeDispatchBlocked() }
+            if result.status != 401 { return (result.status, result.body) }
+            if rejection != nil {
+                reportTerminalRejection(token)
+                return (result.status, result.body)
             }
+            rejection = MatrixBearerRejection(accessToken: token)
         }
-        return (result.status, result.headers, result.body)
     }
 
     /// Internal (not private) so `NativeDomainClient+PersonalContacts.swift` reuses
