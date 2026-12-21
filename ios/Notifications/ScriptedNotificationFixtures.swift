@@ -1,7 +1,6 @@
 import Foundation
 import UIKit
-import AtumChat
-import AtumNativeAPI
+import AtumExtensionCore
 
 /// Simulator proof for communication notifications (Debug builds only; see
 /// `NotificationService.scriptedFixture`). Each fixture stands in for one SDK

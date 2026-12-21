@@ -4,8 +4,7 @@
 import Foundation
 import os
 import UserNotifications
-import AtumNativeAPI
-import AtumChat
+import AtumExtensionCore
 
 final class NotificationService: UNNotificationServiceExtension, @unchecked Sendable {
     private let lock = NSLock()

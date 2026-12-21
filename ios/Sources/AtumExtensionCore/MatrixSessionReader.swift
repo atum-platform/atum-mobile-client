@@ -10,7 +10,7 @@ public struct MatrixSessionReader: Sendable {
     public init(clients: MASPublicClients, metadata: MASMetadata) {
         self.init(clients: clients, metadata: metadata, operations: SystemMatrixKeychainReader())
     }
-    init(clients: MASPublicClients, metadata: MASMetadata, operations: any MatrixKeychainReading) {
+    package init(clients: MASPublicClients, metadata: MASMetadata, operations: any MatrixKeychainReading) {
         self.init(issuer: metadata.issuer, clientID: clients.matrix, operations: operations)
     }
     /// Notification processes need only the deployed public issuer/client ID,
@@ -41,7 +41,7 @@ public struct MatrixSessionReader: Sendable {
         guard now < envelope.session.expiresAt else { throw MatrixCustodyFailure.expired }
         return MatrixCustodyTicket(envelope: envelope)
     }
-    func loadForRefresh() throws -> MatrixCustodyTicket {
+    package func loadForRefresh() throws -> MatrixCustodyTicket {
         guard let envelope = try MatrixCustodyRecord.load(issuer: issuer, clientID: clientID, copy: operations.copy) else {
             throw MatrixCustodyFailure.recoveryRequired
         }
@@ -54,7 +54,7 @@ public struct MatrixSessionReader: Sendable {
     }
 }
 
-protocol MatrixKeychainReading: Sendable {
+package protocol MatrixKeychainReading: Sendable {
     func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?)
 }
 private struct SystemMatrixKeychainReader: MatrixKeychainReading {
@@ -68,16 +68,16 @@ private struct SystemMatrixKeychainReader: MatrixKeychainReading {
 /// Shared codec, not authority: only the authenticated main writer can prepare
 /// or promote a record. Fixed account selection is deployed before first use;
 /// UUID-account survivors from earlier development are refused, never migrated.
-enum MatrixCustodyRecord {
-    static let accessGroup = "7D5FC62RXD.com.atum.mobile.matrix"
-    static let service = "com.atum.mobile.matrix.custody.v1"
-    static let account = "active-v1"
-    static var match: [String: Any] {
+package enum MatrixCustodyRecord {
+    package static let accessGroup = "7D5FC62RXD.com.atum.mobile.matrix"
+    package static let service = "com.atum.mobile.matrix.custody.v1"
+    package static let account = "active-v1"
+    package static var match: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
          kSecAttrAccount as String: account, kSecAttrAccessGroup as String: accessGroup,
          kSecAttrSynchronizable as String: false, kSecUseDataProtectionKeychain as String: true]
     }
-    static func load(issuer: String, clientID: String, copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
+    package static func load(issuer: String, clientID: String, copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
         // Attributes-only presence check refuses legacy/coexisting survivors.
         // This inventory never selects an account or reads a legacy secret.
         var inventory = match
@@ -103,7 +103,7 @@ enum MatrixCustodyRecord {
 
     /// Reads only the fixed, device-only account for local teardown. Legacy
     /// neighbors cannot hide its cleanup identity or provide one themselves.
-    static func loadExactForCleanup(copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
+    package static func loadExactForCleanup(copy: ([String: Any]) -> (OSStatus, CFTypeRef?)) throws -> Envelope? {
         try loadExact(issuer: MASProduction.issuer, clientID: MASProduction.matrixClientID,
                       forCleanup: true, copy: copy)
     }
@@ -141,7 +141,7 @@ enum MatrixCustodyRecord {
             throw MatrixCustodyFailure.storageUnavailable
         }
     }
-    static func validate(_ e: Envelope, issuer: String, clientID: String) throws {
+    package static func validate(_ e: Envelope, issuer: String, clientID: String) throws {
         func safe(_ value: String, _ max: Int) -> Bool {
             !value.isEmpty && value.utf8.count <= max && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         }
@@ -169,22 +169,43 @@ enum MatrixCustodyRecord {
             throw MatrixCustodyFailure.storageUnavailable
         }
     }
-    static func validKey(_ key: String) -> Bool {
+    package static func validKey(_ key: String) -> Bool {
         key.utf8.count == 43 && Data(base64Encoded: key + "=")?.count == 32
     }
-    enum Phase: String, Codable, Sendable { case prepared, ready }
-    struct DeviceKeys: Codable, Equatable, Sendable { let curve, ed: String }
-    struct Envelope: Codable, Equatable, Sendable {
-        let version: Int
-        let installationID, generation: UUID
-        let issuer, subject: String
-        let session: MatrixStoredSession
-        let passphrase: String
-        let phase: Phase
-        let deviceKeys: DeviceKeys?
-        var refreshAttempt: UUID? = nil
-        var refreshRetryAt: Date? = nil
-        var sdkOAuth: Bool? = nil
-        var sdkRevocationEndpoint: URL? = nil
+    package enum Phase: String, Codable, Sendable { case prepared, ready }
+    package struct DeviceKeys: Codable, Equatable, Sendable {
+        package let curve, ed: String
+        package init(curve: String, ed: String) { self.curve = curve; self.ed = ed }
+    }
+    package struct Envelope: Codable, Equatable, Sendable {
+        package let version: Int
+        package let installationID, generation: UUID
+        package let issuer, subject: String
+        package let session: MatrixStoredSession
+        package let passphrase: String
+        package let phase: Phase
+        package let deviceKeys: DeviceKeys?
+        package var refreshAttempt: UUID? = nil
+        package var refreshRetryAt: Date? = nil
+        package var sdkOAuth: Bool? = nil
+        package var sdkRevocationEndpoint: URL? = nil
+        package init(version: Int, installationID: UUID, generation: UUID, issuer: String, subject: String,
+                     session: MatrixStoredSession, passphrase: String, phase: Phase, deviceKeys: DeviceKeys?,
+                     refreshAttempt: UUID? = nil, refreshRetryAt: Date? = nil, sdkOAuth: Bool? = nil,
+                     sdkRevocationEndpoint: URL? = nil) {
+            self.version = version
+            self.installationID = installationID
+            self.generation = generation
+            self.issuer = issuer
+            self.subject = subject
+            self.session = session
+            self.passphrase = passphrase
+            self.phase = phase
+            self.deviceKeys = deviceKeys
+            self.refreshAttempt = refreshAttempt
+            self.refreshRetryAt = refreshRetryAt
+            self.sdkOAuth = sdkOAuth
+            self.sdkRevocationEndpoint = sdkRevocationEndpoint
+        }
     }
 }

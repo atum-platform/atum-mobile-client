@@ -1,4 +1,4 @@
-import AtumNativeAPI
+import AtumExtensionCore
 import SwiftUI
 import UIKit
 import WidgetKit

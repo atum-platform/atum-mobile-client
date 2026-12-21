@@ -1,8 +1,7 @@
 import XCTest
 import Intents
 import UserNotifications
-import AtumChat
-import AtumNativeAPI
+import AtumExtensionCore
 import MatrixRustSDK
 
 /// The extension half of communication notifications: the intent's shape for

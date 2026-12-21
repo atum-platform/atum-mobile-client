@@ -32,6 +32,32 @@ class IOSProjectSourcesTests(unittest.TestCase):
         )
         self.assertEqual(broken, [], "project objects whose first entry is not `isa`")
 
+    def test_extensions_link_extension_core_and_exclude_app_monoliths(self):
+        objects = self.objects()
+        project = PROJECT.read_text()
+        product_refs = dict(re.findall(
+            r"([0-9A-F]{24}) /\* ([^*\n]+) \*/ = \{isa = XCSwiftPackageProductDependency;[^\n]*?productName = ([^;\n]+);",
+            project,
+        ))
+        # Match multiline XCSwiftPackageProductDependency blocks too.
+        for obj_id, body in objects.items():
+            if "isa = XCSwiftPackageProductDependency;" in body:
+                match = re.search(r"productName = ([^;\n]+);", body)
+                if match:
+                    product_refs[obj_id] = match.group(1).strip('"')
+        for target_name in ("AtumNotifications", "AtumShare", "AtumWidgets",
+                            "AtumNotificationsTests", "AtumShareTests", "AtumWidgetsTests"):
+            target = next(value for value in objects.values()
+                          if "isa = PBXNativeTarget;" in value and f"name = {target_name};" in value)
+            deps_match = re.search(r"packageProductDependencies = \((.*?)\);", target, re.S)
+            self.assertIsNotNone(deps_match, target_name)
+            dep_ids = re.findall(r"([0-9A-F]{24}) /\* .*? \*/,", deps_match.group(1))
+            products = {product_refs[dep_id] for dep_id in dep_ids}
+            self.assertIn("AtumExtensionCore", products, target_name)
+            for forbidden in ("AtumNativeAPI", "AtumChat", "AtumDrive", "AtumVoiceNote",
+                              "AtumRichText", "AtumTelemetry", "AtumDesign", "Sentry", "Textual"):
+                self.assertNotIn(forbidden, products, f"{target_name} must not link {forbidden}")
+
     def test_every_app_swift_file_is_a_source_build_file(self):
         project = PROJECT.read_text()
         files = sorted(path for path in APP.rglob("*.swift") if path.is_file())

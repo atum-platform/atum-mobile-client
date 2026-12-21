@@ -1,4 +1,4 @@
-import AtumNativeAPI
+import AtumExtensionCore
 import Foundation
 
 /// What the picker lists. Without a search: Recent (the Share Suggestion chat first,

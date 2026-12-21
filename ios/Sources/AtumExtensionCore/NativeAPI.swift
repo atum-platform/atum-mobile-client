@@ -12,12 +12,12 @@ public enum NativeAPI {
         try decode(type, from: data, userInfo: [:])
     }
 
-    static func decode<T: Decodable>(_ type: T.Type, from data: Data,
+    package static func decode<T: Decodable>(_ type: T.Type, from data: Data,
                                     userInfo: [CodingUserInfoKey: Any]) throws -> T {
         try decode(type, from: data, forbidden: forbiddenCredentialFields, userInfo: userInfo)
     }
 
-    static func decode<T: Decodable>(_ type: T.Type, from data: Data,
+    package static func decode<T: Decodable>(_ type: T.Type, from data: Data,
                                     forbidden: Set<String>,
                                     userInfo: [CodingUserInfoKey: Any] = [:]) throws -> T {
         // Agent entries explicitly permit future fields; credentials remain
@@ -45,19 +45,19 @@ public enum ContractViolation: Error, Equatable {
     case forbiddenField, unknownField, missingField, invalidValue, invariant, statusMismatch, retryAfterRequired
 }
 
-struct Field: CodingKey {
-    let stringValue: String
-    let intValue: Int? = nil
-    init(_ value: String) { stringValue = value }
-    init?(stringValue: String) { self.init(stringValue) }
-    init?(intValue: Int) { return nil }
+package struct Field: CodingKey {
+    package let stringValue: String
+    package let intValue: Int? = nil
+    package init(_ value: String) { stringValue = value }
+    package init?(stringValue: String) { self.init(stringValue) }
+    package init?(intValue: Int) { return nil }
 }
 
 private let rawJSONKey = CodingUserInfoKey(rawValue: "AtumNativeAPI.rawJSON")!
 
-struct WireInteger: Decodable {
-    let value: Int64
-    init(from decoder: Decoder) throws {
+package struct WireInteger: Decodable {
+    package let value: Int64
+    package init(from decoder: Decoder) throws {
         // JSONDecoder accepts 1.0 as Int64. The frozen provider's checker
         // requires an integer token, so validate its actual NSNumber type at
         // this typed field without restricting future agent metadata numbers.
@@ -73,14 +73,14 @@ struct WireInteger: Decodable {
     }
 }
 
-extension Decoder {
+package extension Decoder {
     /// Read a server object by its known fields, allowing additive fields.
     func openFields() throws -> KeyedDecodingContainer<Field> {
         try container(keyedBy: Field.self)
     }
 }
 
-extension KeyedDecodingContainer where Key == Field {
+package extension KeyedDecodingContainer where Key == Field {
     func closed(_ fields: Set<String>) throws {
         guard Set(allKeys.map(\.stringValue)).isSubset(of: fields) else { throw ContractViolation.unknownField }
     }
@@ -126,11 +126,11 @@ extension KeyedDecodingContainer where Key == Field {
 /// so one new companion, provider or malformed presentation row cannot erase
 /// every known row. The recursive credential scan in `NativeAPI.decode` still
 /// runs over the complete JSON value before any item is discarded.
-struct LossyDecodableArray<Element: Decodable>: Decodable {
-    let elements: [Element]
-    let sourceCount: Int
+package struct LossyDecodableArray<Element: Decodable>: Decodable {
+    package let elements: [Element]
+    package let sourceCount: Int
 
-    init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         var container = try decoder.unkeyedContainer()
         var values = [Element]()
         var count = 0
@@ -144,7 +144,7 @@ struct LossyDecodableArray<Element: Decodable>: Decodable {
     }
 }
 
-func checkedString(_ value: String, minimum: Int = 0, maximum: Int, pattern: String? = nil) throws -> String {
+package func checkedString(_ value: String, minimum: Int = 0, maximum: Int, pattern: String? = nil) throws -> String {
     // Provider bounds count Unicode scalars, matching its JSON conformance
     // implementation; Swift Character counts would admit longer combining text.
     guard (minimum...maximum).contains(value.unicodeScalars.count) else { throw ContractViolation.invalidValue }

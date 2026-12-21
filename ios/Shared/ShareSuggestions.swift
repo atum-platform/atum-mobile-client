@@ -1,7 +1,7 @@
 import Foundation
 import Intents
 import UIKit
-import AtumNativeAPI
+import AtumExtensionCore
 
 /// Outgoing only; notification donations remain incoming in CommunicationNotification.
 @MainActor

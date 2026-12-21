@@ -206,3 +206,15 @@ import Security
     public nonisolated var description: String { "OIDCDriveResume(<secrets redacted>)" }
     public nonisolated var debugDescription: String { description }
 }
+
+extension OIDCGrantRefresh {
+    public convenience init(resuming resume: OIDCDriveResume) throws {
+        guard let record = try resume.store.load(), record == resume.record,
+              record.phase == .ready, record.clientID == MASPublicClients.drive,
+              record.issuer == resume.metadata.issuer,
+              record.subject == resume.account.subject else {
+            throw OIDCGrantFailure.reauthenticationRequired
+        }
+        try self.init(store: resume.store, metadata: resume.metadata, record: record, expectedScope: "openid")
+    }
+}

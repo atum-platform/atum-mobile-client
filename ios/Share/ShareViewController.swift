@@ -1,6 +1,6 @@
 import SwiftUI
 import UIKit
-import AtumNativeAPI
+import AtumExtensionCore
 
 final class ShareViewController: UIViewController {
     private var model: ShareComposerModel?
