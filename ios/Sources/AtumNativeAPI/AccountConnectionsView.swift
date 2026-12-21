@@ -50,6 +50,22 @@ public enum AccountToolRow: Hashable, Sendable {
     case homeHub(id: String, name: String, connected: Bool)
 }
 
+/// Projected Google integration row from `atum.account-connections/1`.
+public struct AccountGoogleRow: Equatable, Hashable, Sendable {
+    public let status: AccountConnectionStatus
+    /// True when the registry explicitly contained an `id == "google"` entry.
+    public let presentInRegistry: Bool
+
+    public init(status: AccountConnectionStatus, presentInRegistry: Bool) {
+        self.status = status
+        self.presentInRegistry = presentInRegistry
+    }
+
+    public var isConnected: Bool { status == .connected }
+    public var needsAttention: Bool { status == .needsAttention }
+    public var offersConnect: Bool { status == .notConnected || status == .needsAttention }
+}
+
 /// What the Subscriptions section shows while the read is in flight, after it
 /// failed, or once it answered.
 public enum AccountConnectionsLoad: Equatable, Sendable {
@@ -123,6 +139,34 @@ public enum AccountConnectionsView {
     /// connected, else "Not connected".
     public static func openCodeGoConnected(_ registry: AccountConnections?) -> Bool {
         registry?.connections.first(where: { $0.id == "opencode_go" })?.status == .connected
+    }
+
+    /// The `id == "google"` integration entry from `atum.account-connections/1`, if present.
+    public static func googleConnection(_ registry: AccountConnections?) -> AccountConnection? {
+        registry?.connections.first(where: { $0.id == "google" })
+    }
+
+    /// Projected Google row from the registry (`nil` when no registry has loaded yet).
+    public static func googleRow(_ registry: AccountConnections?) -> AccountGoogleRow? {
+        guard let registry else { return nil }
+        if let entry = googleConnection(registry) {
+            return AccountGoogleRow(status: entry.status, presentInRegistry: true)
+        }
+        return AccountGoogleRow(status: .notConnected, presentInRegistry: false)
+    }
+
+    /// True only when the registry explicitly reports `id == "google"` as `.connected`.
+    public static func googleConnected(_ registry: AccountConnections?) -> Bool {
+        googleConnection(registry)?.status == .connected
+    }
+
+    /// Maps a Google connection status to the existing localized connections phrase.
+    public static func googleLine(_ status: AccountConnectionStatus) -> AccountConnectionsCopy.Phrase {
+        switch status {
+        case .connected: AccountConnectionsCopy.inCloud
+        case .needsAttention: AccountConnectionsCopy.line(.needsAttention)
+        case .notConnected: AccountConnectionsCopy.notConnected
+        }
     }
 
     /// Desktop `accountToolRows`: owner chats always (first when the registry
