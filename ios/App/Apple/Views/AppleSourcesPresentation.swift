@@ -81,12 +81,37 @@ final class ApplePromptPresenter {
 
     /// The line under the transcript, if any.
     private(set) var notice: Notice?
+    /// The non-blocking in-chat recovery card when an enabled source has OS
+    /// permission denied (`.openSettings` -> `card.denied`).
+    private(set) var deniedSource: AppleSource?
     /// The consent prompt whose disclosure sheet is open (the card's Allow).
     var disclosurePromptID: UUID?
 
     @ObservationIgnored private var shown: (id: UUID, confirm: Bool)?
+    @ObservationIgnored private var lastHandledSaveID: UUID?
+    @ObservationIgnored private var lastHandledDeniedID: UUID?
 
     init() {}
+
+    func clearRoomState() {
+        shown = nil
+        sheetPromptID = nil
+        disclosurePromptID = nil
+        clearNotice()
+        clearDeniedSource()
+    }
+
+    func visibleNotice(in roomID: String, save: AppleCommittedSaveEvent?) -> Notice? {
+        if case .added = notice {
+            guard let save, save.id == lastHandledSaveID, save.roomID == roomID else { return nil }
+        }
+        return notice
+    }
+
+    func visibleDenial(in roomID: String, denial: AppleDeniedSourceNotice?) -> AppleSource? {
+        guard let denial, denial.id == lastHandledDeniedID, denial.roomID == roomID else { return nil }
+        return deniedSource
+    }
 
     /// The prompt this chat shows: the queue's active one, only when it
     /// belongs to `roomID`.
@@ -137,6 +162,28 @@ final class ApplePromptPresenter {
     /// The device echo of a committed save (`AppleAddedBanner`).
     func showAdded(_ kind: AppleAddedBanner.Kind) {
         notice = .added(kind)
+    }
+
+    /// Consumes a room-scoped committed save event at most once, showing
+    /// `AppleAddedBanner` only in the assistant chat whose write committed.
+    func observeCommittedSave(_ event: AppleCommittedSaveEvent?, room roomID: String) {
+        guard let event else { clearNotice(); return }
+        guard !roomID.isEmpty, event.roomID == roomID, event.id != lastHandledSaveID else { return }
+        lastHandledSaveID = event.id
+        showAdded(event.kind)
+    }
+
+    /// Consumes a room-scoped OS-denied prompt event at most once, showing the
+    /// `card.denied` recovery card with "Open Settings" in that assistant chat.
+    func observeDeniedPrompt(_ event: AppleDeniedSourceNotice?, room roomID: String) {
+        guard let event else { clearDeniedSource(); return }
+        guard !roomID.isEmpty, event.roomID == roomID, event.id != lastHandledDeniedID else { return }
+        lastHandledDeniedID = event.id
+        deniedSource = event.source
+    }
+
+    func clearDeniedSource() {
+        deniedSource = nil
     }
 
     func clearNotice() {
