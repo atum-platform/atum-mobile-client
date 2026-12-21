@@ -14,12 +14,16 @@ import SwiftUI
     /// fresh read exists. Read inside `body`, so Observation tracks it.
     let balance: @MainActor () -> Int64?
     let betaFeatures: NativeDispatchGate
+    /// Tier 2 lazy wallet load when Top Up opens.
+    let refreshBalance: (@MainActor () async -> Void)?
 
     init(purchases: ApplePurchaseCoordinator, balance: @escaping @MainActor () -> Int64?,
-         betaFeatures: @escaping NativeDispatchGate) {
+         betaFeatures: @escaping NativeDispatchGate,
+         refreshBalance: (@MainActor () async -> Void)? = nil) {
         self.purchases = purchases
         self.balance = balance
         self.betaFeatures = betaFeatures
+        self.refreshBalance = refreshBalance
     }
 }
 
@@ -286,7 +290,9 @@ struct ProtonTopUpSheet: View {
         .interactiveDismissDisabled(purchasing)
         .task {
             purchases.clearSettledOutcomes()
+            async let balanceLoad: Void = context.refreshBalance?() ?? ()
             if purchases.state == .unavailable { await purchases.load() }
+            _ = await balanceLoad
         }
         .onDisappear { purchases.clearSettledOutcomes() }
     }

@@ -383,6 +383,7 @@ public final class LiveModelBootstrapStore {
     public private(set) var retryingAgents: Set<NativeID> = []
 
     @ObservationIgnored public let ttl: Duration
+    @ObservationIgnored public let accountWarmTTL: Duration
     @ObservationIgnored public let durableCache: AgentModelBootstrapCache
     @ObservationIgnored public let retryPolicy: RetryPolicy
     @ObservationIgnored private let now: @MainActor () -> ContinuousClock.Instant
@@ -426,12 +427,14 @@ public final class LiveModelBootstrapStore {
     @ObservationIgnored private let retryTaskBag = OSAllocatedUnfairLock(initialState: [UUID: Task<Void, Never>]())
 
     public init(ttl: Duration = .seconds(30),
+                accountWarmTTL: Duration? = nil,
                 durableCache: AgentModelBootstrapCache = .shared,
                 now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock().now },
                 retryPolicy: RetryPolicy = .default,
                 sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 randomUnit: @escaping @Sendable () -> Double = { Double.random(in: 0...1) }) {
         self.ttl = ttl
+        self.accountWarmTTL = max(.zero, accountWarmTTL ?? ttl)
         self.durableCache = durableCache
         self.now = now
         self.retryPolicy = retryPolicy
@@ -584,10 +587,30 @@ public final class LiveModelBootstrapStore {
     }
 
     public func isAccountFresh() -> Bool {
+        isAccountFresh(within: ttl)
+    }
+
+    /// True when the account-level warm state (`accountState` + every plan's
+    /// settled `.ready` or `.unavailable` machine status) is still within
+    /// `accountWarmTTL` with zero degraded plans.
+    public func isAccountWarmFresh() -> Bool {
+        guard isAccountFresh(within: accountWarmTTL),
+              degradedAccountPlans.isEmpty else { return false }
+        let currentNow = now()
+        return AccountPlan.allCases.allSatisfy { plan in
+            guard let state = accountPlanMachineStates[plan],
+                  state == .ready || state == .unavailable,
+                  let loadedAt = planMachinesLoadedAt[plan] else { return false }
+            if state == .ready, accountPlanMachines[plan] == nil { return false }
+            return loadedAt.duration(to: currentNow) < accountWarmTTL
+        }
+    }
+
+    private func isAccountFresh(within window: Duration) -> Bool {
         guard isScopeCurrent(), let accountLoadedAt,
               let value = accountState.value,
               !value.hasAnyFailure, !accountState.hasDegradedSources else { return false }
-        return accountLoadedAt.duration(to: now()) < ttl
+        return accountLoadedAt.duration(to: now()) < window
     }
 
     public func isRetrying(_ agentPrincipal: NativeID) -> Bool {
@@ -646,6 +669,7 @@ public final class LiveModelBootstrapStore {
     /// on network/sync recovery or foreground return. Single-flight coalesced and
     /// non-destructive: healthy cached entries keep rendering cleanly with zero flicker.
     public func recoverOnReconnect(activeAgentPrincipals: [NativeID] = [],
+                                   warmAccountIfCold: Bool = true,
                                    budget: PhoneModelPickerRead = .init()) async {
         guard isScopeCurrent(), transport != nil, !Task.isCancelled else { return }
         let generation = scopeGeneration
@@ -654,8 +678,15 @@ public final class LiveModelBootstrapStore {
         for (principal, entry) in entries where !entry.isFresh(at: currentNow, ttl: ttl) {
             targets.insert(principal)
         }
+        let accountDegraded = accountState.hasDegradedSources
+            || accountState.value?.hasAnyFailure == true
+            || !degradedAccountPlans.isEmpty
+            || accountRetryTask != nil
+        let shouldWarmAccount = allowsWorkReads() && (
+            accountDegraded || (warmAccountIfCold && !isAccountWarmFresh())
+        )
         // Cancel delayed backoff timers for targets & account so recovery runs immediately.
-        if !isAccountFresh() || !degradedAccountPlans.isEmpty {
+        if shouldWarmAccount {
             cancelAccountRetryTask()
         }
         for principal in targets {
@@ -663,8 +694,7 @@ public final class LiveModelBootstrapStore {
         }
         let orderedTargets = Array(targets)
         await withTaskGroup(of: Void.self) { group in
-            if allowsWorkReads(),
-               !isAccountFresh() || AccountPlan.allCases.contains(where: { freshPlanMachines(for: $0) == nil }) {
+            if shouldWarmAccount {
                 group.addTask { [self] in
                     await self.warmAccount(force: false, budget: budget)
                 }
@@ -805,9 +835,7 @@ public final class LiveModelBootstrapStore {
                                     budget: PhoneModelPickerRead,
                                     fromSilentRetry: Bool) async {
         guard isScopeCurrent(), allowsWorkReads(), let transport else { return }
-        if !force, isAccountFresh(),
-           degradedAccountPlans.isEmpty,
-           AccountPlan.allCases.allSatisfy({ freshPlanMachines(for: $0) != nil }) {
+        if !force, isAccountWarmFresh() {
             return
         }
         if !force, let existing = inFlightAccountTask {
@@ -865,7 +893,8 @@ public final class LiveModelBootstrapStore {
                             let refreshedAt = self.now()
                             self.accountLoadedAt = refreshedAt
                             self.degradedAccountPlans.removeAll()
-                            for plan in AccountPlan.allCases where self.accountPlanMachineStates[plan] == .ready {
+                            for plan in AccountPlan.allCases where self.accountPlanMachineStates[plan] == .ready
+                                || self.accountPlanMachineStates[plan] == .unavailable {
                                 self.planMachinesLoadedAt[plan] = refreshedAt
                             }
                         }
@@ -1019,7 +1048,8 @@ public final class LiveModelBootstrapStore {
                             self.entries[agentPrincipal] = updated
                             if includeAccount {
                                 self.accountLoadedAt = refreshedAt
-                                for plan in AccountPlan.allCases where self.accountPlanMachineStates[plan] == .ready {
+                                for plan in AccountPlan.allCases where self.accountPlanMachineStates[plan] == .ready
+                                    || self.accountPlanMachineStates[plan] == .unavailable {
                                     self.planMachinesLoadedAt[plan] = refreshedAt
                                 }
                             }
@@ -1242,6 +1272,12 @@ public final class LiveModelBootstrapStore {
                     planMachinesLoadedAt[plan] = nil
                 } else {
                     accountPlanMachineStates[plan] = state
+                    if state == .unavailable {
+                        planMachinesLoadedAt[plan] = timestamp
+                        degradedAccountPlans.remove(plan)
+                    } else if state == .failed {
+                        planMachinesLoadedAt[plan] = nil
+                    }
                 }
             }
         }

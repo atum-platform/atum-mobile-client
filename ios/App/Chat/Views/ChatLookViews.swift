@@ -30,6 +30,8 @@ struct ChatLookActions {
     /// The app side panel's own ground and page treatment (app chats only).
     var panel: (@MainActor (LookAppearance) -> ResolvedAppPanelLook?)? = nil
     var warm: (@MainActor (ResolvedLookGround, Bool) async -> Void)? = nil
+    /// Tier 2 lazy refresh of the look gallery (and legacy app look workspaces) when the picker opens.
+    var refresh: (@MainActor () async -> Void)? = nil
 }
 
 /// The chat's preview while the picker saves (`LookSelectionSession`), owned
@@ -594,6 +596,7 @@ struct ChatLookPickerPage: View {
                 AccessibilityNotification.Announcement(ChatCopy.text(design, .backgroundSaveFailed)).post()
             }
         }
+        .task { await look.actions.refresh?() }
         .onDisappear { look.model.pickerClosed() }
     }
 
@@ -747,6 +750,9 @@ extension LiveAppModel {
             panel: { [weak self] appearance in self?.appPanelLook(roomID: roomID, appearance: appearance) },
             warm: { [weak self] ground, reduceTransparency in
                 await self?.warmLookGround(ground, roomID: roomID, reduceTransparency: reduceTransparency)
+            },
+            refresh: { [weak self] in
+                await self?.ensureLookGalleryLoaded(includeLegacyAppWorkspaces: true)
             })
     }
 }

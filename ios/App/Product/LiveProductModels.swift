@@ -378,19 +378,22 @@ struct LiveProductStoreRead: Equatable {
     let apps: [LiveProductStoreApp]
     let detail: String?
     let staleAvailability: LiveProductAvailability?
+    let isWalletLoading: Bool
 
     init(availability: LiveProductAvailability,
          walletMicroProtons: Int64? = nil,
          items: [LiveProductStoreItem] = [],
          apps: [LiveProductStoreApp] = [],
          detail: String? = nil,
-         staleAvailability: LiveProductAvailability? = nil) {
+         staleAvailability: LiveProductAvailability? = nil,
+         isWalletLoading: Bool = false) {
         self.availability = availability
         self.walletMicroProtons = walletMicroProtons
         self.items = items
         self.apps = apps
         self.detail = detail
         self.staleAvailability = staleAvailability
+        self.isWalletLoading = isWalletLoading
     }
 
     static let unavailable = LiveProductStoreRead(availability: .unavailable)
