@@ -93,6 +93,26 @@ final class ApplePromptPresenter {
 
     init() {}
 
+    func clearRoomState() {
+        shown = nil
+        sheetPromptID = nil
+        disclosurePromptID = nil
+        clearNotice()
+        clearDeniedSource()
+    }
+
+    func visibleNotice(in roomID: String, save: AppleCommittedSaveEvent?) -> Notice? {
+        if case .added = notice {
+            guard let save, save.id == lastHandledSaveID, save.roomID == roomID else { return nil }
+        }
+        return notice
+    }
+
+    func visibleDenial(in roomID: String, denial: AppleDeniedSourceNotice?) -> AppleSource? {
+        guard let denial, denial.id == lastHandledDeniedID, denial.roomID == roomID else { return nil }
+        return deniedSource
+    }
+
     /// The prompt this chat shows: the queue's active one, only when it
     /// belongs to `roomID`.
     func prompt(_ queue: ApplePromptQueue, room roomID: String) -> ApplePrompt? {
@@ -147,7 +167,8 @@ final class ApplePromptPresenter {
     /// Consumes a room-scoped committed save event at most once, showing
     /// `AppleAddedBanner` only in the assistant chat whose write committed.
     func observeCommittedSave(_ event: AppleCommittedSaveEvent?, room roomID: String) {
-        guard let event, !roomID.isEmpty, event.roomID == roomID, event.id != lastHandledSaveID else { return }
+        guard let event else { clearNotice(); return }
+        guard !roomID.isEmpty, event.roomID == roomID, event.id != lastHandledSaveID else { return }
         lastHandledSaveID = event.id
         showAdded(event.kind)
     }
@@ -155,7 +176,8 @@ final class ApplePromptPresenter {
     /// Consumes a room-scoped OS-denied prompt event at most once, showing the
     /// `card.denied` recovery card with "Open Settings" in that assistant chat.
     func observeDeniedPrompt(_ event: AppleDeniedSourceNotice?, room roomID: String) {
-        guard let event, !roomID.isEmpty, event.roomID == roomID, event.id != lastHandledDeniedID else { return }
+        guard let event else { clearDeniedSource(); return }
+        guard !roomID.isEmpty, event.roomID == roomID, event.id != lastHandledDeniedID else { return }
         lastHandledDeniedID = event.id
         deniedSource = event.source
     }

@@ -129,14 +129,10 @@ protocol AppleSourcesProviding: Sendable {
                         authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem
     func completeReminder(id: String, in target: AppleWriteTarget,
                           authorize: @escaping AppleWriteAuthorization) async throws -> AppleSavedItem
-    func searchContacts(query: String, maxRows: Int) async throws -> AppleContactsSearchResult
+    func searchContacts(query: String, maxRows: Int, preferredIDs: Set<String>) async throws -> AppleContactsSearchResult
     /// Resets any cached `EKEventStore` state after an EventKit permission grant
     /// or foreground return so newly granted calendars/reminders appear immediately.
     func resetEventStore() async
-}
-
-extension AppleSourcesProviding {
-    func resetEventStore() async {}
 }
 
 actor LiveAppleSourcesService: AppleSourcesProviding {
@@ -157,7 +153,7 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
 
     init() {}
 
-    func resetEventStore() {
+    func resetEventStore() async {
         _events?.reset()
     }
 
@@ -419,7 +415,7 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
     /// (Sol R2 P2). A contact with neither a name nor an organization cannot
     /// be shown or named on the wire, so it is counted but not listed; empty
     /// values and values over the spec's 254 characters are left out.
-    func searchContacts(query: String, maxRows: Int) async throws -> AppleContactsSearchResult {
+    func searchContacts(query: String, maxRows: Int, preferredIDs: Set<String>) async throws -> AppleContactsSearchResult {
         guard authorizationStatus(for: .contacts).permitsAccess else {
             throw AppleSourcesServiceError.notSaved(.needsPermission)
         }
@@ -429,7 +425,10 @@ actor LiveAppleSourcesService: AppleSourcesProviding {
             throw AppleSourcesServiceError.readFailed
         }
         let named = matches.lazy.filter { !($0.givenName + $0.familyName + $0.organizationName).isEmpty }
-        let candidates = named.prefix(AppleContactsSearchResult.candidateLimit(maxRows: maxRows)).map { contact in
+        // Prefer the newly approved matches before enforcing the original local list limit.
+        let ordered = preferredIDs.isEmpty ? Array(named) :
+            named.filter { preferredIDs.contains($0.identifier) } + named.filter { !preferredIDs.contains($0.identifier) }
+        let candidates = ordered.prefix(AppleContactsSearchResult.candidateLimit(maxRows: maxRows)).map { contact in
             AppleContactCandidate(
                 id: contact.identifier, givenName: contact.givenName, familyName: contact.familyName,
                 organization: contact.organizationName,

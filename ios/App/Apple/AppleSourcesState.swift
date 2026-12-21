@@ -81,7 +81,11 @@ final class AppleSourcesState {
     /// by another device ID of the same account starts fresh: switches are
     /// per account and per device.
     func bind(accountID: String, deviceID: String) {
-        guard policy?.accountID != accountID || policy?.deviceID != deviceID else { return }
+        guard policy?.accountID != accountID || policy?.deviceID != deviceID else {
+            syncFence()
+            refreshAuthorization()
+            return
+        }
         var loaded = AppleSourcesPolicy(accountID: accountID, deviceID: deviceID)
         if let root = try? directory ?? AppleProtectedFile.defaultDirectory() {
             let file = AppleWriteLedgerStore.folder(accountID: accountID, directory: root)
@@ -126,7 +130,7 @@ final class AppleSourcesState {
     @discardableResult
     func setSwitch(_ source: AppleSource, on: Bool,
                    authorize: @escaping AppleRequestAuthorization = AppleSourcesState.unfenced) async -> AppleSourceUIState {
-        guard isBound, policy != nil else { return .off }
+        guard isFeatureEnabled, isBound, policy != nil else { return .off }
         policy?.setSwitch(source, on: on)
         syncFence()
         persist()

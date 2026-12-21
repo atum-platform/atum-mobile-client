@@ -23,7 +23,7 @@ struct ApplePromptCardSlot: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let notice = presenter.notice {
+            if let notice = presenter.visibleNotice(in: roomID, save: engine.lastCommittedSave) {
                 AppleAddedBanner(design: design, notice: notice)
                     .task(id: notice) {
                         do { try await Task.sleep(for: AppleAddedBanner.visibleFor) } catch { return }
@@ -35,7 +35,8 @@ struct ApplePromptCardSlot: View {
                                  allow: { presenter.disclosurePromptID = id },
                                  notNow: { presenter.answer(engine.prompts, room: roomID, id: id, .notNow) })
                     .id(id)
-            } else if let deniedSource = presenter.deniedSource {
+            } else if let deniedSource = presenter.visibleDenial(in: roomID, denial: engine.lastDeniedPrompt),
+                      engine.state.state(for: deniedSource) == .needsPermission {
                 AppleDeniedCard(design: design, source: deniedSource,
                                 openSettings: {
                                     guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
@@ -65,6 +66,11 @@ struct ApplePromptSheets: ViewModifier {
                 )) { prompt in
                     sheet(prompt, engine: engine)
                         .onAppear { presenter.sheetPromptID = prompt.id }
+                }
+                .onDisappear { presenter.clearRoomState() }
+                .onChange(of: roomID) { _, _ in
+                    presenter.clearRoomState()
+                    presenter.observe(engine.prompts, room: roomID)
                 }
                 .onChange(of: presenter.prompt(engine.prompts, room: roomID)?.id, initial: true) { _, _ in
                     presenter.observe(engine.prompts, room: roomID)
@@ -117,8 +123,11 @@ struct ApplePromptSheets: ViewModifier {
                                                        .picked(contactID: contactID, valueID: valueID))
                                   },
                                   noneOfThese: { presenter.answer(queue, room: room, id: id, .dismissed) },
-                                  onApproveContacts: {
-                                      Task { await engine.refreshPickContactCandidates(promptID: id, query: query) }
+                                  onApproveContacts: { ids in
+                                      Task {
+                                          await engine.refreshPickContactCandidates(promptID: id, roomID: room,
+                                                                                    approvedIDs: ids)
+                                      }
                                   })
         }
     }

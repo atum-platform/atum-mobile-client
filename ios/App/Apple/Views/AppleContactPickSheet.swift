@@ -21,7 +21,7 @@ struct AppleContactPickSheet: View {
     let isLimited: Bool
     let pick: @MainActor (_ contactID: String, _ valueID: String) -> Void
     let noneOfThese: @MainActor () -> Void
-    var onApproveContacts: @MainActor () -> Void = {}
+    var onApproveContacts: @MainActor ([String]) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -55,8 +55,8 @@ struct AppleContactPickSheet: View {
                         VStack(alignment: .leading, spacing: kit.space(.s2)) {
                             Text(AppleSourcesText.text(design, .pickerLimitedFooter))
                                 .fixedSize(horizontal: false, vertical: true)
-                            ContactAccessButton(queryString: query) { _ in
-                                onApproveContacts()
+                            ContactAccessButton(queryString: query) { ids in
+                                onApproveContacts(ids)
                             }
                             .accessibilityIdentifier("apple.picker.add-contacts")
                         }

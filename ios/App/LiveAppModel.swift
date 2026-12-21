@@ -244,6 +244,7 @@ final class LiveAppModel {
         didSet {
             guard oldValue !== liveMatrix else { return }
             oldValue?.cancelPushRoomObservation()
+            oldValue?.appleSources = nil
             roomCreation.attemptedInvites.removeAll()
             roomCreation.loggedPersonInvites.removeAll()
             appleSources.setFeatureEnabled(AppleSourcesFeatureFlag.isEnabled(betaFeatures: betaFeatures))
@@ -482,6 +483,7 @@ final class LiveAppModel {
             }
             if accountChanged || oldValue?.installation != context?.installation {
                 betaFeatureState.endAccountScope()
+                liveMatrix?.appleSources = nil
                 appleSources.beginSignOut()
                 appleSources.setFeatureEnabled(AppleSourcesFeatureFlag.isEnabled(betaFeatures: false))
                 // The outgoing client cannot be paired with the new context.
@@ -3072,6 +3074,8 @@ final class LiveAppModel {
         if let agents = agentsRead.value?.agents {
             return Set(agents.filter { $0.status == .active }.compactMap { $0.matrixUser?.rawValue })
         }
+        guard let context, chatListSnapshotScope?.accountID == context.runtime.ticket.session.userID,
+              chatListSnapshotScope?.installationID == context.installation.id else { return [] }
         return Set(cachedChatList.compactMap { row in
             guard row.isAssistantConversation, !row.isFounder,
                   let matrixUserID = row.assistantMatrixUserID, !matrixUserID.isEmpty else { return nil }
@@ -3080,9 +3084,11 @@ final class LiveAppModel {
     }
 
     private func appleAssistantForRoom(_ roomID: String) -> String? {
-        if agentsRead.value != nil {
-            return agentForRoom(roomID)?.matrixUser?.rawValue
-        }
+        if let live = agentForRoom(roomID)?.matrixUser?.rawValue { return live }
+        guard let context, chatListSnapshotScope?.accountID == context.runtime.ticket.session.userID,
+              chatListSnapshotScope?.installationID == context.installation.id,
+              agentsRead.value == nil || liveMatrix?.rooms.contains(where: { $0.roomID == roomID }) != true
+        else { return nil }
         guard let row = cachedChatList.first(where: { $0.roomID == roomID && $0.isAssistantConversation && !$0.isFounder }),
               let matrixUserID = row.assistantMatrixUserID, !matrixUserID.isEmpty else { return nil }
         return matrixUserID
@@ -3090,26 +3096,13 @@ final class LiveAppModel {
 
     private func syncAppleSourcesAvailability() {
         let enabled = AppleSourcesFeatureFlag.isEnabled(betaFeatures: betaFeatures)
-        let changed = appleSources.isFeatureEnabled != enabled
         appleSources.setFeatureEnabled(enabled)
         guard let session = liveMatrix else { return }
-        if enabled {
-            let bound = bindAppleSources(for: session)
-            session.appleSources = bound
-            if bound != nil, changed || !session.hasAppleBridge {
-                Task { @MainActor [weak self] in
-                    guard let self, self.liveMatrix === session else { return }
-                    await session.syncAppleBridgeAvailability()
-                }
-            }
-        } else {
-            session.appleSources = nil
-            if session.hasAppleBridge {
-                Task { @MainActor [weak self] in
-                    guard let self, self.liveMatrix === session else { return }
-                    await session.syncAppleBridgeAvailability()
-                }
-            }
+        session.appleSources = enabled ? bindAppleSources(for: session) : nil
+        guard session.appleSources != nil, !session.hasAppleBridge else { return }
+        Task { @MainActor [weak self] in
+            guard self?.liveMatrix === session else { return }
+            await session.syncAppleBridgeAvailability()
         }
     }
 
@@ -7927,7 +7920,8 @@ final class LiveAppModel {
                 if let deferral = AppleSessionRenewalPolicy.deferralWaitSeconds(
                     hasActiveAppleWork: appleSources.isFeatureEnabled
                         && (appleSources.prompts.hasPrompts || session.hasPendingAppleRequests),
-                    sessionInvalid: invalid,
+                    sessionInvalid: invalid || hasReadySuccessor || session.rosterAuthorizationWithdrawn
+                        || current.runtime.isPaused || (try? current.runtime.requireCurrent()) == nil,
                     expiresAt: expiresAt,
                     now: now
                 ) {

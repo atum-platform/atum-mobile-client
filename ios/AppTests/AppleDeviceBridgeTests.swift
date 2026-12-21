@@ -582,6 +582,7 @@ final class AppleDeviceBridgeTests: XCTestCase {
             h.service.onAfterSave = { @MainActor in await stop(h) }
             try await dispatchLocalReminder(h)
             XCTAssertEqual(h.service.saveCount, 1, name)
+            XCTAssertNil(h.engine.lastCommittedSave)
             let record = h.engine.ledger?.ledger.record(effectID: "e1")
             XCTAssertEqual(record?.state, .done, name)
             XCTAssertEqual(record?.outcome?.status, .ok, name)
@@ -1335,6 +1336,75 @@ final class AppleDeviceBridgeTests: XCTestCase {
 
     // MARK: P0 #1–3, P1 #1–5 & A-S2 Reliability Regression Tests
 
+    func testSlowSubscriptionCannotHoldStartupOrAttachAfterEpochChange() async throws {
+        let h = try await Harness(directory: directory)
+        h.bridge.stop()
+        let transport = FakeToDeviceTransport()
+        let bridge = AppleDeviceBridge(transport: transport, engine: h.engine,
+            sessionIsCurrent: { h.knobs.sessionCurrent }, roomProof: { _, _ in true },
+            observeScenePhase: { _ in {} })
+        transport.pauseSubscription = true
+        await bridge.start(timeout: .milliseconds(30))
+        XCTAssertTrue(bridge.isRunning)
+        XCTAssertNotNil(transport.onMessage)
+        h.knobs.sessionCurrent = false
+        transport.subscriptionWaiter?.resume()
+        for _ in 0..<200 where transport.subscriptions.last?.cancelled != true {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertTrue(try XCTUnwrap(transport.subscriptions.last).cancelled)
+        bridge.stop()
+
+        let failed = FakeToDeviceTransport()
+        failed.throwSubscription = true
+        let degraded = AppleDeviceBridge(transport: failed, engine: h.engine,
+            sessionIsCurrent: { true }, roomProof: { _, _ in true }, observeScenePhase: { _ in {} })
+        await degraded.start()
+        XCTAssertTrue(degraded.isRunning)
+        XCTAssertNotNil(failed.onMessage)
+        degraded.stop()
+    }
+
+    func testStopDoesNotDuplicateAnAlreadySendingResponse() async throws {
+        let h = try await Harness(directory: directory)
+        let nonce = try await h.turn("$turn1")
+        h.transport.pauseSend = true
+        let request = Task { await h.bridge.receive(h.request(id: "sending", args: .status, nonce: nonce)) }
+        try await h.waitForResponses(1)
+        await h.bridge.stopGracefully(timeout: .milliseconds(30))
+        XCTAssertEqual(h.transport.sendWaiters.count, 1)
+        h.transport.resumeSends()
+        await request.value
+        XCTAssertEqual(try h.statuses(), [.ok])
+    }
+
+    func testGracefulStopAndBackgroundPresenceReturnEvenIfTransportIgnoresCancellation() async throws {
+        var ended = 0
+        let h = try await Harness(directory: directory, beginBackgroundAssertion: { _ in { ended += 1 } })
+        await h.enable(.reminders)
+        let nonce = try await h.turn("$turn1")
+        let task = Task {
+            await h.bridge.receive(h.request(id: "offline", effectID: "offline-write",
+                                             args: Self.reminder(external: true), nonce: nonce))
+        }
+        _ = try await h.waitForPrompt()
+        h.transport.pauseSend = true
+        await h.bridge.sendBackgroundPresence(timeout: .milliseconds(30))
+        XCTAssertEqual(ended, 1)
+        let cancelled = Task { await h.bridge.sendBackgroundPresence() }
+        for _ in 0..<200 where h.transport.sendWaiters.count < 2 { try await Task.sleep(for: .milliseconds(1)) }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertEqual(ended, 2)
+        await h.bridge.stopGracefully(timeout: .milliseconds(30))
+        XCTAssertEqual(try h.statuses(), [.phoneNotOpen])
+        XCTAssertNil(try h.responses().first?.result)
+        h.transport.resumeSends()
+        await task.value
+        XCTAssertEqual(ended, 2)
+        XCTAssertEqual(try h.statuses(), [.phoneNotOpen])
+    }
+
     func testStartupAwaitsBothSubscriptionsBeforeFirstSyncOrSendQueueEvent() async throws {
         let h = try await Harness(directory: directory)
         await h.enable(.calendar)
@@ -1388,6 +1458,7 @@ final class AppleDeviceBridgeTests: XCTestCase {
                                          args: Self.reminder(external: false), nonce: nonce))
         XCTAssertEqual(h.service.saveCount, 0)
         XCTAssertEqual(try h.statuses(), [.outcomeUnknown])
+        XCTAssertNil(try h.responses().first?.result)
     }
 
     func testBackgroundPresenceAcquiresAndEndsBoundedAssertion() async throws {
@@ -1458,6 +1529,21 @@ final class AppleDeviceBridgeTests: XCTestCase {
         XCTAssertEqual(h.engine.lastCommittedSave?.id, completedID)
     }
 
+    func testFailedLedgerFinishDoesNotAnnounceACommittedSave() async throws {
+        let h = try await Harness(directory: directory)
+        await h.enable(.reminders)
+        let file = try XCTUnwrap(h.engine.ledger?.file)
+        h.service.onAfterSave = { @MainActor in
+            do {
+                try FileManager.default.removeItem(at: file)
+                try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            } catch { XCTFail("Could not simulate ledger persistence failure") }
+        }
+        try await dispatchLocalReminder(h)
+        XCTAssertEqual(h.service.saveCount, 1)
+        XCTAssertNil(h.engine.lastCommittedSave)
+    }
+
     func testDeniedOSPermissionRecordsRoomScopedRecoveryPromptWhileAnsweringNeedsPermission() async throws {
         let h = try await Harness(directory: directory)
         h.service.auth[.calendar] = .denied
@@ -1516,12 +1602,21 @@ final class AppleDeviceBridgeTests: XCTestCase {
         }
         let prompt = try await h.waitForPrompt()
 
+        let wrongRoom = await h.engine.refreshPickContactCandidates(promptID: prompt.id, roomID: "!other",
+                                                                     approvedIDs: ["c3"])
+        XCTAssertTrue(wrongRoom.isEmpty)
+        h.setConsent(false)
+        let revoked = await h.engine.refreshPickContactCandidates(promptID: prompt.id, roomID: Self.room,
+                                                                   approvedIDs: ["c3"])
+        XCTAssertTrue(revoked.isEmpty)
+        XCTAssertEqual(h.service.calls.filter { $0 == "searchContacts" }.count, 1)
+        h.setConsent(true)
         // User grants access to a third contact via iOS 18+ ContactAccessButton.
         h.service.contacts = [initialA, initialB, newlyGranted]
-        let refreshed = await h.engine.refreshPickContactCandidates(promptID: prompt.id, query: "Alex")
-        XCTAssertEqual(refreshed.map(\.id), ["c1", "c2", "c3"])
+        let refreshed = await h.engine.refreshPickContactCandidates(promptID: prompt.id, roomID: Self.room, approvedIDs: ["c3"])
+        XCTAssertEqual(refreshed.map(\.id), ["c3", "c1", "c2"])
         if case let .pickContact(_, _, _, liveCandidates)? = h.engine.prompts.active {
-            XCTAssertEqual(liveCandidates.map(\.id), ["c1", "c2", "c3"])
+            XCTAssertEqual(liveCandidates.map(\.id), ["c3", "c1", "c2"])
         } else {
             XCTFail("expected updated pickContact prompt")
         }
@@ -1537,6 +1632,41 @@ final class AppleDeviceBridgeTests: XCTestCase {
         XCTAssertFalse(h.transport.sent(.response).last?.content.contains("+111") == true)
     }
 
+    func testExpiredPickerCannotRefreshOrReleaseAndReactivationRestoresSwitchFence() async throws {
+        let h = try await Harness(directory: directory)
+        h.service.auth[.contacts] = .limited
+        await h.engine.state.setSwitch(.contacts, on: true)
+        h.engine.setFeatureEnabled(false)
+        h.bridge.stop()
+        h.engine.setFeatureEnabled(true)
+        XCTAssertTrue(h.engine.bind(accountID: Self.owner, deviceID: Self.phoneDevice, installGeneration: "gen-1"))
+        let bridge = AppleDeviceBridge(transport: h.transport, engine: h.engine,
+            sessionIsCurrent: { true }, roomProof: { _, _ in true },
+            observeScenePhase: { handler in handler(.active); return {} })
+        await bridge.start()
+        await bridge.recordOwnSend(roomID: Self.room, eventID: "$turn1")
+        let nonce = try AppleOriginHint.parse(XCTUnwrap(h.transport.sent(.origin).last).content).nonce
+        h.service.contacts = (1...3).map { index in
+            AppleContactCandidate(id: "c\(index)", givenName: "Alex", familyName: "", organization: "",
+                phones: [AppleContactValue(id: "p", kind: .phone, label: "work", value: "+111")], emails: [])
+        }
+        let request = Task { await bridge.receive(h.request(id: "expires", args: .contactsSearch(query: "Alex", limit: 1),
+                                                           nonce: nonce)) }
+        let prompt = try await h.waitForPrompt()
+        let fresh = await h.engine.refreshPickContactCandidates(promptID: prompt.id, roomID: Self.room,
+                                                                 approvedIDs: ["c3"])
+        XCTAssertEqual(fresh.map(\.id), ["c3"])
+        h.knobs.now.addTimeInterval(301)
+        let expired = await h.engine.refreshPickContactCandidates(promptID: prompt.id, roomID: Self.room,
+                                                                   approvedIDs: ["c2"])
+        XCTAssertTrue(expired.isEmpty)
+        h.engine.prompts.resolve(id: prompt.id, outcome: .picked(contactID: "c3", valueID: "p"))
+        await request.value
+        XCTAssertEqual(try h.statuses(), [.phoneNotOpen])
+        XCTAssertNil(try h.responses().first?.result)
+        bridge.stop()
+    }
+
     func testDynamicInternalGateRequiresBothBuildFlagAndBetaFeaturesAndKeepsSwitchesOffByDefault() {
         let suite = UserDefaults(suiteName: "AppleDeviceBridgeTests-Gate-\(UUID().uuidString)")!
         XCTAssertFalse(AppleSourcesFeatureFlag.isEnabled(betaFeatures: false, defaults: suite, internalBuildFlag: false))
@@ -1544,6 +1674,13 @@ final class AppleDeviceBridgeTests: XCTestCase {
         XCTAssertFalse(AppleSourcesFeatureFlag.isEnabled(betaFeatures: false, defaults: suite, internalBuildFlag: true))
         XCTAssertTrue(AppleSourcesFeatureFlag.isEnabled(betaFeatures: true, defaults: suite, internalBuildFlag: true))
 
+        suite.set(true, forKey: AppleSourcesFeatureFlag.defaultsKey)
+        defer { suite.removeObject(forKey: AppleSourcesFeatureFlag.defaultsKey) }
+        #if DEBUG
+        XCTAssertTrue(AppleSourcesFeatureFlag.isEnabled(betaFeatures: false, defaults: suite, internalBuildFlag: false))
+        #else
+        XCTAssertFalse(AppleSourcesFeatureFlag.isEnabled(betaFeatures: false, defaults: suite, internalBuildFlag: true))
+        #endif
         let engine = AppleSourcesEngine(service: FakeAppleSourcesService(), directory: directory, isFeatureEnabled: false,
                                         defaults: suite)
         XCTAssertFalse(engine.bind(accountID: Self.owner, deviceID: Self.phoneDevice, installGeneration: "gen-1"))
@@ -1713,6 +1850,16 @@ final class FakeToDeviceTransport: AppleToDeviceTransport {
         var content: String
     }
 
+    var pauseSubscription = false
+    var throwSubscription = false
+    var subscriptionWaiter: CheckedContinuation<Void, Never>?
+    var pauseSend = false
+    var sendWaiters: [CheckedContinuation<Void, Never>] = []
+    func resumeSends() {
+        pauseSend = false
+        for waiter in sendWaiters { waiter.resume() }
+        sendWaiters.removeAll()
+    }
     var deviceID: String? = "PHONEDEV"
     private(set) var log: [Sent] = []
     /// Failures maps returned by successive sends; `[:]` once exhausted.
@@ -1735,6 +1882,7 @@ final class FakeToDeviceTransport: AppleToDeviceTransport {
         log.append(sent)
         let outcome = failures.isEmpty ? [:] : failures.removeFirst()
         onSend?(sent)
+        if pauseSend { await withCheckedContinuation { sendWaiters.append($0) } }
         return outcome
     }
 
@@ -1749,6 +1897,8 @@ final class FakeToDeviceTransport: AppleToDeviceTransport {
 
     func subscribeToSentEvents(onSent: @escaping @Sendable (String, String) -> Void) async throws
         -> any AppleToDeviceSubscription {
+        if throwSubscription { throw CancellationError() }
+        if pauseSubscription { await withCheckedContinuation { subscriptionWaiter = $0 } }
         self.onSent = onSent
         let subscription = FakeSubscription()
         subscriptions.append(subscription)
@@ -1916,9 +2066,9 @@ final class FakeAppleSourcesService: AppleSourcesProviding, @unchecked Sendable 
 
     /// Mirrors `LiveAppleSourcesService`: every match is counted before
     /// the limit.
-    func searchContacts(query: String, maxRows: Int) async throws -> AppleContactsSearchResult {
+    func searchContacts(query: String, maxRows: Int, preferredIDs: Set<String>) async throws -> AppleContactsSearchResult {
         record("searchContacts")
-        let all = contacts
+        let all = contacts.filter { preferredIDs.contains($0.id) } + contacts.filter { !preferredIDs.contains($0.id) }
         return AppleContactsSearchResult(
             candidates: Array(all.prefix(AppleContactsSearchResult.candidateLimit(maxRows: maxRows))),
             totalMatchCount: all.count)

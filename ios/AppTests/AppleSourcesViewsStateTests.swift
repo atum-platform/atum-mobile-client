@@ -342,7 +342,9 @@ final class AppleSourcesViewsStateTests: XCTestCase {
         XCTAssertNil(inB.notice)
         inA.observeCommittedSave(save, room: Self.roomA)
         XCTAssertEqual(inA.notice, .added(.calendar))
-        inA.clearNotice()
+        XCTAssertNil(inA.visibleNotice(in: Self.roomB, save: save))
+        XCTAssertNil(inA.visibleNotice(in: Self.roomA, save: nil))
+        inA.clearRoomState()
         inA.observeCommittedSave(save, room: Self.roomA)
         XCTAssertNil(inA.notice, "same commit event ID is never replayed")
 
@@ -351,7 +353,9 @@ final class AppleSourcesViewsStateTests: XCTestCase {
         XCTAssertNil(inB.deniedSource)
         inA.observeDeniedPrompt(denied, room: Self.roomA)
         XCTAssertEqual(inA.deniedSource, .reminders)
-        inA.clearDeniedSource()
+        XCTAssertNil(inA.visibleDenial(in: Self.roomB, denial: denied))
+        XCTAssertNil(inA.visibleDenial(in: Self.roomA, denial: nil))
+        inA.clearRoomState()
         XCTAssertNil(inA.deniedSource)
     }
 }

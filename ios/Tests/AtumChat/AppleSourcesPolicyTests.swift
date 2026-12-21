@@ -197,7 +197,13 @@ final class AppleSourcesPolicyTests: XCTestCase {
         XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag("false"))
         XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag("$(ATUM_IOS_APPLE_SOURCES_INTERNAL)"))
         XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag(false))
-        XCTAssertTrue(AppleSourcesGatePolicy.parseInternalBuildFlag("YES"))
+        for flag in ["YES", "true", "1"] {
+            XCTAssertTrue(AppleSourcesGatePolicy.parseInternalBuildFlag(flag))
+        }
+        for flag in ["0", "2", "YESplease", "on"] {
+            XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag(flag))
+        }
+        XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag(NSNumber(value: 2)))
         XCTAssertTrue(AppleSourcesGatePolicy.parseInternalBuildFlag(" yes "))
         XCTAssertTrue(AppleSourcesGatePolicy.parseInternalBuildFlag(true))
     }
@@ -213,6 +219,9 @@ final class AppleSourcesPolicyTests: XCTestCase {
         XCTAssertEqual(AppleSessionRenewalPolicy.deferralWaitSeconds(
             hasActiveAppleWork: true, sessionInvalid: false,
             expiresAt: now.addingTimeInterval(11), now: now), 1)
+        XCTAssertEqual(AppleSessionRenewalPolicy.deferralWaitSeconds(
+            hasActiveAppleWork: true, sessionInvalid: false,
+            expiresAt: now.addingTimeInterval(10.125), now: now), 0.125)
         // At or below 10s hard safety floor -> must renew now so auth never expires silently.
         XCTAssertNil(AppleSessionRenewalPolicy.deferralWaitSeconds(
             hasActiveAppleWork: true, sessionInvalid: false,

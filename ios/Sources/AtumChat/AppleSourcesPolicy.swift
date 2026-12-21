@@ -187,12 +187,12 @@ public enum AppleSourcesGatePolicy {
     }
 
     /// Parses Info.plist `AtumAppleSourcesInternal` (`$(ATUM_IOS_APPLE_SOURCES_INTERNAL)`).
-    /// Only explicit `"YES"` (or boolean `true`) opts in; unset, empty, `"NO"`,
+    /// Only explicit YES, true or 1 opts in; unset, empty, `"NO"`,
     /// or unresolved Xcode variable strings evaluate to `false`.
     public static func parseInternalBuildFlag(_ rawValue: Any?) -> Bool {
-        if let bool = rawValue as? Bool { return bool }
+        if let number = rawValue as? NSNumber { return number == 1 }
         if let string = rawValue as? String {
-            return string.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "YES"
+            return ["YES", "TRUE", "1"].contains(string.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
         }
         return false
     }
@@ -216,6 +216,6 @@ public enum AppleSessionRenewalPolicy {
         guard hasActiveAppleWork, !sessionInvalid else { return nil }
         let remaining = expiresAt.timeIntervalSince(now)
         guard remaining.isFinite, remaining > hardSafetyFloorSeconds else { return nil }
-        return min(deferralPollSeconds, max(0.5, remaining - hardSafetyFloorSeconds))
+        return min(deferralPollSeconds, remaining - hardSafetyFloorSeconds)
     }
 }
