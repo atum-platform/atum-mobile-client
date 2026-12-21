@@ -17,7 +17,14 @@ public struct AtumCopyTable: Sendable, Equatable {
     // Use the same search roots, also checking the containing app for extensions.
     static func findBundle(_ name: String) -> Bundle? {
         let main = Bundle.main.bundleURL
-        var roots = [Bundle.main.resourceURL, Bundle(for: BundleFinder.self).resourceURL, main]
+        let finder = Bundle(for: BundleFinder.self)
+        var roots = [
+            Bundle.main.resourceURL,
+            finder.resourceURL,
+            main,
+            finder.bundleURL,
+            finder.bundleURL.deletingLastPathComponent(),
+        ]
         #if DEBUG
         let environment = ProcessInfo.processInfo.environment
         if let path = environment["PACKAGE_RESOURCE_BUNDLE_PATH"] ?? environment["PACKAGE_RESOURCE_BUNDLE_URL"] {
@@ -25,7 +32,9 @@ public struct AtumCopyTable: Sendable, Equatable {
         }
         #endif
         if main.pathExtension == "appex" {
-            roots.append(main.deletingLastPathComponent().deletingLastPathComponent())
+            let containingApp = main.deletingLastPathComponent().deletingLastPathComponent()
+            roots.append(containingApp)
+            roots.append(containingApp.appendingPathComponent("Frameworks", isDirectory: true))
         }
         for case let root? in roots {
             if let bundle = Bundle(url: root.appendingPathComponent(name + ".bundle")) {
