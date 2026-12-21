@@ -362,6 +362,8 @@ targets:
     dependencies:
       - target: AtumMobile
       - package: AtumDesign
+        product: AtumExtensionCore
+      - package: AtumDesign
         product: AtumChat
       - package: AtumDesign
         product: AtumNativeAPI

@@ -50,14 +50,20 @@ final class AtumExtensionCoreTests: XCTestCase {
         let second = Task {
             try await gate.run { 2 }
         }
-        // Let the second waiter enqueue.
-        try await Task.sleep(for: .milliseconds(30))
+        // If the third call queues first it can never reach the release below.
+        defer { release.continuation.finish() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await gate.waitingCount == 0 {
+            guard ContinuousClock.now < deadline else {
+                return XCTFail("second call did not enter the queue")
+            }
+            try await Task.sleep(for: .milliseconds(1))
+        }
         do {
             _ = try await gate.run { 3 }
             XCTFail("expected Full when queue cap is reached")
         } catch is NotificationFetchGate.Full {}
         release.continuation.yield()
-        release.continuation.finish()
         let firstValue = try await first.value
         let secondValue = try await second.value
         XCTAssertEqual(firstValue, 1)
