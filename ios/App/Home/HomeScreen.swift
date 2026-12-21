@@ -389,7 +389,12 @@ extension ChatListSnapshot {
 
 struct HomePresentation: Equatable {
     var state: HomeLoadState
-    var rows: [HomeRow]
+    var rows: [HomeRow] {
+        didSet {
+            roomIDsSignature = HomeRosterOrderSignature(rows, id: \.roomID)
+            appIconCount = Self.computeAppIconCount(rows: rows, companyAppIconRows: companyAppIconRows)
+        }
+    }
     var showsNotificationPrompt: Bool
     var showsDomainReauthentication: Bool
     var domainReauthenticationBusy: Bool
@@ -397,7 +402,16 @@ struct HomePresentation: Equatable {
     var pinnedRoomCount: Int
     /// Company channels' share of the app-icon count (Team Space mentions),
     /// by the same rule as the rows.
-    var companyAppIconRows: [Badge.AppIconRow]
+    var companyAppIconRows: [Badge.AppIconRow] {
+        didSet {
+            appIconCount = Self.computeAppIconCount(rows: rows, companyAppIconRows: companyAppIconRows)
+        }
+    }
+    /// Precomputed order-sensitive signature of `rows.map(\.roomID)` so
+    /// `HomeScreen.body` never allocates a `[String]` per body evaluation.
+    private(set) var roomIDsSignature: HomeRosterOrderSignature
+    /// Precomputed foreground app-icon count: Home's rows plus company channels.
+    private(set) var appIconCount: Int
     /// Chat parity S15: replaced rooms whose joined, confirming replacement
     /// is also listed. The list leaves them out; search still finds them,
     /// so the earlier history stays reachable (desktop #160).
@@ -421,10 +435,11 @@ struct HomePresentation: Equatable {
         self.domainReauthenticationBusy = domainReauthenticationBusy
         self.actionFailureToken = actionFailureToken
         self.pinnedRoomCount = pinnedRoomCount ?? rows.filter(\.isPinned).count
+        self.roomIDsSignature = HomeRosterOrderSignature(rows, id: \.roomID)
+        self.appIconCount = Self.computeAppIconCount(rows: rows, companyAppIconRows: companyAppIconRows)
     }
 
-    /// The foreground app-icon count: Home's rows plus company channels.
-    var appIconCount: Int {
+    private static func computeAppIconCount(rows: [HomeRow], companyAppIconRows: [Badge.AppIconRow]) -> Int {
         Badge.appIconCount(rows.map { row in
             Badge.AppIconRow(input: row.badgeInput, isListed: true,
                              isJoined: !row.isInvitation, isHidden: false)
@@ -848,7 +863,7 @@ struct HomeScreen: View {
         }
         // A join, leave or local delete: drop hits whose room went away now,
         // and ask the open query again for rooms that arrived.
-        .onChange(of: presentation.rows.map(\.roomID)) { _, _ in
+        .onChange(of: presentation.roomIDsSignature) { _, _ in
             search?.revalidate()
             if HomePeopleSearchPolicy.term(query) != nil { search?.refresh() }
         }
@@ -2954,8 +2969,10 @@ private struct HomeNewGroupView: View {
             if found == nil { lookupPresentation = .failed }
         }
         .onAppear { nameFocused = true }
-        .onChange(of: name) { _, _ in createFailed = false; privateNotice = nil }
-        .onChange(of: makePrivate) { _, _ in createFailed = false; privateNotice = nil }
+        .onChange(of: HomeNewGroupResetInput(name: name, makePrivate: makePrivate)) { _, _ in
+            createFailed = false
+            privateNotice = nil
+        }
         .onChange(of: query) { _, _ in
             lookupTask?.cancel()
             lookupTask = nil
@@ -2965,6 +2982,11 @@ private struct HomeNewGroupView: View {
             lookupTask?.cancel()
             creationTask?.cancel()
         }
+    }
+
+    private struct HomeNewGroupResetInput: Equatable {
+        let name: String
+        let makePrivate: Bool
     }
 
     private var candidates: [HomeGroupCandidate] {
