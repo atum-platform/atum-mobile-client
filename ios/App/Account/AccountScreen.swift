@@ -15,7 +15,8 @@ struct AccountScreen: View {
     var storeCommerce: LiveStoreCommerce?
     var refreshStore: @MainActor () async -> Void
     var onLoadStore: (@MainActor () async -> Void)?
-    var onLoadWallet: (@MainActor () async -> Void)?
+    @Environment(\.domainLoadRevision) private var domainLoadRevision
+    var onLoadWallet: (@MainActor (Bool) async -> Void)?
     var openStoreRoom: (String) -> Void
     /// The owner's activity switch (`io.atum.desktop.share_activity`), on by
     /// default: public receipts and typing.
@@ -88,7 +89,7 @@ struct AccountScreen: View {
          storeCommerce: LiveStoreCommerce? = nil,
          refreshStore: @escaping @MainActor () async -> Void = {},
          onLoadStore: (@MainActor () async -> Void)? = nil,
-         onLoadWallet: (@MainActor () async -> Void)? = nil,
+         onLoadWallet: (@MainActor (Bool) async -> Void)? = nil,
          openStoreRoom: @escaping (String) -> Void = { _ in },
          shareActivity: Bool = true,
          setShareActivity: @escaping @MainActor (Bool) async -> Bool = { _ in true },
@@ -208,7 +209,7 @@ struct AccountScreen: View {
         }
         .onChange(of: presentation.signOutFailureToken) { _, _ in signOutError = true }
         .navigationDestination(item: selectedSection) { section in
-            AccountSettingsDetail(
+            let detail = AccountSettingsDetail(
                 section: section,
                 design: design,
                 presentation: presentation,
@@ -249,9 +250,13 @@ struct AccountScreen: View {
                     openSecurity: actions.security == nil ? nil : { securityPresented = true }
                 )
             )
-            .task(id: section) {
-                if section == .billing {
-                    await onLoadWallet?()
+            Group {
+                if section == .billing, let onLoadWallet {
+                    detail
+                        .task(id: domainLoadRevision) { await onLoadWallet(false) }
+                        .refreshable { await onLoadWallet(true) }
+                } else {
+                    detail
                 }
             }
             .navigationDestination(isPresented: $showsStore) {

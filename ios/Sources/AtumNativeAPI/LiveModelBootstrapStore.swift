@@ -504,12 +504,7 @@ public final class LiveModelBootstrapStore {
         inFlightAgentTasks.removeAll()
         for task in inFlightWorkSelectionTasks.values { task.task.cancel() }
         inFlightWorkSelectionTasks.removeAll()
-        inFlightAccountTask?.task.cancel()
-        inFlightAccountTask = nil
-        inFlightAccountOnlyTask?.task.cancel()
-        inFlightAccountOnlyTask = nil
-        for task in inFlightPlanMachineTasks.values { task.task.cancel() }
-        inFlightPlanMachineTasks.removeAll()
+        cancelAccountWarm()
         inFlightConsolidatedAccountReads.removeAll()
         syncPairingReadInFlight()
         for picker in workPickers.values { picker.retire() }
@@ -590,19 +585,16 @@ public final class LiveModelBootstrapStore {
         isAccountFresh(within: ttl)
     }
 
-    /// True when the account-level warm state (`accountState` + every plan's
-    /// settled `.ready` or `.unavailable` machine status) is still within
-    /// `accountWarmTTL` with zero degraded plans.
+    /// Only positive machine facts are warm. Unavailable and failed plans
+    /// must be recoverable on the next reconnect, even with a fresh account.
     public func isAccountWarmFresh() -> Bool {
-        guard isAccountFresh(within: accountWarmTTL),
+        guard allowsWorkReads(), isAccountFresh(within: accountWarmTTL),
               degradedAccountPlans.isEmpty else { return false }
-        let currentNow = now()
+        let instant = now()
         return AccountPlan.allCases.allSatisfy { plan in
-            guard let state = accountPlanMachineStates[plan],
-                  state == .ready || state == .unavailable,
+            guard accountPlanMachineStates[plan] == .ready, accountPlanMachines[plan] != nil,
                   let loadedAt = planMachinesLoadedAt[plan] else { return false }
-            if state == .ready, accountPlanMachines[plan] == nil { return false }
-            return loadedAt.duration(to: currentNow) < accountWarmTTL
+            return loadedAt.duration(to: instant) < accountWarmTTL
         }
     }
 
@@ -681,6 +673,7 @@ public final class LiveModelBootstrapStore {
         let accountDegraded = accountState.hasDegradedSources
             || accountState.value?.hasAnyFailure == true
             || !degradedAccountPlans.isEmpty
+            || accountPlanMachineStates.values.contains { $0 == .failed || $0 == .unavailable }
             || accountRetryTask != nil
         let shouldWarmAccount = allowsWorkReads() && (
             accountDegraded || (warmAccountIfCold && !isAccountWarmFresh())
@@ -825,6 +818,19 @@ public final class LiveModelBootstrapStore {
 
     // MARK: - Account-Level Pre-Warm (Called from refreshDomainReads)
 
+    /// Stop the unstructured account flight and its fallback reads without
+    /// invalidating already verified account data on a short background trip.
+    public func cancelAccountWarm() {
+        cancelAccountRetryTask()
+        inFlightAccountTask?.task.cancel()
+        inFlightAccountTask = nil
+        inFlightAccountOnlyTask?.task.cancel()
+        inFlightAccountOnlyTask = nil
+        for task in inFlightPlanMachineTasks.values { task.task.cancel() }
+        inFlightPlanMachineTasks.removeAll()
+        syncPairingReadInFlight()
+    }
+
     /// Pre-warms account subscriptions (`chatgpt-relay`, `provider-connections`, `account_connections_read`)
     /// and all plans' Work machines in parallel so opening any chat or switching agents hits warm memory.
     public func warmAccount(force: Bool = false, budget: PhoneModelPickerRead = .init()) async {
@@ -834,7 +840,7 @@ public final class LiveModelBootstrapStore {
     private func performWarmAccount(force: Bool,
                                     budget: PhoneModelPickerRead,
                                     fromSilentRetry: Bool) async {
-        guard isScopeCurrent(), allowsWorkReads(), let transport else { return }
+        guard !Task.isCancelled, isScopeCurrent(), allowsWorkReads(), let transport else { return }
         if !force, isAccountWarmFresh() {
             return
         }
@@ -865,7 +871,9 @@ public final class LiveModelBootstrapStore {
             }
             if let fetch = transport.fetchBootstrap, !self.bootstrapEndpointUnsupported || force {
                 let scopeKey = BootstrapScopeKey(principals: [], includeAccount: true)
-                let validator = (!force && self.accountLoadedAt != nil) ? self.bootstrapValidators[scopeKey] : nil
+                let validator = (!force && self.accountLoadedAt != nil && self.degradedAccountPlans.isEmpty
+                    && AccountPlan.allCases.allSatisfy { self.accountPlanMachineStates[$0] == .ready })
+                    ? self.bootstrapValidators[scopeKey] : nil
                 let outcome: ModelBootstrapFetchOutcome? = await budget.withinConsolidated {
                     try? await fetch(
                         [], true,
@@ -893,8 +901,7 @@ public final class LiveModelBootstrapStore {
                             let refreshedAt = self.now()
                             self.accountLoadedAt = refreshedAt
                             self.degradedAccountPlans.removeAll()
-                            for plan in AccountPlan.allCases where self.accountPlanMachineStates[plan] == .ready
-                                || self.accountPlanMachineStates[plan] == .unavailable {
+                            for plan in AccountPlan.allCases where self.accountPlanMachineStates[plan] == .ready {
                                 self.planMachinesLoadedAt[plan] = refreshedAt
                             }
                         }
@@ -904,6 +911,7 @@ public final class LiveModelBootstrapStore {
                     }
                 }
             }
+            guard current(), !Task.isCancelled else { return }
             async let accountReload: Void = self.warmAccountStateOnly(force: force, within: budget)
             async let machinesReload: Void = self.warmAllPlanMachines(force: force, within: budget)
             _ = await (accountReload, machinesReload)
@@ -1048,8 +1056,7 @@ public final class LiveModelBootstrapStore {
                             self.entries[agentPrincipal] = updated
                             if includeAccount {
                                 self.accountLoadedAt = refreshedAt
-                                for plan in AccountPlan.allCases where self.accountPlanMachineStates[plan] == .ready
-                                    || self.accountPlanMachineStates[plan] == .unavailable {
+                                for plan in AccountPlan.allCases where self.accountPlanMachineStates[plan] == .ready {
                                     self.planMachinesLoadedAt[plan] = refreshedAt
                                 }
                             }
@@ -1272,12 +1279,7 @@ public final class LiveModelBootstrapStore {
                     planMachinesLoadedAt[plan] = nil
                 } else {
                     accountPlanMachineStates[plan] = state
-                    if state == .unavailable {
-                        planMachinesLoadedAt[plan] = timestamp
-                        degradedAccountPlans.remove(plan)
-                    } else if state == .failed {
-                        planMachinesLoadedAt[plan] = nil
-                    }
+                    planMachinesLoadedAt[plan] = nil
                 }
             }
         }
@@ -1684,12 +1686,7 @@ public final class LiveModelBootstrapStore {
     public func invalidateAccount() {
         guard isScopeCurrent() else { return }
         cancelAllRetryTasks()
-        inFlightAccountTask?.task.cancel()
-        inFlightAccountTask = nil
-        inFlightAccountOnlyTask?.task.cancel()
-        inFlightAccountOnlyTask = nil
-        for task in inFlightPlanMachineTasks.values { task.task.cancel() }
-        inFlightPlanMachineTasks.removeAll()
+        cancelAccountWarm()
         inFlightConsolidatedAccountReads.removeAll()
         syncPairingReadInFlight()
         for task in inFlightAgentTasks.values { task.task.cancel() }
@@ -1909,12 +1906,7 @@ public final class LiveModelBootstrapStore {
         inFlightAgentTasks.removeAll()
         for task in inFlightWorkSelectionTasks.values { task.task.cancel() }
         inFlightWorkSelectionTasks.removeAll()
-        inFlightAccountTask?.task.cancel()
-        inFlightAccountTask = nil
-        inFlightAccountOnlyTask?.task.cancel()
-        inFlightAccountOnlyTask = nil
-        for task in inFlightPlanMachineTasks.values { task.task.cancel() }
-        inFlightPlanMachineTasks.removeAll()
+        cancelAccountWarm()
         inFlightConsolidatedAccountReads.removeAll()
         syncPairingReadInFlight()
         for picker in workPickers.values { picker.retire() }
@@ -1945,7 +1937,7 @@ public final class LiveModelBootstrapStore {
     }
 
     private func warmAccountStateOnly(force: Bool, within budget: PhoneModelPickerRead) async {
-        guard isScopeCurrent(), let transport else { return }
+        guard !Task.isCancelled, isScopeCurrent(), let transport else { return }
         if !force, isAccountFresh() { return }
         if !force, let existing = inFlightAccountOnlyTask {
             await existing.task.value
@@ -1983,6 +1975,7 @@ public final class LiveModelBootstrapStore {
         await withTaskGroup(of: Void.self) { group in
             for plan in AccountPlan.allCases {
                 group.addTask { [self] in
+                    guard !Task.isCancelled else { return }
                     _ = await self.planMachines(for: plan, force: force, budget: budget)
                 }
             }

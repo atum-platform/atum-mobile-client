@@ -45,6 +45,7 @@ struct StoreScreen: View {
     /// Tier 2 lazy domain load when Store/Discover enters view.
     var onAppearLoad: (@MainActor () async -> Void)? = nil
 
+    @Environment(\.domainLoadRevision) private var domainLoadRevision
     @Environment(\.protonTopUp) private var topUp
     /// RD-5: the person's face leads the root header while space switching is on.
     @Environment(\.spaceSwitch) private var spaceSwitch
@@ -101,7 +102,7 @@ struct StoreScreen: View {
             case .purchased: purchasedDestination
             }
         }
-        .task {
+        .task(id: domainLoadRevision) {
             await onAppearLoad?()
         }
         .task(id: commerce?.journalReady) {

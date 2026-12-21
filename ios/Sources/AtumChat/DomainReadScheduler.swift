@@ -80,7 +80,7 @@ public struct DomainReadScheduler: Sendable, Equatable {
             tier2TTL: Duration = .seconds(60),
             pushDeferralPollInterval: Duration = .milliseconds(400),
             pushDeferralCap: Duration = .seconds(6),
-            pushHydrationWindow: Duration = .seconds(3)
+            pushHydrationWindow: Duration = .seconds(6)
         ) {
             self.tier1Delay = max(.zero, tier1Delay)
             self.tier1TTL = max(.zero, tier1TTL)
@@ -115,25 +115,6 @@ public struct DomainReadScheduler: Sendable, Equatable {
         }
     }
 
-    public enum Trigger: Equatable, Sendable {
-        case launch
-        case foregroundReturn
-        case authRecovery
-        case explicitRefresh
-    }
-
-    public struct Tier0Plan: Equatable, Sendable {
-        public let pipelines: Set<Pipeline>
-        public let shouldScheduleTier1: Bool
-        public let fence: Fence
-
-        public init(pipelines: Set<Pipeline>, shouldScheduleTier1: Bool, fence: Fence) {
-            self.pipelines = pipelines
-            self.shouldScheduleTier1 = shouldScheduleTier1
-            self.fence = fence
-        }
-    }
-
     public enum DeferralReason: Equatable, Sendable {
         case initialDelay
         case pushHydration
@@ -145,23 +126,13 @@ public struct DomainReadScheduler: Sendable, Equatable {
         case runNow(Set<Pipeline>, fence: Fence)
     }
 
-    public struct LazyPlan: Equatable, Sendable {
-        public let pipelines: Set<Pipeline>
-        public let fence: Fence
-
-        public init(pipelines: Set<Pipeline>, fence: Fence) {
-            self.pipelines = pipelines
-            self.fence = fence
-        }
-    }
-
     public let policy: Policy
     public private(set) var fence: Fence
     private var lastCompletedAt: [Pipeline: ContinuousClock.Instant] = [:]
     private var inFlight: Set<Pipeline> = []
     private var tier1AnchorAt: ContinuousClock.Instant?
+    private var pushRoomID: String?
     private var pushHydrationDeadline: ContinuousClock.Instant?
-    private var pushTapActive = false
 
     public init(policy: Policy = .default,
                 fence: Fence = Fence(accountGeneration: 0, sessionEpoch: 0)) {
@@ -169,43 +140,19 @@ public struct DomainReadScheduler: Sendable, Equatable {
         self.fence = fence
     }
 
-    /// Activates a fence for the current account/session.
-    /// - A change in `accountGeneration` (account switch, sign-in after sign-out)
-    ///   wipes all freshness timestamps, in-flight state, and push-hydration state.
-    /// - A change in `sessionEpoch` alone (same account after runtime renewal)
-    ///   clears in-flight markers and resets any pending Tier 1 timer anchor while
-    ///   preserving still-fresh TTLs so renewals do not trigger a redundant herd.
-    public mutating func activate(fence next: Fence) {
-        if next.accountGeneration != fence.accountGeneration {
-            reset(nextFence: next)
-            return
-        }
-        guard next.sessionEpoch != fence.sessionEpoch else { return }
-        fence = next
-        inFlight.removeAll()
-        tier1AnchorAt = nil
-    }
-
-    /// Resets all scheduled state, TTLs, and push-hydration markers (sign-out,
-    /// account switch, account deletion, or forced session recovery).
-    public mutating func reset(nextFence: Fence? = nil) {
-        lastCompletedAt.removeAll()
-        inFlight.removeAll()
-        tier1AnchorAt = nil
-        pushHydrationDeadline = nil
-        pushTapActive = false
-        if let nextFence {
-            fence = nextFence
-        } else {
-            fence = Fence(accountGeneration: fence.accountGeneration &+ 1, sessionEpoch: 0)
-        }
-    }
-
-    /// Cancels pending deferral anchor and in-flight tracking without clearing
-    /// fresh TTL timestamps (e.g. when entering background).
+    /// Each cancellation retires its own generation. A late completion must
+    /// never release a replacement flight, even on a rapid background bounce.
     public mutating func cancelPendingWork() {
+        fence = Fence(accountGeneration: fence.accountGeneration, sessionEpoch: fence.sessionEpoch &+ 1)
         inFlight.removeAll()
         tier1AnchorAt = nil
+        pushRoomID = nil
+        pushHydrationDeadline = nil
+    }
+
+    public mutating func reset() {
+        self = Self(policy: policy, fence: Fence(accountGeneration: fence.accountGeneration &+ 1,
+                                                sessionEpoch: 0))
     }
 
     public func isCurrent(_ candidate: Fence) -> Bool {
@@ -220,87 +167,46 @@ public struct DomainReadScheduler: Sendable, Equatable {
         return elapsed >= .zero && elapsed < ttl
     }
 
-    public func stalePipelines(in candidates: Set<Pipeline>,
-                               at now: ContinuousClock.Instant,
-                               force: Bool = false) -> Set<Pipeline> {
-        candidates.filter { pipeline in
-            guard !inFlight.contains(pipeline) else { return false }
-            return force || !isFresh(pipeline, at: now)
-        }
-    }
-
     // MARK: - Push-Tap Hydration Priority
 
-    public mutating func beginPushHydration(at now: ContinuousClock.Instant) {
-        pushTapActive = true
-        let deadline = now.advanced(by: policy.pushHydrationWindow)
-        if let existing = pushHydrationDeadline {
-            pushHydrationDeadline = max(existing, deadline)
-        } else {
-            pushHydrationDeadline = deadline
-        }
+    public mutating func beginPushHydration(roomID: String, at now: ContinuousClock.Instant) {
+        pushRoomID = roomID
+        pushHydrationDeadline = now.advanced(by: policy.pushHydrationWindow)
     }
 
-    public mutating func endPushHydration() {
-        pushTapActive = false
+    public mutating func endPushHydration(roomID: String) {
+        guard roomID == pushRoomID else { return }
+        pushRoomID = nil
         pushHydrationDeadline = nil
     }
 
     public func isPushHydrationActive(pendingDeepLink: Bool,
                                       at now: ContinuousClock.Instant) -> Bool {
         if pendingDeepLink { return true }
-        guard pushTapActive, let deadline = pushHydrationDeadline else { return false }
+        guard let deadline = pushHydrationDeadline else { return false }
         return now < deadline
     }
 
     // MARK: - Tier 0 / Tier 1 / Tier 2 Scheduling
 
-    /// Plans the immediate Tier 0 critical path (`agentRoster` + `apps`) and
-    /// determines whether a deferred Tier 1 task should be scheduled.
-    /// Never schedules Tier 2 pipelines on launch or foreground return.
-    public mutating func planTier0(trigger: Trigger,
-                                   at now: ContinuousClock.Instant) -> Tier0Plan {
-        let forceTier1 = trigger == .explicitRefresh
-        let staleTier1 = stalePipelines(in: Pipeline.tier1, at: now, force: forceTier1)
-        let shouldScheduleTier1 = !staleTier1.isEmpty
-        if shouldScheduleTier1, tier1AnchorAt == nil {
-            tier1AnchorAt = now
-        }
-        return Tier0Plan(
-            pipelines: Pipeline.tier0,
-            shouldScheduleTier1: shouldScheduleTier1,
-            fence: fence
-        )
-    }
-
     /// Evaluates whether Tier 1 should skip (all fresh/in-flight), defer (initial
     /// launch/foreground delay or active push-tap hydration, capped by `pushDeferralCap`),
     /// or run immediately.
     public mutating func evaluateTier1(pendingDeepLink: Bool,
-                                       at now: ContinuousClock.Instant,
-                                       force: Bool = false) -> Tier1Decision {
-        let stale = stalePipelines(in: Pipeline.tier1, at: now, force: force)
+                                       at now: ContinuousClock.Instant) -> Tier1Decision {
+        let stale = Pipeline.tier1.filter { !inFlight.contains($0) && !isFresh($0, at: now) }
         guard !stale.isEmpty else {
             tier1AnchorAt = nil
             return .skipAllFresh
         }
 
-        let anchor: ContinuousClock.Instant
-        if let existing = tier1AnchorAt {
-            anchor = existing
-        } else {
-            anchor = now
-            tier1AnchorAt = now
+        let anchor = tier1AnchorAt ?? now
+        tier1AnchorAt = anchor
+        let elapsed = anchor.duration(to: now)
+        if elapsed < policy.tier1Delay {
+            return .deferFor(policy.tier1Delay - elapsed, reason: .initialDelay)
         }
-
-        if !force {
-            let elapsed = anchor.duration(to: now)
-            if elapsed < policy.tier1Delay {
-                return .deferFor(policy.tier1Delay - elapsed, reason: .initialDelay)
-            }
-        }
-
-        if !force, isPushHydrationActive(pendingDeepLink: pendingDeepLink, at: now) {
+        if isPushHydrationActive(pendingDeepLink: pendingDeepLink, at: now) {
             let capDeadline = anchor.advanced(by: policy.pushDeferralCap)
             let remainingCap = now.duration(to: capDeadline)
             if remainingCap > .zero {
@@ -314,16 +220,13 @@ public struct DomainReadScheduler: Sendable, Equatable {
         return .runNow(stale, fence: fence)
     }
 
-    /// Plans a lazy Tier 2 on-demand fetch. Returns `nil` when every requested
-    /// pipeline is already fresh within its TTL or currently in flight (unless `force` is true).
-    public mutating func beginLazy(_ requested: Set<Pipeline>,
-                                   at now: ContinuousClock.Instant,
-                                   force: Bool = false) -> LazyPlan? {
-        let lazyOnly = requested.filter { $0.tier == .lazy }
-        let toRun = stalePipelines(in: lazyOnly, at: now, force: force)
-        guard !toRun.isEmpty else { return nil }
-        inFlight.formUnion(toRun)
-        return LazyPlan(pipelines: toRun, fence: fence)
+    /// Force bypasses the TTL, but still joins a concurrent request.
+    public mutating func beginLazy(_ pipeline: Pipeline, at now: ContinuousClock.Instant,
+                                   force: Bool = false) -> Bool {
+        guard pipeline.tier == .lazy, !inFlight.contains(pipeline),
+              force || !isFresh(pipeline, at: now) else { return false }
+        inFlight.insert(pipeline)
+        return true
     }
 
     /// Records completion of a pipeline under its captured `fence`.
@@ -335,24 +238,12 @@ public struct DomainReadScheduler: Sendable, Equatable {
                                   at now: ContinuousClock.Instant) {
         guard candidate == fence else { return }
         inFlight.remove(pipeline)
-        if succeeded {
-            lastCompletedAt[pipeline] = now
-        }
+        lastCompletedAt[pipeline] = succeeded ? now : nil
     }
 
-    /// Marks an externally refreshed pipeline (e.g. Apple IAP wallet refresh) as fresh
-    /// under the active fence so an immediate tab switch avoids redundant HTTP work.
-    public mutating func recordExternalSuccess(_ pipeline: Pipeline,
-                                               at now: ContinuousClock.Instant) {
-        inFlight.remove(pipeline)
+    /// A purchase supersedes the displayed balance, not the owner of a lazy flight.
+    public mutating func recordExternalSuccess(_ pipeline: Pipeline, at now: ContinuousClock.Instant) {
         lastCompletedAt[pipeline] = now
-    }
-
-    /// Releases in-flight markers when a task is cancelled before completion.
-    public mutating func abandonInFlight(_ pipelines: Set<Pipeline>,
-                                         fence candidate: Fence) {
-        guard candidate == fence else { return }
-        inFlight.subtract(pipelines)
     }
 
     /// Invalidates freshness for specific pipelines (e.g. wallet after purchase,
@@ -361,11 +252,5 @@ public struct DomainReadScheduler: Sendable, Equatable {
         for pipeline in pipelines {
             lastCompletedAt.removeValue(forKey: pipeline)
         }
-    }
-
-    /// Invalidates all cached freshness timestamps while keeping the active fence.
-    public mutating func invalidateAll() {
-        lastCompletedAt.removeAll()
-        tier1AnchorAt = nil
     }
 }

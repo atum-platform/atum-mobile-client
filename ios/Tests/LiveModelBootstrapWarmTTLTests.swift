@@ -36,13 +36,14 @@ final class LiveModelBootstrapWarmTTLTests: XCTestCase {
             readAccount: {
                 PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
             },
-            fetchBootstrap: { _, _, _, _, _ in
+            fetchBootstrap: { _, _, revision, _, _ in
                 fetchCalls += 1
+                if fetchCalls == 5 { XCTAssertNil(revision) }
                 return .batch(ModelBootstrapBatchResponse(
                     agents: [],
                     account: self.makeEmptyAccount(),
-                    planMachines: [.codex: [], .claude: []],
-                    planMachineStates: [.codex: .ready, .claude: .ready, .antigravity: .unavailable],
+                    planMachines: [.codex: [], .claude: [], .antigravity: []],
+                    planMachineStates: [.codex: .ready, .claude: .ready, .antigravity: .ready],
                     snapshotRevision: Int64(fetchCalls)
                 ))
             }
@@ -50,7 +51,7 @@ final class LiveModelBootstrapWarmTTLTests: XCTestCase {
 
         store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
 
-        // First warm populates account + settled plan states (including `.unavailable`).
+        // First warm populates account and every plan.
         await store.warmAccount()
         XCTAssertEqual(fetchCalls, 1)
         XCTAssertTrue(store.isAccountWarmFresh())
@@ -78,13 +79,25 @@ final class LiveModelBootstrapWarmTTLTests: XCTestCase {
         await store.warmAccount()
         XCTAssertEqual(fetchCalls, 4)
 
+        // A transient outage must bypass both the TTL and the old batch validator.
+        store.applyBootstrap(.init(agents: [], account: makeEmptyAccount(),
+                                   planMachineStates: [.antigravity: .unavailable]))
+        XCTAssertFalse(store.isAccountWarmFresh())
+        await store.recoverOnReconnect(warmAccountIfCold: false)
+        XCTAssertEqual(fetchCalls, 5)
+        XCTAssertTrue(store.isAccountWarmFresh())
+        store.revokeWorkAccess()
+        XCTAssertFalse(store.isAccountWarmFresh())
+        await store.warmAccount()
+        XCTAssertEqual(fetchCalls, 6)
+
         // Sign-out reset + account switch starts cold and warms fresh for the new account.
         store.reset(clearDurableCache: true, accountID: "@alice:atum.test")
         XCTAssertFalse(store.isAccountWarmFresh())
         store.bind(accountID: "@bob:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
         XCTAssertFalse(store.isAccountWarmFresh())
         await store.warmAccount()
-        XCTAssertEqual(fetchCalls, 5)
+        XCTAssertEqual(fetchCalls, 7)
     }
 
     func testRecoverOnReconnectWithWarmAccountIfColdFalseDoesNotEagerlyWarmColdAccount() async throws {
@@ -109,8 +122,9 @@ final class LiveModelBootstrapWarmTTLTests: XCTestCase {
             readAccount: {
                 PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
             },
-            fetchBootstrap: { _, _, _, _, _ in
+            fetchBootstrap: { [weak store] _, _, _, _, _ in
                 fetchCalls += 1
+                if fetchCalls == 1 { store?.cancelAccountWarm() }
                 return .batch(ModelBootstrapBatchResponse(
                     agents: [],
                     account: self.makeEmptyAccount(),
@@ -130,5 +144,9 @@ final class LiveModelBootstrapWarmTTLTests: XCTestCase {
         // Default `warmAccountIfCold: true` (network reconnect) still warms as before.
         await store.recoverOnReconnect(activeAgentPrincipals: [])
         XCTAssertEqual(fetchCalls, 1)
+        XCTAssertFalse(store.isAccountWarmFresh(), "The cancelled response must not warm the next scene")
+        await store.warmAccount()
+        XCTAssertEqual(fetchCalls, 2)
+        XCTAssertTrue(store.isAccountWarmFresh())
     }
 }

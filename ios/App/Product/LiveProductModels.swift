@@ -386,14 +386,14 @@ struct LiveProductStoreRead: Equatable {
          apps: [LiveProductStoreApp] = [],
          detail: String? = nil,
          staleAvailability: LiveProductAvailability? = nil,
-         isWalletLoading: Bool = false) {
+         isWalletLoading: Bool? = nil) {
         self.availability = availability
         self.walletMicroProtons = walletMicroProtons
         self.items = items
         self.apps = apps
         self.detail = detail
         self.staleAvailability = staleAvailability
-        self.isWalletLoading = isWalletLoading
+        self.isWalletLoading = isWalletLoading ?? (availability == .loading)
     }
 
     static let unavailable = LiveProductStoreRead(availability: .unavailable)

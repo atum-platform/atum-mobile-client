@@ -30,11 +30,6 @@ final class DomainReadSchedulerTests: XCTestCase {
         let fence = DomainReadScheduler.Fence(accountGeneration: 1, sessionEpoch: 1)
         var scheduler = DomainReadScheduler(fence: fence)
 
-        let tier0 = scheduler.planTier0(trigger: .launch, at: start)
-        XCTAssertEqual(tier0.pipelines, [.agentRoster, .apps])
-        XCTAssertTrue(tier0.shouldScheduleTier1)
-        XCTAssertEqual(tier0.fence, fence)
-
         // Immediately after launch, Tier 1 defers for 1.5s.
         let atStart = scheduler.evaluateTier1(pendingDeepLink: false, at: start)
         XCTAssertEqual(atStart, .deferFor(.milliseconds(1500), reason: .initialDelay))
@@ -57,7 +52,7 @@ final class DomainReadSchedulerTests: XCTestCase {
         let fence = DomainReadScheduler.Fence(accountGeneration: 1, sessionEpoch: 1)
         var scheduler = DomainReadScheduler(fence: fence)
 
-        _ = scheduler.planTier0(trigger: .launch, at: start)
+        _ = scheduler.evaluateTier1(pendingDeepLink: false, at: start)
         let t1 = start.advanced(by: .milliseconds(1500))
         guard case let .runNow(pipelines, runFence) = scheduler.evaluateTier1(pendingDeepLink: false, at: t1) else {
             return XCTFail("Expected Tier 1 to run after initial delay")
@@ -68,15 +63,10 @@ final class DomainReadSchedulerTests: XCTestCase {
 
         // 30s later (< 60s TTL): foreground return runs Tier 0 only; Tier 1 is fresh.
         let t30 = t1.advanced(by: .seconds(30))
-        let fgWithinTTL = scheduler.planTier0(trigger: .foregroundReturn, at: t30)
-        XCTAssertEqual(fgWithinTTL.pipelines, [.agentRoster, .apps])
-        XCTAssertFalse(fgWithinTTL.shouldScheduleTier1)
         XCTAssertEqual(scheduler.evaluateTier1(pendingDeepLink: false, at: t30), .skipAllFresh)
 
         // 61s after completion (> 60s TTL): foreground return schedules Tier 1 again.
         let t61 = t1.advanced(by: .seconds(61))
-        let fgAfterTTL = scheduler.planTier0(trigger: .foregroundReturn, at: t61)
-        XCTAssertTrue(fgAfterTTL.shouldScheduleTier1)
         XCTAssertEqual(
             scheduler.evaluateTier1(pendingDeepLink: false, at: t61),
             .deferFor(.milliseconds(1500), reason: .initialDelay)
@@ -92,7 +82,7 @@ final class DomainReadSchedulerTests: XCTestCase {
         let fence = DomainReadScheduler.Fence(accountGeneration: 1, sessionEpoch: 1)
         var scheduler = DomainReadScheduler(fence: fence)
 
-        _ = scheduler.planTier0(trigger: .launch, at: start)
+        _ = scheduler.evaluateTier1(pendingDeepLink: false, at: start)
         let t1 = start.advanced(by: .milliseconds(1500))
         guard case let .runNow(_, runFence) = scheduler.evaluateTier1(pendingDeepLink: false, at: t1) else {
             return XCTFail("Expected Tier 1 to run")
@@ -104,8 +94,7 @@ final class DomainReadSchedulerTests: XCTestCase {
 
         // Next foreground return within TTL retries ONLY the failed pipeline.
         let t10 = t1.advanced(by: .seconds(10))
-        let plan = scheduler.planTier0(trigger: .foregroundReturn, at: t10)
-        XCTAssertTrue(plan.shouldScheduleTier1)
+        _ = scheduler.evaluateTier1(pendingDeepLink: false, at: t10)
         let decision = scheduler.evaluateTier1(pendingDeepLink: false, at: t10.advanced(by: .milliseconds(1500)))
         XCTAssertEqual(decision, .runNow([.assistantLifecycle], fence: fence))
     }
@@ -115,8 +104,8 @@ final class DomainReadSchedulerTests: XCTestCase {
         let fence = DomainReadScheduler.Fence(accountGeneration: 1, sessionEpoch: 1)
         var scheduler = DomainReadScheduler(fence: fence)
 
-        scheduler.beginPushHydration(at: start)
-        _ = scheduler.planTier0(trigger: .foregroundReturn, at: start)
+        scheduler.beginPushHydration(roomID: "target", at: start)
+        _ = scheduler.evaluateTier1(pendingDeepLink: false, at: start)
 
         // At 1.5s, initial delay passed, but pending deep link keeps Tier 1 deferred.
         let at1500 = start.advanced(by: .milliseconds(1500))
@@ -125,7 +114,7 @@ final class DomainReadSchedulerTests: XCTestCase {
             .deferFor(.milliseconds(400), reason: .pushHydration)
         )
 
-        // Even after pendingDeepLink clears, pushHydrationWindow (3s) holds until endPushHydration or window expiry.
+        // Even after pendingDeepLink clears, pushHydrationWindow (6s) holds until endPushHydration or window expiry.
         let at2000 = start.advanced(by: .milliseconds(2000))
         XCTAssertEqual(
             scheduler.evaluateTier1(pendingDeepLink: false, at: at2000),
@@ -133,7 +122,9 @@ final class DomainReadSchedulerTests: XCTestCase {
         )
 
         // Once chat finishes attaching and calls endPushHydration(), Tier 1 runs immediately.
-        scheduler.endPushHydration()
+        scheduler.endPushHydration(roomID: "previous")
+        XCTAssertTrue(scheduler.isPushHydrationActive(pendingDeepLink: false, at: at2000))
+        scheduler.endPushHydration(roomID: "target")
         XCTAssertEqual(
             scheduler.evaluateTier1(pendingDeepLink: false, at: start.advanced(by: .milliseconds(2100))),
             .runNow(DomainReadScheduler.Pipeline.tier1, fence: fence)
@@ -145,8 +136,8 @@ final class DomainReadSchedulerTests: XCTestCase {
         let fence = DomainReadScheduler.Fence(accountGeneration: 1, sessionEpoch: 1)
         var scheduler = DomainReadScheduler(fence: fence)
 
-        scheduler.beginPushHydration(at: start)
-        _ = scheduler.planTier0(trigger: .foregroundReturn, at: start)
+        scheduler.beginPushHydration(roomID: "target", at: start)
+        _ = scheduler.evaluateTier1(pendingDeepLink: false, at: start)
 
         // At 5.8s with pendingDeepLink still true, only 200ms remains before the 6s cap.
         let at5800 = start.advanced(by: .milliseconds(5800))
@@ -168,73 +159,38 @@ final class DomainReadSchedulerTests: XCTestCase {
         let fence = DomainReadScheduler.Fence(accountGeneration: 1, sessionEpoch: 1)
         var scheduler = DomainReadScheduler(fence: fence)
 
-        // First Store tab open starts storeCatalog + wallet (and ignores any non-lazy pipeline passed accidentally).
-        let first = scheduler.beginLazy([.storeCatalog, .wallet, .agentRoster], at: start)
-        XCTAssertEqual(first, .init(pipelines: [.storeCatalog, .wallet], fence: fence))
-
-        // Concurrent/re-entrant switch while in-flight is coalesced (nil).
-        XCTAssertNil(scheduler.beginLazy([.storeCatalog, .wallet], at: start.advanced(by: .milliseconds(100))))
-
-        // Complete both at t=1s.
-        let t1 = start.advanced(by: .seconds(1))
-        scheduler.complete(.storeCatalog, succeeded: true, fence: fence, at: t1)
-        scheduler.complete(.wallet, succeeded: true, fence: fence, at: t1)
-
-        // Switching tabs 20s later does zero HTTP work.
-        XCTAssertNil(scheduler.beginLazy([.storeCatalog, .wallet], at: t1.advanced(by: .seconds(20))))
-
-        // Explicit pull-to-refresh (`force: true`) bypasses TTL immediately.
-        let forced = scheduler.beginLazy([.storeCatalog, .wallet], at: t1.advanced(by: .seconds(20)), force: true)
-        XCTAssertEqual(forced, .init(pipelines: [.storeCatalog, .wallet], fence: fence))
-        scheduler.complete(.storeCatalog, succeeded: true, fence: fence, at: t1.advanced(by: .seconds(21)))
-        scheduler.complete(.wallet, succeeded: true, fence: fence, at: t1.advanced(by: .seconds(21)))
-
-        // Look gallery is independent and still cold on first picker open.
-        let lookPlan = scheduler.beginLazy([.lookGallery], at: t1.advanced(by: .seconds(25)))
-        XCTAssertEqual(lookPlan, .init(pipelines: [.lookGallery], fence: fence))
+        XCTAssertFalse(scheduler.beginLazy(.agentRoster, at: start))
+        for pipeline in DomainReadScheduler.Pipeline.tier2 {
+            XCTAssertTrue(scheduler.beginLazy(pipeline, at: start))
+            XCTAssertFalse(scheduler.beginLazy(pipeline, at: start, force: true))
+            scheduler.complete(pipeline, succeeded: true, fence: fence, at: start)
+            let later = start.advanced(by: .seconds(20))
+            XCTAssertFalse(scheduler.beginLazy(pipeline, at: later))
+            XCTAssertTrue(scheduler.beginLazy(pipeline, at: later, force: true))
+            scheduler.complete(pipeline, succeeded: false, fence: fence, at: later)
+            XCTAssertTrue(scheduler.beginLazy(pipeline, at: later), "Failed forced reads must invalidate the old TTL")
+        }
     }
 
-    func testAccountSwitchAndSignOutWipeTTLsWhileSessionRenewalPreservesFreshTTLs() {
+    func testLateCancelledFlightCannotRetireForegroundReplacement() {
+        var scheduler = DomainReadScheduler()
         let start = ContinuousClock.now
-        let fence1 = DomainReadScheduler.Fence(accountGeneration: 1, sessionEpoch: 1)
-        var scheduler = DomainReadScheduler(fence: fence1)
-
-        // Complete Tier 1 & Tier 2 under account 1, session 1.
-        _ = scheduler.planTier0(trigger: .launch, at: start)
-        let t1 = start.advanced(by: .milliseconds(1500))
-        _ = scheduler.evaluateTier1(pendingDeepLink: false, at: t1)
-        for p in DomainReadScheduler.Pipeline.tier1 {
-            scheduler.complete(p, succeeded: true, fence: fence1, at: t1)
-        }
-        _ = scheduler.beginLazy([.storeCatalog], at: t1)
-        scheduler.complete(.storeCatalog, succeeded: true, fence: fence1, at: t1)
-
-        // Start a wallet read that will be orphaned across session renewal.
-        _ = scheduler.beginLazy([.wallet], at: t1)
-
-        // Same account, bumped sessionEpoch (runtime swap): clears in-flight, preserves fresh TTLs.
-        let fence1Session2 = DomainReadScheduler.Fence(accountGeneration: 1, sessionEpoch: 2)
-        scheduler.activate(fence: fence1Session2)
-        XCTAssertFalse(scheduler.isCurrent(fence1))
-        XCTAssertTrue(scheduler.isCurrent(fence1Session2))
-
-        // Late completion from old session 1 is ignored.
-        scheduler.complete(.wallet, succeeded: true, fence: fence1, at: t1.advanced(by: .seconds(5)))
-        XCTAssertFalse(scheduler.isFresh(.wallet, at: t1.advanced(by: .seconds(5))))
-        XCTAssertTrue(scheduler.isFresh(.storeCatalog, at: t1.advanced(by: .seconds(5))))
-        XCTAssertEqual(scheduler.evaluateTier1(pendingDeepLink: false, at: t1.advanced(by: .seconds(5))), .skipAllFresh)
-
-        // Account switch (accountGeneration 2) wipes ALL TTLs and push state.
-        scheduler.beginPushHydration(at: t1.advanced(by: .seconds(6)))
-        let fence2 = DomainReadScheduler.Fence(accountGeneration: 2, sessionEpoch: 1)
-        scheduler.activate(fence: fence2)
-        XCTAssertFalse(scheduler.isFresh(.storeCatalog, at: t1.advanced(by: .seconds(6))))
-        XCTAssertFalse(scheduler.isFresh(.officialAccounts, at: t1.advanced(by: .seconds(6))))
-        XCTAssertFalse(scheduler.isPushHydrationActive(pendingDeepLink: false, at: t1.advanced(by: .seconds(6))))
-
-        // Sign-out reset wipes everything and advances generation when no next fence is passed.
+        let retired = scheduler.fence
+        scheduler.beginPushHydration(roomID: "target", at: start)
+        _ = scheduler.evaluateTier1(pendingDeepLink: true, at: start)
+        XCTAssertTrue(scheduler.beginLazy(.wallet, at: start))
+        scheduler.recordExternalSuccess(.storeCatalog, at: start)
+        scheduler.cancelPendingWork()
+        XCTAssertFalse(scheduler.isPushHydrationActive(pendingDeepLink: false, at: start))
+        XCTAssertTrue(scheduler.isFresh(.storeCatalog, at: start))
+        XCTAssertTrue(scheduler.beginLazy(.wallet, at: start))
+        scheduler.complete(.wallet, succeeded: true, fence: retired, at: start)
+        XCTAssertFalse(scheduler.isFresh(.wallet, at: start))
+        XCTAssertFalse(scheduler.beginLazy(.wallet, at: start, force: true))
+        XCTAssertEqual(scheduler.evaluateTier1(pendingDeepLink: false, at: start.advanced(by: .seconds(2))),
+                       .deferFor(.milliseconds(1500), reason: .initialDelay))
         scheduler.reset()
-        XCTAssertEqual(scheduler.fence.accountGeneration, 3)
-        XCTAssertEqual(scheduler.fence.sessionEpoch, 0)
+        XCTAssertFalse(scheduler.isFresh(.storeCatalog, at: start))
+        XCTAssertTrue(scheduler.beginLazy(.wallet, at: start))
     }
 }

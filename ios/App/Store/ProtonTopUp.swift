@@ -15,11 +15,11 @@ import SwiftUI
     let balance: @MainActor () -> Int64?
     let betaFeatures: NativeDispatchGate
     /// Tier 2 lazy wallet load when Top Up opens.
-    let refreshBalance: (@MainActor () async -> Void)?
+    let refreshBalance: (@MainActor (Bool) async -> Void)?
 
     init(purchases: ApplePurchaseCoordinator, balance: @escaping @MainActor () -> Int64?,
          betaFeatures: @escaping NativeDispatchGate,
-         refreshBalance: (@MainActor () async -> Void)? = nil) {
+         refreshBalance: (@MainActor (Bool) async -> Void)? = nil) {
         self.purchases = purchases
         self.balance = balance
         self.betaFeatures = betaFeatures
@@ -28,6 +28,7 @@ import SwiftUI
 }
 
 extension EnvironmentValues {
+    @Entry var domainLoadRevision: UInt64 = 0
     @Entry var protonTopUp: ProtonTopUpContext? = nil
     @Entry var protonTopUpRequiresBeta = false
 }
@@ -122,6 +123,7 @@ struct ProtonTopUpButton: View {
 /// out-of-Protons signal yet, so this reads the account's fresh balance:
 /// shown only below one whole Proton, never on a stale or missing read.
 struct ProtonTopUpChatNotice: View {
+    @Environment(\.domainLoadRevision) private var domainLoadRevision
     let design: LiveDesign
     @Environment(\.protonTopUp) private var context
     @State private var presented = false
@@ -140,6 +142,7 @@ struct ProtonTopUpChatNotice: View {
             }
         }
         .protonTopUpSheet(design: design, isPresented: $presented)
+        .task(id: domainLoadRevision) { await context?.refreshBalance?(false) }
     }
 }
 
@@ -238,6 +241,7 @@ struct ProtonTopUpSheet: View {
     var onFinished: (() -> Void)? = nil
 
     @ObservedObject private var purchases: ApplePurchaseCoordinator
+    @Environment(\.domainLoadRevision) private var domainLoadRevision
     @State private var restoring = false
     @Environment(\.protonTopUpRequiresBeta) private var requiresBeta
     @Environment(\.dismiss) private var dismiss
@@ -270,6 +274,7 @@ struct ProtonTopUpSheet: View {
                 .padding(.top, kit.space(.s2))
                 .padding(.bottom, kit.space(.s6))
             }
+            .refreshable { [context] in await context.refreshBalance?(true) }
             .accessibilityIdentifier("topup.sheet")
             .scrollBounceBehavior(.basedOnSize)
             .background(kit.color(.ground, scheme: scheme).ignoresSafeArea())
@@ -290,10 +295,9 @@ struct ProtonTopUpSheet: View {
         .interactiveDismissDisabled(purchasing)
         .task {
             purchases.clearSettledOutcomes()
-            async let balanceLoad: Void = context.refreshBalance?() ?? ()
             if purchases.state == .unavailable { await purchases.load() }
-            _ = await balanceLoad
         }
+        .task(id: domainLoadRevision) { await context.refreshBalance?(false) }
         .onDisappear { purchases.clearSettledOutcomes() }
     }
 
@@ -345,7 +349,10 @@ struct ProtonTopUpSheet: View {
             closedNotice
         case .unavailable:
             AtumNotice(glyph: .alertCircle, title: copy(ProtonTopUpCopyKey.closedTitle), tone: .warning) {
-                Button(copy(ProtonTopUpCopyKey.retry)) { Task { await purchases.load() } }
+                Button(copy(ProtonTopUpCopyKey.retry)) {
+                    Task { await context.refreshBalance?(true) }
+                    Task { await purchases.load() }
+                }
                     .buttonStyle(.atumSecondary)
                     .accessibilityIdentifier("topup.retry")
             }

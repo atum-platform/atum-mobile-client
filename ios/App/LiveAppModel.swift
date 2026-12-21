@@ -365,13 +365,10 @@ final class LiveAppModel {
     private let nativeDisplay = NativeDisplayRefresh()
     private var lookGallery: [LookPack] { nativeDisplay.lookGallery.entry?.value ?? [] }
     private var openRoomLook: RoomLookSelection = .default
-    @ObservationIgnored private var lookGalleryTask: Task<Void, Never>?
     @ObservationIgnored private var domainReadScheduler = DomainReadScheduler()
-    @ObservationIgnored private var domainSessionGeneration: UInt64 = 0
     @ObservationIgnored private var tier1DomainReadTask: Task<Void, Never>?
-    @ObservationIgnored private var storeCatalogTask: Task<Void, Never>?
-    @ObservationIgnored private var walletReadTask: Task<Void, Never>?
-    @ObservationIgnored private var legacyAppLooksTask: Task<Void, Never>?
+    @ObservationIgnored private var lazyReads: [DomainReadScheduler.Pipeline: Task<Void, Never>] = [:]
+    private(set) var domainLoadRevision: UInt64 = 0
     @ObservationIgnored private var roomLookWrites = [String: UUID]()
     @ObservationIgnored private let lookAssets = LookAssetStore()
     @ObservationIgnored private var appCatalogRefresh = AppCatalogRefresh()
@@ -468,6 +465,7 @@ final class LiveAppModel {
             let nextAccountID = context?.runtime.ticket.session.userID
             let accountChanged = previousAccountID != nextAccountID
             if accountChanged {
+                cancelScheduledDomainReads()
                 assistantReachabilityBinder.teardown()
                 if widgetRouter.spaceScope.isCompany {
                     widgetRouter.selectSpace(.personal)
@@ -532,7 +530,7 @@ final class LiveAppModel {
         purchases: applePurchases,
         balance: { [weak self] in self?.freshWalletAvailable },
         betaFeatures: { [weak self] in self?.betaFeatures == true },
-        refreshBalance: { [weak self] in await self?.ensureWalletLoaded() }
+        refreshBalance: { [weak self] force in await self?.ensureWalletLoaded(force: force) }
     )
 
     /// The ledger balance for purchase authorization, from a fresh wallet read only.
@@ -542,8 +540,12 @@ final class LiveAppModel {
 
     func refreshApplePurchaseWallet() async {
         guard let client = domainClient else { return }
+        let fence = domainReadScheduler.fence
         let request = beginWalletRefresh()
+        domainReadScheduler.invalidate([.wallet])
         let result = await readWallet(using: client)
+        guard request == walletRefreshGeneration, domainReadScheduler.isCurrent(fence),
+              !signOutInProgress, !accountAccessFenced else { return }
         applyWalletRefresh(result, request: request, client: client)
         if case .success = result, case .signedIn = stage, !signOutInProgress,
            domainClient === client {
@@ -769,8 +771,8 @@ final class LiveAppModel {
             default: replaced = true
             }
             guard replaced else { return }
+            cancelScheduledDomainReads()
             nativeDisplay.cancelDomainReads()
-            appWorkspaceReads.cancelReads()
             retireWorkModelPickers()
             assistantProjections.retire()
             assistantProjections.bindModelBootstrap(modelBootstrapStore)
@@ -851,10 +853,11 @@ final class LiveAppModel {
         chatMemoryControllers.removeAll()
     }
 
-    private func refreshChatMemoryIfBound() async {
-        guard chatMemoryStore.activeAccountID != nil, chatMemoryBridge.isBound,
-              chatMemoryStore.needsListRefresh else { return }
-        _ = await chatMemoryStore.refreshAll()
+    private func refreshChatMemoryIfBound() async -> Bool {
+        guard !Task.isCancelled, chatMemoryStore.activeAccountID != nil, chatMemoryBridge.isBound else { return false }
+        guard chatMemoryStore.needsListRefresh else { return true }
+        if case .success = await chatMemoryStore.refreshAll() { return true }
+        return false
     }
 
     func reauthenticateChatMemory() {
@@ -1948,7 +1951,7 @@ final class LiveAppModel {
         if fromTap { isSceneActive = true }
         guard isSceneActive else { return }
         if fromTap || widgetRouter.pendingDeepLinkRoomID != nil {
-            domainReadScheduler.beginPushHydration(at: .now)
+            domainReadScheduler.beginPushHydration(roomID: roomID, at: .now)
         }
         wakeSessionKeepAlive()
         guard let liveMatrix else { return }
@@ -4605,7 +4608,6 @@ final class LiveAppModel {
                 do {
                     try await client.revokeWorkPlanConsent(plan: plan, isCurrent: current)
                     self?.modelBootstrapStore.invalidateAccount()
-                    self?.domainReadScheduler.invalidate([.modelBootstrapWarm])
                     return true
                 } catch {
                     return false
@@ -4622,10 +4624,7 @@ final class LiveAppModel {
                 let record = try? await client.setWorkAccountConsent(alsoWhenScheduled: alsoWhenScheduled,
                                                                      resumePlan: resumePlan, isCurrent: current)
                 guard current() else { return nil }
-                if record != nil {
-                    self?.modelBootstrapStore.invalidateAccount()
-                    self?.domainReadScheduler.invalidate([.modelBootstrapWarm])
-                }
+                if record != nil { self?.modelBootstrapStore.invalidateAccount() }
                 return self?.noteWorkAccountConsent(record, generation: generation)
             },
             revokeAccountConsent: { [weak self] in
@@ -4635,7 +4634,6 @@ final class LiveAppModel {
                 if record != nil {
                     self?.modelBootstrapStore.invalidateAccount()
                     self?.modelBootstrapStore.clearDurableWorkFaces()
-                    self?.domainReadScheduler.invalidate([.modelBootstrapWarm])
                 }
                 return self?.noteWorkAccountConsent(record, generation: generation)
             }
@@ -4693,10 +4691,7 @@ final class LiveAppModel {
                 let record = try? await client.setWorkAccountConsent(alsoWhenScheduled: true, resumePlan: resumePlan,
                                                                      isCurrent: current)
                 guard current() else { return nil }
-                if record != nil {
-                    self?.modelBootstrapStore.invalidateAccount()
-                    self?.domainReadScheduler.invalidate([.modelBootstrapWarm])
-                }
+                if record != nil { self?.modelBootstrapStore.invalidateAccount() }
                 return self?.noteWorkAccountConsent(record, generation: generation)
             },
             known: { [weak self] in self?.currentWorkConsentSession(generation).record },
@@ -4739,7 +4734,6 @@ final class LiveAppModel {
               AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) else { return .unavailable }
         if case .confirmed = result {
             modelBootstrapStore.invalidateAccount()
-            domainReadScheduler.invalidate([.modelBootstrapWarm])
         }
         return result
     }
@@ -6107,8 +6101,7 @@ final class LiveAppModel {
     /// `useAppBotComposerActions`). While the chat is open and the app is
     /// ready without a manifest for its current version, read it; after a
     /// failed read, try again at 3, 10 and 30 s, then wait for the chat to
-    /// change. A held manifest costs nothing here: the prefetch and the
-    /// panel keep it fresh.
+    /// change. The open chat and the panel share the versioned manifest.
     func loadAppComposerActions(roomID: String) async {
         guard let slug = appDescriptor(roomID: roomID)?.app else { return }
         var retries = AppComposerActionsPolicy.readRetryDelays[...]
@@ -6125,7 +6118,7 @@ final class LiveAppModel {
     /// Panel opens and onboarding can await this app's manifest. A failed
     /// refresh leaves any matching last good workspace available.
     private func refreshAppWorkspace(slug: String) async -> Bool {
-        guard let client = domainClient, case .signedIn = stage,
+        guard canLoadDomains, let client = domainClient,
               let descriptor = appsRead.value?.apps.first(where: { $0.app == slug }) else { return false }
         return await appWorkspaceReads.refresh(descriptor, fetch: client.appWorkspace(slug:))
     }
@@ -7276,14 +7269,7 @@ final class LiveAppModel {
                                                                  ownUserID: current.runtime.ticket.session.userID)
         else { return }
         reconcileAppBotChatChips(info)
-        if let descriptor = appDescriptor(roomID: roomID),
-           descriptor.hasSurface,
-           appWorkspaceReads.workspace(for: descriptor) == nil {
-            let slug = descriptor.app
-            Task { @MainActor [weak self] in
-                _ = await self?.refreshAppWorkspace(slug: slug)
-            }
-        }
+        loadOpenRoomDomains(roomID)
         let lastChat = LastPersonalChatStore(matrixUserID: info.context.ownUserID)
         if !isRestore { lastChat.clearExit(roomID) }
         if conversation?.roomID == roomID {
@@ -7403,11 +7389,34 @@ final class LiveAppModel {
             } else {
                 _ = self.voiceNoteEngine(for: conversation, restoringOnly: true)
                 if self.widgetRouter.pendingDeepLinkRoomID == nil {
-                    self.domainReadScheduler.endPushHydration()
+                    self.domainReadScheduler.endPushHydration(roomID: roomID)
                 }
             }
         }
         if liveMatrix.isReady { observeConversationLook(on: liveMatrix, roomID: roomID) }
+    }
+
+    private func loadOpenRoomDomains(_ roomID: String) {
+        guard canLoadDomains, let client = domainClient else { return }
+        let fence = domainReadScheduler.fence
+        let app = appDescriptor(roomID: roomID)
+        let selection = conversation?.roomID == roomID ? openRoomLook : .default
+        guard app?.hasSurface == true || selection != .default else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.canLoadDomains, self.domainReadScheduler.isCurrent(fence), self.domainClient === client,
+                  self.conversation?.roomID == roomID else { return }
+            if let app, app.hasSurface {
+                _ = await self.refreshAppWorkspace(slug: app.app)
+            }
+            guard self.domainReadScheduler.isCurrent(fence), self.conversation?.roomID == roomID,
+                  case let .pack(id) = self.openRoomLook,
+                  !self.appLookPacks().contains(where: { $0.pack.id == id }) else { return }
+            await self.ensureLookGalleryLoaded(includeLegacyAppWorkspaces: false)
+            if self.domainReadScheduler.isCurrent(fence), self.conversation?.roomID == roomID,
+               self.openRoomLook == .pack(id), !self.lookGallery.contains(where: { $0.id == id }) {
+                await self.ensureLegacyRoomLook()
+            }
+        }
     }
 
     private func observeConversationLook(on liveMatrix: LiveMatrixSession, roomID: String) {
@@ -7415,13 +7424,7 @@ final class LiveAppModel {
             guard let self, let liveMatrix, self.liveMatrix === liveMatrix,
                   self.conversation?.roomID == roomID else { return }
             self.openRoomLook = value
-            if case let .pack(packID) = value,
-               !self.lookGallery.contains(where: { $0.id == packID }),
-               !self.appLookPacks().contains(where: { $0.pack.id == packID }) {
-                Task { @MainActor [weak self] in
-                    await self?.ensureLookGalleryLoaded(includeLegacyAppWorkspaces: false)
-                }
-            }
+            if case .pack = value { self.loadOpenRoomDomains(roomID) }
         }
     }
 
@@ -7761,6 +7764,8 @@ final class LiveAppModel {
         didRefreshDomainOnForegroundEntry = false
         if returningFromBackground {
             returningFromBackground = false
+            domainLoadRevision &+= 1
+            scheduleTier1DomainReads()
             if let session = captureSession, session.isCurrent() {
                 session.delivery.resumeStatusPolling()
                 _ = session.delivery.recoverStuckUploads()
@@ -7786,8 +7791,7 @@ final class LiveAppModel {
     /// suspension would strand custody. The next activation renews instead.
     func sceneEnteredBackground() {
         isSceneActive = false
-        cancelPendingDomainReadTasks()
-        domainReadScheduler.cancelPendingWork()
+        cancelScheduledDomainReads(background: true)
         mobileWorkStore.handleEnterBackground()
         handleCompanyWorkDidEnterBackground()
         flushChatListSnapshot()
@@ -8000,7 +8004,7 @@ final class LiveAppModel {
         let startingUserID = context?.runtime.ticket.session.userID
         isRefreshingDomainOnForeground = true
         defer { isRefreshingDomainOnForeground = false }
-        async let domainReads: Void = refreshDomainReads(trigger: .foregroundReturn)
+        async let domainReads: Void = refreshDomainReads()
         async let companyRefresh: Void = refreshCompanyWorkspace()
         _ = await (domainReads, companyRefresh)
         guard account == accountScopeGeneration, !signOutInProgress, case .signedIn = stage else { return }
@@ -8015,7 +8019,7 @@ final class LiveAppModel {
                 pendingDeepLink: widgetRouter.pendingDeepLinkRoomID != nil,
                 at: .now
             )
-            if activePrincipal != nil || !pushHydrating {
+            if canLoadDomains, !pushHydrating {
                 await modelBootstrapStore.recoverOnReconnect(
                     activeAgentPrincipals: activePrincipal.map { [$0] } ?? [],
                     warmAccountIfCold: false
@@ -8096,7 +8100,7 @@ final class LiveAppModel {
         companyLeftRooms.removeAll()
         companyLeftToken &+= 1
         accountScopeGeneration &+= 1
-        cancelScheduledDomainReads(resetScheduler: true)
+        cancelScheduledDomainReads()
         syncCompanyPeopleRoles()
         resetCompanyWorkForAccountSwitch()
         syncCompanyWork(probeCapabilities: true)
@@ -8114,7 +8118,7 @@ final class LiveAppModel {
         companyLeftRooms.removeAll()
         companyLeftToken &+= 1
         accountScopeGeneration &+= 1
-        cancelScheduledDomainReads(resetScheduler: true)
+        cancelScheduledDomainReads()
         syncCompanyPeopleRoles()
         resetCompanyWorkForSignOut()
     }
@@ -8860,7 +8864,7 @@ final class LiveAppModel {
         Task { @MainActor [weak self] in await self?.loadOwnHandle() }
         refreshPersonalContactsQuietly()
         async let matrixRefresh: Void = refreshMatrix()
-        async let domainRefresh: Void = refreshDomainReads(trigger: .launch)
+        async let domainRefresh: Void = refreshDomainReads()
         async let recoveryRefresh: Void = refreshRecoveryState()
         async let firstRunRefresh: Void = refreshFirstRunMarker()
         async let companyRefresh: Void = refreshCompanyDirectory()
@@ -9100,6 +9104,13 @@ final class LiveAppModel {
                       let startingUserID,
                       self.context?.runtime.ticket.session.userID == startingUserID,
                       self.modelBootstrapStore.accountID == startingUserID else { return }
+                guard self.canLoadDomains else { return }
+                if self.domainReadScheduler.isPushHydrationActive(
+                    pendingDeepLink: self.widgetRouter.pendingDeepLinkRoomID != nil, at: .now
+                ) {
+                    self.scheduleTier1DomainReads()
+                    return
+                }
                 let activePrincipal = self.conversation.flatMap { self.agentForRoom($0.roomID)?.principal }
                 await self.modelBootstrapStore.recoverOnReconnect(
                     activeAgentPrincipals: activePrincipal.map { [$0] } ?? []
@@ -9816,7 +9827,7 @@ final class LiveAppModel {
             betaFeatureState.record(domain.betaFeatures)
             domainRecoveryState = .available
             LiveAuthDiagnostics.recordSuccess(phase: "domain_reauthorization")
-            await refreshDomainReads(trigger: .authRecovery)
+            await refreshDomainReads()
             guard context?.installation == current.installation else { return }
             if let liveMatrix { acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
             await refreshCompanyWorkspace()
@@ -10386,9 +10397,7 @@ final class LiveAppModel {
         appManageMemory.reset()
         appBotChatChips.beginAccount(appAccountGeneration, accountKey: nextInstallationID?.uuidString)
         appAccountInstallationID = nextInstallationID
-        lookGalleryTask?.cancel()
-        lookGalleryTask = nil
-        cancelScheduledDomainReads(resetScheduler: true)
+        cancelScheduledDomainReads()
         liveMatrix?.stopObservingRoomLook()
         openRoomLook = .default
         roomLookWrites.removeAll()
@@ -10879,9 +10888,7 @@ final class LiveAppModel {
         let matrix = LiveMatrixSession(runtime: current.runtime, avatarThumbnailScope: avatarThumbnailScope,
                                        cachedRoster: cachedChatList)
         liveMatrix = matrix
-        domainSessionGeneration &+= 1
-        cancelPendingDomainReadTasks()
-        domainReadScheduler.activate(fence: currentDomainReadFence())
+        cancelScheduledDomainReads()
         observeInvites(on: matrix)
         installCaptureSession(matrix)
         homeHoldTask = Task { @MainActor [weak self] in
@@ -11973,9 +11980,7 @@ final class LiveAppModel {
                                              combinedAccount: current.combinedAccount)
             context = replacementContext
             liveMatrix = replacement
-            domainSessionGeneration &+= 1
-            cancelPendingDomainReadTasks()
-            domainReadScheduler.activate(fence: currentDomainReadFence())
+            cancelScheduledDomainReads()
             installCaptureSession(replacement)
             inviteDeclineRetryInviters = [:]
             activateDisplayScopes(replacementContext)
@@ -11990,6 +11995,8 @@ final class LiveAppModel {
             } else if let accountResume {
                 restoreAccountServiceIfMissing(accountResume)
             }
+            scheduleTier1DomainReads()
+            if let roomID = conversation?.roomID { loadOpenRoomDomains(roomID) }
             await replacement.start()
             guard self.liveMatrix === replacement,
                   context?.installation == current.installation else { return RenewalAttempt(result: .superseded) }
@@ -12023,7 +12030,7 @@ final class LiveAppModel {
             LiveFlowLog.session(.continuity, outcome: "account_service_restored")
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                await self.refreshDomainReads(trigger: .authRecovery)
+                await self.refreshDomainReads()
                 if let liveMatrix = self.liveMatrix { self.acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
                 await self.refreshAppBotPointers()
                 await self.refreshAppShortcuts()
@@ -12036,33 +12043,27 @@ final class LiveAppModel {
         }
     }
 
-    private func currentDomainReadFence() -> DomainReadScheduler.Fence {
-        DomainReadScheduler.Fence(
-            accountGeneration: accountScopeGeneration,
-            sessionEpoch: domainSessionGeneration &+ (liveMatrix?.sessionEpoch ?? 0)
-        )
-    }
-
-    private func cancelPendingDomainReadTasks() {
+    /// Matrix sync restarts change the SDK epoch without replacing the domain
+    /// client. Retire reads only at actual ownership and scene boundaries.
+    private func cancelScheduledDomainReads(background: Bool = false) {
+        modelBootstrapStore.cancelAccountWarm()
         tier1DomainReadTask?.cancel()
         tier1DomainReadTask = nil
-        storeCatalogTask?.cancel()
-        storeCatalogTask = nil
-        walletReadTask?.cancel()
-        walletReadTask = nil
-        legacyAppLooksTask?.cancel()
-        legacyAppLooksTask = nil
-        lookGalleryTask?.cancel()
-        lookGalleryTask = nil
+        for task in lazyReads.values { task.cancel() }
+        lazyReads.removeAll()
+        appWorkspaceReads.cancelReads()
+        if let scope = officialAccountsCadence.scope { officialAccountsCadence.abandon(scope: scope) }
+        if background {
+            domainReadScheduler.cancelPendingWork()
+        } else {
+            domainReadScheduler.reset()
+            domainLoadRevision &+= 1
+        }
     }
 
-    private func cancelScheduledDomainReads(resetScheduler: Bool) {
-        cancelPendingDomainReadTasks()
-        if resetScheduler {
-            domainReadScheduler.reset(nextFence: currentDomainReadFence())
-        } else {
-            domainReadScheduler.cancelPendingWork()
-        }
+    private var canLoadDomains: Bool {
+        guard case .signedIn = stage else { return false }
+        return !signOutInProgress && !accountAccessFenced && (!returningFromBackground || isSceneActive)
     }
 
     /// Tiered startup & foreground domain reads (`REQ-MOBILE-10X-LEANDOWN-01` Slice 4):
@@ -12071,8 +12072,7 @@ final class LiveAppModel {
     ///   `readAssistantLifecycleCapability`, `refreshChatMemoryIfBound`, `modelBootstrapStore.warmAccount()`.
     /// - Tier 2 (strictly lazy on-demand): `readStoreCatalog`, `readWallet`, `refreshLookGallery`,
     ///   and per-app workspace reads.
-    private func refreshDomainReads(prioritizingWorkspace slug: String? = nil,
-                                    trigger: DomainReadScheduler.Trigger = .foregroundReturn) async {
+    private func refreshDomainReads(prioritizingWorkspace slug: String? = nil) async {
         let catalogRevision = appCatalogRefresh.begin()
         if domainClient == nil { await restoreDomainAccessSilently() }
         guard let current = context, let displayGeneration = nativeDisplay.generation,
@@ -12088,9 +12088,8 @@ final class LiveAppModel {
             return
         }
         let appGeneration = appAccountGeneration
-        let fence = currentDomainReadFence()
-        domainReadScheduler.activate(fence: fence)
-        let tier0Plan = domainReadScheduler.planTier0(trigger: trigger, at: .now)
+        // Start the bounded timer independently of slow roster or catalog reads.
+        scheduleTier1DomainReads()
 
         async let rosterRefresh = refreshAgentRoster(using: domainClient)
         async let appsResponse = readApps(using: domainClient)
@@ -12110,15 +12109,16 @@ final class LiveAppModel {
         if let slug, self.domainClient === domainClient, appAccountGeneration == appGeneration {
             _ = await refreshAppWorkspace(slug: slug)
         }
-        if tier0Plan.shouldScheduleTier1 {
-            scheduleTier1DomainReads(for: current, client: domainClient, fence: tier0Plan.fence)
-        }
     }
 
-    private func scheduleTier1DomainReads(for current: Context,
-                                          client: NativeDomainClient,
-                                          fence: DomainReadScheduler.Fence) {
-        guard tier1DomainReadTask == nil, domainReadScheduler.isCurrent(fence) else { return }
+    private func scheduleTier1DomainReads() {
+        guard canLoadDomains, tier1DomainReadTask == nil,
+              let current = context, let client = domainClient else { return }
+        let fence = domainReadScheduler.fence
+        // The bootstrap store also invalidates on consent and source changes.
+        if !modelBootstrapStore.isAccountWarmFresh() {
+            domainReadScheduler.invalidate([.modelBootstrapWarm])
+        }
         tier1DomainReadTask = Task { @MainActor [weak self] in
             defer {
                 if let self, self.domainReadScheduler.isCurrent(fence) {
@@ -12151,30 +12151,13 @@ final class LiveAppModel {
                                      for current: Context,
                                      client: NativeDomainClient,
                                      fence: DomainReadScheduler.Fence) async {
-        guard !pipelines.isEmpty else { return }
-        var released = false
-        defer {
-            if !released {
-                domainReadScheduler.abandonInFlight(pipelines, fence: fence)
-            }
-        }
-        guard case .signedIn = stage, !signOutInProgress, !Task.isCancelled,
-              domainReadScheduler.isCurrent(fence),
-              domainClient === client, context?.runtime === current.runtime else { return }
+        guard canLoadDomains, !Task.isCancelled, domainReadScheduler.isCurrent(fence) else { return }
 
-        let shouldReadOfficial: Bool
-        let officialScope: OfficialAccountsRetryCadence.Scope?
-        if pipelines.contains(.officialAccounts) {
-            let scope = OfficialAccountsRetryCadence.Scope(
-                accountID: current.runtime.ticket.session.userID,
-                generation: officialAccountsClientGeneration
-            )
-            officialScope = scope
-            shouldReadOfficial = officialAccountsCadence.begin(scope: scope, now: Date())
-        } else {
-            officialScope = nil
-            shouldReadOfficial = false
-        }
+        let officialScope = OfficialAccountsRetryCadence.Scope(
+            accountID: current.runtime.ticket.session.userID, generation: officialAccountsClientGeneration
+        )
+        let shouldReadOfficial = pipelines.contains(.officialAccounts)
+            && officialAccountsCadence.begin(scope: officialScope, now: Date())
         let shouldReadLifecycle = pipelines.contains(.assistantLifecycle)
         let shouldRefreshMemory = pipelines.contains(.chatMemory)
         let shouldWarmModels = pipelines.contains(.modelBootstrapWarm)
@@ -12183,28 +12166,24 @@ final class LiveAppModel {
         async let officialAccountsResponse = readOfficialAccounts(if: shouldReadOfficial, using: client)
         async let lifecycleCapability: AgentLifecycleCapability? = shouldReadLifecycle
             ? readAssistantLifecycleCapability(using: client) : nil
-        async let chatMemoryRefresh: Void = shouldRefreshMemory
-            ? refreshChatMemoryIfBound() : ()
+        async let chatMemoryRefresh = shouldRefreshMemory ? refreshChatMemoryIfBound() : false
         async let modelBootstrapWarm: Void = shouldWarmModels
             ? modelBootstrapStore.warmAccount() : ()
 
-        let (officialAccountsResult, lifecycleResult, _, _) = await (
+        let (officialAccountsResult, lifecycleResult, memorySucceeded, _) = await (
             officialAccountsResponse, lifecycleCapability, chatMemoryRefresh, modelBootstrapWarm
         )
 
         guard !Task.isCancelled, !signOutInProgress,
               domainReadScheduler.isCurrent(fence),
               domainClient === client, context?.runtime === current.runtime else {
-            if let officialScope { officialAccountsCadence.abandon(scope: officialScope) }
-            domainReadSuperseded(current, client: client, stage: "tier1_domain_reads")
+            // Cancellation already released the cadence slot for this generation.
             return
         }
 
         let completedAt = ContinuousClock.now
-        released = true
-
         if shouldReadLifecycle {
-            let lifecycleSucceeded = lifecycleResult != nil
+            let lifecycleSucceeded = lifecycleResult != nil && assistantLifecycleGeneration == lifecycleGeneration
             if assistantLifecycleGeneration == lifecycleGeneration {
                 assistantLifecycleCapability = lifecycleResult
             }
@@ -12213,56 +12192,37 @@ final class LiveAppModel {
         }
 
         if shouldRefreshMemory {
-            let memorySucceeded = !chatMemoryStore.needsListRefresh
             domainReadScheduler.complete(.chatMemory, succeeded: memorySucceeded,
                                          fence: fence, at: completedAt)
         }
 
         if shouldWarmModels {
-            let allowsWork = AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent)
-            let warmSucceeded = modelBootstrapStore.isAccountWarmFresh() || !allowsWork
+            let warmSucceeded = modelBootstrapStore.isAccountWarmFresh()
             domainReadScheduler.complete(.modelBootstrapWarm, succeeded: warmSucceeded,
                                          fence: fence, at: completedAt)
         }
 
-        if pipelines.contains(.officialAccounts) {
-            if let officialAccountsResult, let officialScope {
-                switch officialAccountsResult {
-                case .abandoned:
-                    officialAccountsCadence.abandon(scope: officialScope)
-                    domainReadScheduler.complete(.officialAccounts, succeeded: false,
-                                                 fence: fence, at: completedAt)
-                case let .completed(result, retryAfterSeconds):
-                    let isCurrentCadence: Bool
-                    let succeeded: Bool
-                    switch result {
-                    case .success:
-                        isCurrentCadence = officialAccountsCadence.succeed(scope: officialScope)
-                        succeeded = true
-                    case .failure:
-                        isCurrentCadence = officialAccountsCadence.fail(
-                            scope: officialScope,
-                            now: Date(),
-                            retryAfterSeconds: retryAfterSeconds
-                        )
-                        succeeded = false
-                    }
-                    domainReadScheduler.complete(.officialAccounts, succeeded: succeeded,
-                                                 fence: fence, at: completedAt)
-                    if isCurrentCadence {
-                        apply(result, to: &officialAccountsRead)
-                        applyFounderRead()
-                        if case .success = result {
-                            await refreshFounderChat()
-                        }
-                    }
-                }
-            } else {
-                // Skipped by `officialAccountsCadence` retry-after cooldown; release without caching fresh.
-                domainReadScheduler.complete(.officialAccounts, succeeded: false,
-                                             fence: fence, at: completedAt)
-            }
+        guard pipelines.contains(.officialAccounts) else { return }
+        guard case let .completed(result, retryAfterSeconds)? = officialAccountsResult else {
+            if shouldReadOfficial { officialAccountsCadence.abandon(scope: officialScope) }
+            domainReadScheduler.complete(.officialAccounts, succeeded: false, fence: fence, at: completedAt)
+            return
         }
+        let accepted: Bool
+        switch result {
+        case .success:
+            accepted = officialAccountsCadence.succeed(scope: officialScope)
+        case .failure:
+            accepted = officialAccountsCadence.fail(scope: officialScope, now: Date(),
+                                                   retryAfterSeconds: retryAfterSeconds)
+        }
+        if accepted {
+            apply(result, to: &officialAccountsRead)
+            applyFounderRead()
+        }
+        let fresh = accepted && officialAccountsRead.condition == .fresh
+        domainReadScheduler.complete(.officialAccounts, succeeded: fresh, fence: fence, at: completedAt)
+        if fresh { await refreshFounderChat() }
     }
 
     // MARK: Tier 2 Lazy On-Demand Domain Reads
@@ -12286,153 +12246,99 @@ final class LiveAppModel {
         await ensureLazyStoreOrWallet(pipelines: [.wallet], force: force)
     }
 
-    private func ensureLazyStoreOrWallet(pipelines: Set<DomainReadScheduler.Pipeline>,
-                                         force: Bool) async {
-        guard case .signedIn = stage, !signOutInProgress else { return }
-        if domainClient == nil { await restoreDomainAccessSilently() }
-        guard case .signedIn = stage, !signOutInProgress, let current = context else { return }
+    private func ensureLazyStoreOrWallet(pipelines: Set<DomainReadScheduler.Pipeline>, force: Bool) async {
+        guard canLoadDomains, !Task.isCancelled else { return }
+        let account = accountScopeGeneration
+        if domainClient == nil {
+            guard !isRefreshingProduct, !isRefreshingDomainOnForeground else { return }
+            await restoreDomainAccessSilently()
+        }
+        guard canLoadDomains, accountScopeGeneration == account, !Task.isCancelled else { return }
         guard let client = domainClient else {
             if pipelines.contains(.storeCatalog) { storeCatalogRead.fail(.unavailable) }
             if pipelines.contains(.wallet) { walletRead.fail(.unavailable) }
             return
         }
-        let fence = currentDomainReadFence()
-        domainReadScheduler.activate(fence: fence)
-        guard let plan = domainReadScheduler.beginLazy(pipelines, at: .now, force: force) else {
-            if pipelines.contains(.storeCatalog), let existing = storeCatalogTask {
-                await existing.value
+        let catalog: Task<Void, Never>?
+        if pipelines.contains(.storeCatalog) {
+            catalog = lazyRead(.storeCatalog, force: force) { model in
+                if model.storeCatalogRead.value == nil { model.storeCatalogRead.clear() }
+                let result = await model.readStoreCatalog(using: client)
+                guard !Task.isCancelled else { return false }
+                model.apply(result, to: &model.storeCatalogRead)
+                return model.storeCatalogRead.condition == .fresh
             }
-            if pipelines.contains(.wallet), let existing = walletReadTask {
-                await existing.value
-            }
-            return
+        } else {
+            catalog = nil
         }
-        let wantsStore = plan.pipelines.contains(.storeCatalog)
-        let wantsWallet = plan.pipelines.contains(.wallet)
-        var createdStoreTask: Task<Void, Never>?
-        var createdWalletTask: Task<Void, Never>?
-
-        if wantsStore {
-            let task = Task { @MainActor [weak self] in
-                guard let self else { return }
-                var released = false
-                defer {
-                    if !released {
-                        self.domainReadScheduler.abandonInFlight([.storeCatalog], fence: plan.fence)
-                    }
-                }
-                let answer = await self.readStoreCatalog(using: client)
-                guard !Task.isCancelled, !self.signOutInProgress,
-                      self.domainReadScheduler.isCurrent(plan.fence),
-                      self.domainClient === client,
-                      self.context?.runtime === current.runtime else { return }
-                released = true
-                self.apply(answer, to: &self.storeCatalogRead)
-                let succeeded: Bool = if case .success = answer { true } else { false }
-                self.domainReadScheduler.complete(.storeCatalog, succeeded: succeeded,
-                                                  fence: plan.fence, at: .now)
-            }
-            storeCatalogTask = task
-            createdStoreTask = task
+        if pipelines.contains(.wallet) {
+            await lazyRead(.wallet, force: force) { model in
+                if model.walletRead.value == nil { model.walletRead.clear() }
+                let request = model.beginWalletRefresh()
+                let result = await model.readWallet(using: client)
+                guard !Task.isCancelled else { return false }
+                model.applyWalletRefresh(result, request: request, client: client)
+                return model.walletRead.condition == .fresh && request == model.walletRefreshGeneration
+            }?.value
         }
-
-        if wantsWallet {
-            let task = Task { @MainActor [weak self] in
-                guard let self else { return }
-                var released = false
-                defer {
-                    if !released {
-                        self.domainReadScheduler.abandonInFlight([.wallet], fence: plan.fence)
-                    }
-                }
-                let walletRequest = self.beginWalletRefresh()
-                let answer = await self.readWallet(using: client)
-                guard !Task.isCancelled, !self.signOutInProgress,
-                      self.domainReadScheduler.isCurrent(plan.fence),
-                      self.domainClient === client,
-                      self.context?.runtime === current.runtime else { return }
-                released = true
-                self.applyWalletRefresh(answer, request: walletRequest, client: client)
-                let succeeded: Bool = if case .success = answer { true } else { false }
-                self.domainReadScheduler.complete(.wallet, succeeded: succeeded,
-                                                  fence: plan.fence, at: .now)
-            }
-            walletReadTask = task
-            createdWalletTask = task
-        }
-
-        if let createdStoreTask {
-            await createdStoreTask.value
-            if storeCatalogTask == createdStoreTask { storeCatalogTask = nil }
-        } else if pipelines.contains(.storeCatalog), let existing = storeCatalogTask {
-            await existing.value
-        }
-        if let createdWalletTask {
-            await createdWalletTask.value
-            if walletReadTask == createdWalletTask { walletReadTask = nil }
-        } else if pipelines.contains(.wallet), let existing = walletReadTask {
-            await existing.value
-        }
+        await catalog?.value
     }
 
-    /// Tier 2 lazy loader for the Look Gallery (and optional legacy app look workspaces
-    /// when opening the Background picker), TTL-gated so repeated opens stay silent.
+    /// The model owns shared reads. A disappearing view may stop waiting but
+    /// only a scope change cancels the flight for all of its consumers.
+    private func lazyRead(_ pipeline: DomainReadScheduler.Pipeline, force: Bool,
+                          read: @escaping @MainActor (LiveAppModel) async -> Bool) -> Task<Void, Never>? {
+        if let task = lazyReads[pipeline] { return task }
+        guard domainReadScheduler.beginLazy(pipeline, at: .now, force: force) else { return nil }
+        let fence = domainReadScheduler.fence
+        let task = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            let succeeded = await read(self)
+            guard !Task.isCancelled, self.domainReadScheduler.isCurrent(fence) else { return }
+            self.lazyReads[pipeline] = nil
+            self.domainReadScheduler.complete(pipeline, succeeded: succeeded, fence: fence, at: .now)
+        }
+        lazyReads[pipeline] = task
+        return task
+    }
+
+    var lookGalleryLoading: Bool {
+        nativeDisplay.lookGallery.entry == nil && nativeDisplay.lookGallery.condition == .refreshing
+    }
+
+    var legacyLookVersions: [String] {
+        (appsRead.value?.apps ?? []).filter { $0.hasSurface && !$0.hasLookProjection }
+            .map { $0.appVersionID.rawValue }
+    }
+
     func ensureLookGalleryLoaded(includeLegacyAppWorkspaces: Bool, force: Bool = false) async {
-        guard case .signedIn = stage, !signOutInProgress, let current = context,
-              let client = domainClient else { return }
-        let fence = currentDomainReadFence()
-        domainReadScheduler.activate(fence: fence)
-        var requested: Set<DomainReadScheduler.Pipeline> = [.lookGallery]
-        let legacyCatalog: AppCatalogResponse?
-        if includeLegacyAppWorkspaces, let catalog = appsRead.value,
-           catalog.apps.contains(where: { $0.hasSurface && !$0.hasLookProjection }) {
-            requested.insert(.appWorkspaces)
-            legacyCatalog = catalog
-        } else {
-            legacyCatalog = nil
+        guard canLoadDomains, !Task.isCancelled else { return }
+        let account = accountScopeGeneration
+        if domainClient == nil, force, !isRefreshingProduct, !isRefreshingDomainOnForeground {
+            await restoreDomainAccessSilently()
         }
-        guard let plan = domainReadScheduler.beginLazy(requested, at: .now, force: force) else {
-            if let existing = lookGalleryTask { await existing.value }
-            return
+        guard canLoadDomains, accountScopeGeneration == account, !Task.isCancelled, let client = domainClient else { return }
+        let gallery = lazyRead(.lookGallery, force: force) { model in
+            let request = model.nativeDisplay.begin(.lookGallery)
+            let result: Result<[LookPack], NativeDisplayRefresh.Condition>
+            do {
+                if let gallery = try await client.lookGallery() { result = .success(gallery.items) }
+                else { result = .failure(.unavailable) }
+            } catch { result = .failure(model.displayCondition(for: error)) }
+            guard !Task.isCancelled, model.nativeDisplay.finishLookGallery(result, request: request)
+            else { return false }
+            if case .success = result { return true }
+            return false
         }
-        if plan.pipelines.contains(.lookGallery) {
-            refreshLookGallery(using: client, current: current, fence: plan.fence)
-        }
-        if plan.pipelines.contains(.appWorkspaces), let catalog = legacyCatalog {
-            let appGeneration = appAccountGeneration
-            legacyAppLooksTask?.cancel()
-            let task = Task { @MainActor [weak self] in
-                guard let self else { return }
-                var released = false
-                defer {
-                    if !released {
-                        self.domainReadScheduler.abandonInFlight([.appWorkspaces], fence: plan.fence)
-                    }
-                }
-                var allSucceeded = true
-                for app in catalog.apps where app.hasSurface && !app.hasLookProjection {
-                    guard !Task.isCancelled, !self.signOutInProgress,
-                          self.domainReadScheduler.isCurrent(plan.fence),
-                          self.domainClient === client,
-                          self.appAccountGeneration == appGeneration else { return }
-                    let ok = await self.appWorkspaceReads.refresh(app, fetch: client.appWorkspace(slug:))
-                    if !ok { allSucceeded = false }
-                }
-                guard !Task.isCancelled, !self.signOutInProgress,
-                      self.domainReadScheduler.isCurrent(plan.fence) else { return }
-                released = true
-                self.domainReadScheduler.complete(.appWorkspaces, succeeded: allSucceeded,
-                                                  fence: plan.fence, at: .now)
-            }
-            legacyAppLooksTask = task
-        }
-        if let task = lookGalleryTask {
-            await task.value
-            if lookGalleryTask == task { lookGalleryTask = nil }
-        }
-        if includeLegacyAppWorkspaces, let task = legacyAppLooksTask {
-            await task.value
-            if legacyAppLooksTask == task { legacyAppLooksTask = nil }
+        if includeLegacyAppWorkspaces { await ensureLegacyRoomLook(force: force) }
+        await gallery?.value
+    }
+
+    private func ensureLegacyRoomLook(force: Bool = false) async {
+        if canLoadDomains, let client = domainClient, let catalog = appsRead.value, !legacyLookVersions.isEmpty {
+            await lazyRead(.appWorkspaces, force: force) { model in
+                await model.appWorkspaceReads.loadLegacyLooks(catalog, fetch: client.appWorkspace(slug:))
+            }?.value
         }
     }
 
@@ -12444,9 +12350,15 @@ final class LiveAppModel {
                                    catalogRevision: UInt64) {
         switch appsResult {
         case .success(let catalog):
+            let previousVersions = legacyLookVersions
             appsRead.receive(catalog)
+            if previousVersions != legacyLookVersions {
+                lazyReads.removeValue(forKey: .appWorkspaces)?.cancel()
+                domainReadScheduler.complete(.appWorkspaces, succeeded: false, fence: domainReadScheduler.fence, at: .now)
+            }
             appCatalogPublishSerial &+= 1
             appWorkspaceReads.updateCatalog(catalog)
+            if let roomID = conversation?.roomID { loadOpenRoomDomains(roomID) }
             if let liveMatrix { acceptKnownInvites(liveMatrix.invites, session: liveMatrix) }
             try? providerRoomStarts.reconcile(account: account, catalog: catalog)
             refreshFulfilledProviderNotices(catalog: catalog, client: domainClient, catalogRevision: catalogRevision)
@@ -12497,40 +12409,6 @@ final class LiveAppModel {
         publishAppCatalog(result, account: current.installation.id, client: domainClient,
                           catalogRevision: catalogRevision)
         return appCatalogPublishSerial != serial
-    }
-
-    private func refreshLookGallery(using client: NativeDomainClient,
-                                    current: Context,
-                                    fence: DomainReadScheduler.Fence) {
-        lookGalleryTask?.cancel()
-        let generation = appAccountGeneration
-        let request = nativeDisplay.begin(.lookGallery)
-        lookGalleryTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            var released = false
-            defer {
-                if !released {
-                    self.domainReadScheduler.abandonInFlight([.lookGallery], fence: fence)
-                }
-            }
-            let result: Result<[LookPack], NativeDisplayRefresh.Condition>
-            // A missing gallery (older platform, 404) is unavailable, not empty:
-            // the last good account-scoped gallery stays.
-            do {
-                if let gallery = try await client.lookGallery() { result = .success(gallery.items) }
-                else { result = .failure(.unavailable) }
-            }
-            catch { result = .failure(self.displayCondition(for: error)) }
-            guard !Task.isCancelled, self.domainClient === client,
-                  self.context?.runtime === current.runtime,
-                  self.domainReadScheduler.isCurrent(fence),
-                  self.appAccountGeneration == generation,
-                  !self.signOutInProgress else { return }
-            released = true
-            let succeeded: Bool = if case .success = result { true } else { false }
-            self.domainReadScheduler.complete(.lookGallery, succeeded: succeeded, fence: fence, at: .now)
-            self.nativeDisplay.finishLookGallery(result, request: request)
-        }
     }
 
     @discardableResult
@@ -14186,6 +14064,7 @@ final class LiveAppModel {
             ?? CaptureOwnerCache.load(defaults: resolvedDefaults)?.account.generation
             ?? CaptureOwnerCache.activeGeneration(defaults: resolvedDefaults)
         accountAccessFenced = true
+        cancelScheduledDomainReads()
         syncCompanyBotProfile()
         resetMobileWorkStore()
         resetCompanyWorkForSignOut()
@@ -14250,7 +14129,6 @@ final class LiveAppModel {
     /// and later local sign-out can fail before phone cleanup runs.
     func accountDeletionAccepted(owner: String) {
         guard context?.runtime.ticket.session.userID == owner, !accountAccessFenced else { return }
-        cancelScheduledDomainReads(resetScheduler: true)
         fenceCaptureAccessForRevokedOrDeletedAccount()
         if usesLiveAccountCleanup {
             mobileWorkStore.wipeForAccountDeletion(owner: owner, vault: SecureEnclavePhoneKeyVault())
@@ -14824,11 +14702,9 @@ final class LiveAppModel {
             if !AIProviderConsentPolicy.allowsAssistantContent(aiProviderConsent) {
                 retireWorkModelPickers()
                 modelBootstrapStore.revokeWorkAccess()
-                domainReadScheduler.invalidate([.modelBootstrapWarm])
                 assistantProjections.revokeWorkAccess()
             } else {
                 modelBootstrapStore.invalidateAccount()
-                domainReadScheduler.invalidate([.modelBootstrapWarm])
                 wakeCaptureWork()
             }
             captureStateRevision &+= 1
@@ -15328,17 +15204,17 @@ final class LiveAppModel {
                 )
             }
         let isWalletLoading = walletRead.condition == .loading && walletRead.value == nil
+        if storeCatalogRead.condition == .loading && storeCatalogRead.value == nil {
+            return LiveProductStoreRead(availability: .loading,
+                                        walletMicroProtons: walletRead.value?.displayMicroProtons,
+                                        isWalletLoading: isWalletLoading)
+        }
         if walletRead.value != nil || appsRead.value != nil || storeCatalogRead.value != nil {
             let anyOffline = walletRead.condition == .offline || appsRead.condition == .offline
                 || storeCatalogRead.condition == .offline
             let anyUnavailable = walletRead.condition == .unavailable || walletRead.condition == .failed
                 || appsRead.condition == .unavailable || appsRead.condition == .failed
                 || storeCatalogRead.condition == .unavailable || storeCatalogRead.condition == .failed
-            if storeCatalogRead.value == nil && walletRead.value == nil
-                && (storeCatalogRead.condition == .loading || walletRead.condition == .loading)
-                && apps.isEmpty && !anyOffline && !anyUnavailable {
-                return LiveProductStoreRead(availability: .loading, isWalletLoading: isWalletLoading)
-            }
             let staleAvailability: LiveProductAvailability?
             if anyOffline {
                 staleAvailability = .offline
@@ -15909,6 +15785,7 @@ extension LiveAppModel {
 
     func beginSignOutPreflight() {
         signOutInProgress = true
+        cancelScheduledDomainReads()
         syncCompanyBotProfile()
         liveMatrix?.cancelPushRoomObservation()
         resetMobileWorkStore()
