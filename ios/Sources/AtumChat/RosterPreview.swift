@@ -4,6 +4,23 @@ import Foundation
 public struct RosterPreview: Equatable, Sendable {
     public static let timelineLimit: UInt32 = 20
     public static let subscriptionLimit = 20
+    public static let startupReadConcurrency = 4
+    public static let startupTimelineFallbackLimit = 15
+
+    public struct StartupFallbackCandidate: Equatable, Sendable {
+        public let roomID: String
+        public let needsTimelineFallback: Bool
+        public let isFavourite: Bool
+        public let latestTimestamp: UInt64?
+
+        public init(roomID: String, needsTimelineFallback: Bool,
+                    isFavourite: Bool = false, latestTimestamp: UInt64? = nil) {
+            self.roomID = roomID
+            self.needsTimelineFallback = needsTimelineFallback
+            self.isFavourite = isFavourite
+            self.latestTimestamp = latestTimestamp
+        }
+    }
 
     public static func subscriptionRoomIDs(top: [String], openRoomID: String?,
                                            limit: Int = subscriptionLimit) -> [String] {
@@ -16,6 +33,45 @@ public struct RosterPreview: Equatable, Sendable {
             if rooms.count == limit { break }
         }
         return rooms
+    }
+
+    /// Reserve a slot for an open chat and prioritize pushes even when
+    /// the visible row list is full. Its conversation timeline is independent.
+    public static func previewWatchRoomIDs(ordered: [String], openRoomID: String?,
+                                           pushedRoomIDs: [String] = [],
+                                           limit: Int = subscriptionLimit) -> [String] {
+        subscriptionRoomIDs(top: pushedRoomIDs + ordered, openRoomID: openRoomID, limit: limit)
+    }
+
+    /// Restricts cold-start fallback `Timeline` opens strictly to the top
+    /// `limit` (15) visible rooms that genuinely lack a valid native summary.
+    public static func startupFallbackRoomIDs(
+        candidates: [StartupFallbackCandidate],
+        prioritizedRoomIDs: [String] = [],
+        openRoomID: String? = nil,
+        limit: Int = startupTimelineFallbackLimit
+    ) -> [String] {
+        guard limit > 0, !candidates.isEmpty else { return [] }
+        var rank = [String: Int]()
+        if let openRoomID, openRoomID.hasPrefix("!") { rank[openRoomID] = 0 }
+        for id in prioritizedRoomIDs where id.hasPrefix("!") && rank[id] == nil {
+            rank[id] = rank.count
+        }
+        var seen = Set<String>()
+        let unique = candidates.filter { $0.roomID.hasPrefix("!") && seen.insert($0.roomID).inserted }
+        let ordered = unique.sorted { lhs, rhs in
+            let lhsRank = rank[lhs.roomID]
+            let rhsRank = rank[rhs.roomID]
+            if let lhsRank, let rhsRank { return lhsRank < rhsRank }
+            if lhsRank != nil { return true }
+            if rhsRank != nil { return false }
+            if lhs.isFavourite != rhs.isFavourite { return lhs.isFavourite }
+            let lhsTime = lhs.latestTimestamp ?? 0
+            let rhsTime = rhs.latestTimestamp ?? 0
+            if lhsTime != rhsTime { return lhsTime > rhsTime }
+            return lhs.roomID < rhs.roomID
+        }
+        return ordered.prefix(limit).filter(\.needsTimelineFallback).map(\.roomID)
     }
 
     public enum State: String, Codable, Equatable, Sendable {
@@ -61,6 +117,36 @@ public struct RosterPreview: Equatable, Sendable {
         public init(candidate: RowPreview.LatestEvent.Candidate, requiresRawValidation: Bool) {
             self = .event(candidate, requiresRawValidation: requiresRawValidation)
         }
+
+        /// LatestEventValue omits both event IDs and extension keys. Even an
+        /// ordinary m.text or sticker can be a hidden sidecar.
+        public init(unverified preview: RowPreview.LatestEvent, local: Bool) {
+            self.init(candidate: .init(preview: preview, originalJSON: nil,
+                                       backingEventIDs: [], isLocalEcho: local),
+                      requiresRawValidation: true)
+        }
+
+        public var preview: RowPreview.LatestEvent? {
+            if case let .event(candidate, _) = self { return candidate.preview }
+            return nil
+        }
+    }
+
+    /// Validate both representations. An edit cannot turn a hidden original
+    /// into a visible preview, or smuggle protocol traffic into a normal item.
+    public static func timelineCandidate(
+        preview: RowPreview.LatestEvent, original: String?, latest: String?,
+        backingEventIDs: Set<String>, local: Bool
+    ) -> RowPreview.LatestEvent.Candidate? {
+        if case let .text(body) = preview.content, body == "\u{2063}" { return nil }
+        guard local || original != nil || latest != nil || preview.content == .undecryptable else { return nil }
+        func candidate(_ json: String?) -> RowPreview.LatestEvent.Candidate {
+            .init(preview: preview, originalJSON: json, backingEventIDs: backingEventIDs, isLocalEcho: local)
+        }
+        let first = candidate(original ?? latest)
+        guard let original, let latest, original != latest, !first.voiceTranscriptHidden else { return first }
+        let last = candidate(latest)
+        return last.hiddenFromTranscript ? last : first
     }
 
     /// One contiguous loaded timeline, in SDK order, with its oldest event first.
@@ -105,8 +191,12 @@ public struct RosterPreview: Equatable, Sendable {
                 for event in events.reversed() {
                     let local = isLocalEcho(event)
                     if local ? selection.localEcho != nil : selection.remote != nil { continue }
-                    guard let item = candidate(event), !item.hiddenFromTranscript,
-                          !(item.preview.senderID.map(ignored.contains) ?? false),
+                    guard let item = candidate(event) else { continue }
+                    if item.hiddenFromTranscript {
+                        selection.hiddenIDs.formUnion(item.entry.backingEventIDs)
+                        continue
+                    }
+                    guard !(item.preview.senderID.map(ignored.contains) ?? false),
                           item.entry.backingEventIDs.isDisjoint(with: redactions) else { continue }
                     if item.preview.isDisplayable {
                         if local { selection.localEcho = item.entry }
@@ -127,9 +217,10 @@ public struct RosterPreview: Equatable, Sendable {
         var remote: Entry?
         var localEcho: Entry?
         var hasDeliveryNotice = false
+        var hiddenIDs = Set<String>()
     }
 
-    public struct Resolution: Equatable {
+    public struct Resolution: Equatable, Sendable {
         public let entry: Entry?
         public let state: State
         public let stateWithoutLocalEcho: State
@@ -148,11 +239,14 @@ public struct RosterPreview: Equatable, Sendable {
 
     public init() {}
 
-    public mutating func updateIgnored(_ ids: Set<String>) {
+    @discardableResult
+    public mutating func updateIgnored(_ ids: Set<String>) -> Bool {
+        guard ignored != ids else { return false }
         ignored = ids
         for id in identities.keys.filter({ identities[$0]?.senderID.map(ids.contains) == true }) {
             evictRetained(for: id)
         }
+        return true
     }
 
     public mutating func restoreCachedIdentity(_ identity: Identity, for roomID: String) {
@@ -203,6 +297,13 @@ public struct RosterPreview: Equatable, Sendable {
 
     public mutating func deactivate() { self = Self() }
 
+    /// A suspended account can resume without another ignore-list callback.
+    public mutating func clearDisplayEvidence() {
+        let ids = ignored
+        self = Self()
+        ignored = ids
+    }
+
     public mutating func resolve(roomID: String, joined: Bool, window: Window,
                                  openWindow: Window? = nil, native: NativeSummary? = nil) -> Resolution {
         guard joined else {
@@ -215,6 +316,12 @@ public struct RosterPreview: Equatable, Sendable {
         let redactedIDs = redactions[roomID] ?? []
         let roster = window.select(ignored, redactedIDs)
         let open = openWindow?.select(ignored, redactedIDs)
+        // A visible event can become protocol-only through an edit. Invalidate
+        // its old retained version, including the persisted Home identity.
+        let hidden = roster.hiddenIDs.union(open?.hiddenIDs ?? [])
+        if let identity = identities[roomID], !hidden.isDisjoint(with: identity.backingEventIDs) {
+            evictRetained(for: roomID)
+        }
         func latest(_ roster: Entry?, _ open: Entry?) -> Entry? {
             if let opened = open,
                (opened.timestamp ?? 0) >= (roster?.timestamp ?? 0) {
@@ -223,8 +330,12 @@ public struct RosterPreview: Equatable, Sendable {
             return roster
         }
         let reachesStart = window.reachesStart || openWindow?.reachesStart == true
-        let rawRemote = latest(roster.remote, open?.remote)
-        let rawLocal = latest(roster.localEcho, open?.localEcho)
+        func visible(_ entry: Entry?) -> Entry? {
+            guard let entry, hidden.isDisjoint(with: entry.backingEventIDs) else { return nil }
+            return entry
+        }
+        let rawRemote = latest(visible(roster.remote), visible(open?.remote))
+        let rawLocal = latest(visible(roster.localEcho), visible(open?.localEcho))
         let nativeCandidate: RowPreview.LatestEvent.Candidate?
         let requiresRawValidation: Bool
         if case let .event(candidate, requiresRaw)? = native {

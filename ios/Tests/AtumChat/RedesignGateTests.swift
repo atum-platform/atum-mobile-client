@@ -120,18 +120,6 @@ final class RedesignGateTests: XCTestCase {
         }
     }
 
-    func testBarShowsNamesFrom350Points() {
-        XCTAssertEqual(RootBarLayout.compactWidth, 350)
-        for width in [393.0, 402, 430, 375, 350, 1024] {
-            XCTAssertTrue(RootBarLayout.showsTitles(labelledBar: true, width: width), "\(width)")
-            XCTAssertFalse(RootBarLayout.showsTitles(labelledBar: false, width: width), "\(width)")
-        }
-        for width in [320.0, 349.5, 0] {
-            XCTAssertFalse(RootBarLayout.showsTitles(labelledBar: true, width: width), "\(width)")
-        }
-        XCTAssertFalse(RootBarLayout.showsTitles(labelledBar: true, width: nil), "an unmeasured bar is icon-only")
-    }
-
     /// T2: `statusAccessory` (RD-4) and `spaceSwitch` (RD-5) are live for a
     /// signed-in beta account; the accessory only in personal space (A10),
     /// the switch in both. Non-beta and signed-out accounts stay on the

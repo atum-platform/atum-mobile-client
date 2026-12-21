@@ -802,18 +802,18 @@ final class SettingsRouteTests: XCTestCase {
         let all = CompanySpaceTabs.ids(marketplaceAvailable: true, workAvailable: true)
         XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: false,
                                              showingPersonalTabs: false, companyPages: all),
-                       [.destination(.home), .destination(.companyBoard), .destination(.companyWork),
+                       [.destination(.home), .destination(.companyWork), .destination(.companyBoard),
                         .destination(.companyMarketplace)])
         XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: false,
                                              showingPersonalTabs: false, companyPages: all).map(\.identifier),
-                       ["chats", "company.board", "company.work", "company.marketplace"])
+                       ["chats", "company.work", "company.board", "company.marketplace"])
         XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: false, showingPersonalTabs: false,
                                            companyPages: CompanySpaceTabs.ids(marketplaceAvailable: true)),
                        [.home, .companyBoard, .companyMarketplace], "no Work without its capability")
         XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: false, showingPersonalTabs: false,
                                            companyPages: CompanySpaceTabs.ids(marketplaceAvailable: false,
                                                                               workAvailable: true)),
-                       [.home, .companyBoard, .companyWork], "no Marketplace without the Store's answer")
+                       [.home, .companyWork, .companyBoard], "no Marketplace without the Store's answer")
         // Personal never draws a company page, whatever the company reports.
         XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: false, companyPages: all), [.home, .drive, .store])
     }
@@ -839,6 +839,39 @@ final class SettingsRouteTests: XCTestCase {
                        ["chats", "drive", "store", "voiceCapture"])
         // `Router.Tab` stays destination-only: the hero is never a tab.
         XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: true).count, 4)
+    }
+
+    /// REQ-MOBILE-WORK-GRAFT-NAV-01: Personal Work sits right after Chats, as
+    /// on the desktop; with the hero it is `Chats · Work · ● · Drive ·
+    /// Discover`, and the trailing mark closes the bar after Discover.
+    func testPersonalWorkSitsRightAfterChats() {
+        XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: false, showingWork: true),
+                       [.home, .work, .drive, .store])
+        XCTAssertEqual(Router.Tab.barOrder(showingTeamSpace: true, showingWork: true),
+                       [.home, .drive, .store, .teamSpace], "A3: never five destinations")
+        XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: true,
+                                             showingWork: true).map(\.identifier),
+                       ["chats", "work", "voiceCapture", "drive", "store"])
+        XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: true,
+                                             placement: .trailing, showingWork: true).map(\.identifier),
+                       ["chats", "work", "drive", "store", "voiceCapture"])
+        XCTAssertEqual(RootTabSlot.slotOrder(showingTeamSpace: false, showingVoiceHero: false,
+                                             showingWork: true).map(\.identifier),
+                       ["chats", "work", "drive", "store"])
+    }
+
+    /// REQ-MOBILE-WORK-GRAFT-NAV-01: Work (personal and company) is the
+    /// Phosphor laptop, Light at rest and Fill when selected; the legacy Team
+    /// Space tab keeps the briefcase.
+    func testWorkTabsDrawTheLaptopAndTeamSpaceTheBriefcase() {
+        for tab in [Router.Tab.work, .companyWork] {
+            XCTAssertEqual(RootTabGlyph.glyph(for: tab, selected: false), .laptop)
+            XCTAssertEqual(RootTabGlyph.glyph(for: tab, selected: true), .laptopFilled)
+        }
+        XCTAssertEqual(RootTabGlyph.glyph(for: .teamSpace, selected: false), .briefcase)
+        XCTAssertEqual(RootTabGlyph.glyph(for: .teamSpace, selected: true), .briefcaseFilled)
+        XCTAssertEqual(PhosphorSymbols.aliases[AtumGlyph.laptop.rawValue], "ph.laptop")
+        XCTAssertEqual(PhosphorSymbols.aliases[AtumGlyph.laptopFilled.rawValue], "ph.laptop.fill")
     }
 
     /// REQ-HERO-ATUM-MARK-GLASS-01: the hero's face is the Eclipse medallion

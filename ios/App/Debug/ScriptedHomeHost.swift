@@ -115,9 +115,10 @@ struct ScriptedHomeHost: View {
 
     /// RD-2: `-AtumScriptedLabelledBar` hands the redesign gate this
     /// account's beta features, as the live shell does (`RootShell.redesignGate`),
-    /// so the bar is labelled for a beta account and unchanged with
-    /// `-AtumScriptedBetaFeatures NO`. Without the flag the entitlement is
-    /// unknown and every other scripted walk keeps today's icon-only bar.
+    /// so a beta account gets the redesigned bar (icon-only, never
+    /// minimises) and `-AtumScriptedBetaFeatures NO` keeps today's. Without
+    /// the flag the entitlement is unknown and every other scripted walk
+    /// keeps today's bar.
     ///
     /// RD-3: `-AtumScriptedFloatingMark` is a synthetic opt-in. It compiles
     /// `.floatingMark` into this host's gate only, with the same
@@ -166,7 +167,7 @@ struct ScriptedHomeHost: View {
                      badges: PhoneTabBadges(teamSpace: scriptedTabBadge),
                      teamSpaceGate: teamSpaceGate,
                      onVoiceCapture: scriptedVoiceCapture,
-                     labelledBar: redesignGate.isAvailable(.labelledBar, space: .personal),
+                     redesignedBar: redesignGate.isAvailable(.labelledBar, space: .personal),
                      floatingMark: redesignGate.isAvailable(.floatingMark, space: .personal)) {
                 HomeScreen(
                     design: design,

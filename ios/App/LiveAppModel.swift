@@ -197,6 +197,10 @@ final class LiveAppModel {
     /// client (`MobileWorkDoorClient`), and hardware-backed Secure Enclave
     /// P-256 approval keys (`SecureEnclavePhoneKeyStore`).
     let mobileWorkStore = MobileWorkStore()
+    /// REQ-MOBILE-WORK-GRAFT-NAV-01: Real T3 Code mobile web graft store,
+    /// account-generation fenced and backed by MAS Bearer mobile-sync routes
+    /// plus direct tunnel browser-session exchange.
+    let workMobileSyncStore = WorkMobileSyncStore()
     @ObservationIgnored private let mobileWorkDoor = MobileWorkDoorClient()
     @ObservationIgnored private var mobileWorkBindTask: Task<Void, Never>?
     @ObservationIgnored private var mobileWorkBindGeneration: UInt64 = 0
@@ -10383,6 +10387,7 @@ final class LiveAppModel {
         mobileWorkBindTask = nil
         mobileWorkBoundScope = nil
         mobileWorkStore.reset()
+        workMobileSyncStore.reset()
     }
 
     /// The binding task owns discovery. An access change cancels the old
@@ -10390,11 +10395,27 @@ final class LiveAppModel {
     func syncMobileWorkAccess() {
         let offline = accountConnection == .offline
         mobileWorkStore.handleConnectivityChanged(isOffline: offline)
+        workMobileSyncStore.handleConnectivityChanged(isOffline: offline)
         if betaFeatures && !offline {
             if mobileWorkBindTask == nil { rebindMobileWorkStore() }
         } else {
             resetMobileWorkStore()
         }
+    }
+
+    /// Only retain tunnel credentials while the personal Work tab is entitled.
+    func syncWorkWebAccess(enabled: Bool) {
+        guard enabled, betaFeatures, !signOutInProgress, !accountAccessFenced,
+              case let .signedIn(account) = stage,
+              let client = domainClient,
+              let current = context,
+              appAccountInstallationID == current.installation.id,
+              account.matrixUserID == current.runtime.ticket.session.userID else {
+            workMobileSyncStore.reset()
+            return
+        }
+        workMobileSyncStore.bind(accountID: account.matrixUserID, platform: client)
+        workMobileSyncStore.handleConnectivityChanged(isOffline: accountConnection == .offline)
     }
 
     /// An unenrolled phone may negotiate /me, but only an active registration

@@ -9,12 +9,13 @@ final class CompanySpacePolicyTests: XCTestCase {
 
     // MARK: Tabs (TS-10)
 
-    func testTabsAreChatAndBoardThenMarketplaceWhenTheStoreAnswers() {
+    /// REQ-MOBILE-WORK-GRAFT-NAV-01: Work, when there, sits right after Chat.
+    func testTabsAreChatThenWorkThenBoardThenMarketplaceWhenTheStoreAnswers() {
         XCTAssertEqual(CompanySpaceTabs.ids(marketplaceAvailable: false), [.chat, .board])
         XCTAssertEqual(CompanySpaceTabs.ids(marketplaceAvailable: true), [.chat, .board, .marketplace])
-        XCTAssertEqual(CompanySpaceTabs.ids(marketplaceAvailable: false, workAvailable: true), [.chat, .board, .work])
+        XCTAssertEqual(CompanySpaceTabs.ids(marketplaceAvailable: false, workAvailable: true), [.chat, .work, .board])
         XCTAssertEqual(CompanySpaceTabs.ids(marketplaceAvailable: true, workAvailable: true),
-                       [.chat, .board, .work, .marketplace])
+                       [.chat, .work, .board, .marketplace])
     }
 
     func testARememberedPageThatIsGoneOpensChat() {

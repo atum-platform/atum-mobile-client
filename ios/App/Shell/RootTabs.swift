@@ -22,11 +22,11 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// draws no hero and leaves the bar exactly as before; a closure adds one
     /// action slot (`RootTabSlot.voiceCapture`) that is never selected.
     let onVoiceCapture: (() -> Void)?
-    /// RD-2 (`RedesignGate`, `.labelledBar`): each destination shows its
-    /// exported name under its icon, icon-only below
-    /// `RootBarLayout.compactWidth`, and the bar never minimises. False keeps
-    /// today's icon-only bar.
-    let labelledBar: Bool
+    /// RD-2 (`RedesignGate`, `.labelledBar`): the redesigned bar, which
+    /// never minimises. Every bar is icon-only (owner,
+    /// REQ-MOBILE-WORK-GRAFT-NAV-01, 20 Dec 2026: no names under the icons);
+    /// the names stay the spoken labels and Large Content Viewer titles.
+    let redesignedBar: Bool
     /// RD-3 (`RedesignGate`, `.floatingMark`): the hero becomes the bar's
     /// prominent tab, a detached circle alone on the trailing edge, where the
     /// running OS draws that role (`VoiceMarkRole`). False, or an OS without
@@ -63,8 +63,6 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// One hero tap fires once even if both the UIKit refusal and the
     /// SwiftUI binding see it.
     @State private var voiceHeroTap = VoiceHeroTap()
-    /// The shell's measured width; nil until laid out (icon-only).
-    @State private var barWidth: Double?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -75,7 +73,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
          badges: PhoneTabBadges = .none,
          teamSpaceGate: TeamSpaceBetaGate = .open,
          onVoiceCapture: (() -> Void)? = nil,
-         labelledBar: Bool = false,
+         redesignedBar: Bool = false,
          floatingMark: Bool = false,
          markBadge: CaptureMarkBadge = .none,
          voiceMarkDestinations: VoiceMarkDestinations? = nil,
@@ -96,7 +94,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         self.badges = badges
         self.teamSpaceGate = teamSpaceGate
         self.onVoiceCapture = onVoiceCapture
-        self.labelledBar = labelledBar
+        self.redesignedBar = redesignedBar
         self.floatingMark = floatingMark
         self.markBadge = markBadge
         self.voiceMarkDestinations = voiceMarkDestinations
@@ -129,7 +127,12 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         //
         // RD-3: with a mark role the hero is declared last instead, so the
         // system draws it as the detached trailing circle.
-        let hasFourthDestination = showsTeamSpaceTab || drawsWorkTab
+        //
+        // REQ-MOBILE-WORK-GRAFT-NAV-01 (owner, 20 Dec 2026): Work sits right
+        // after Chats, as on the desktop, in both spaces: Personal is
+        // Chats · Work · Drive · Discover, a company space Chats · Work ·
+        // Board · Marketplace. The legacy Team Space bar keeps its order.
+        let centresHero = drawsVoiceHero && markRole == nil
         TabView(selection: selection) {
             tab(.home) {
                 if companyScope {
@@ -139,30 +142,38 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
                     NavigationStack(path: $router.homePath) { home() }
                 }
             }
-            // RD-5 (A1): a company space has no Drive, Discover, or Work of its
-            // own on the phone yet, so the personal ones are not drawn there.
+            // Personal Work and company Work never show together (one is
+            // personal-only, the other company-only), so they share one
+            // branch; it also keeps the builder within its ten children.
+            if drawsWorkTab {
+                tab(.work) { NavigationStack(path: $router.workPath) { work() } }
+                if centresHero {
+                    voiceHeroTab()
+                }
+            } else if drawsCompanyPage(.work) {
+                // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: a company space's own pages
+                // are the bar's tabs, each on its own stack, instead of a strip
+                // under the header. Work and Marketplace only while the company
+                // has them (`companyPages`).
+                tab(.companyWork) {
+                    NavigationStack(path: $router.companyWorkPath) { companyPage(.work) }
+                        .tint(neutralTint)
+                }
+            }
+            // RD-5 (A1): a company space has no Drive or Discover of its own
+            // on the phone yet, so the personal ones are not drawn there.
             if !companyScope {
                 tab(.drive) { NavigationStack(path: $router.drivePath) { drive() } }
             }
-            if hasFourthDestination, drawsVoiceHero, markRole == nil {
+            if showsTeamSpaceTab, centresHero {
                 voiceHeroTab()
             }
             if !companyScope {
                 tab(.store) { NavigationStack(path: $router.storePath) { store() } }
             }
-            // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: a company space's own pages are
-            // the bar's tabs (Chats · Board · Work · Marketplace), each on its
-            // own stack, instead of a strip under the header. Work and
-            // Marketplace only while the company has them (`companyPages`).
             if drawsCompanyPage(.board) {
                 tab(.companyBoard) {
                     NavigationStack(path: $router.companyBoardPath) { companyPage(.board) }
-                        .tint(neutralTint)
-                }
-            }
-            if drawsCompanyPage(.work) {
-                tab(.companyWork) {
-                    NavigationStack(path: $router.companyWorkPath) { companyPage(.work) }
                         .tint(neutralTint)
                 }
             }
@@ -174,9 +185,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
             }
             if showsTeamSpaceTab {
                 tab(.teamSpace) { NavigationStack(path: $router.teamSpacePath) { teamSpace() } }
-            } else if drawsWorkTab {
-                tab(.work) { NavigationStack(path: $router.workPath) { work() } }
-            } else if drawsVoiceHero, markRole == nil {
+            } else if !drawsWorkTab, centresHero {
+                // Three destinations have no centre: the hero closes the bar.
                 voiceHeroTab()
             }
             if drawsVoiceHero, let markRole {
@@ -186,13 +196,12 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         // RD-2/RD-3 (plan A5): the redesigned bar never minimises, set
         // explicitly rather than left to the system default. Today's bar is
         // unchanged.
-        .tabBarMinimizeBehavior(labelledBar || markRole != nil ? .never : .automatic)
+        .tabBarMinimizeBehavior(redesignedBar || markRole != nil ? .never : .automatic)
         // Slice T: a themed company's accent marks the bar's selection in its
         // own space only. Each company tab's content gets the app's neutral
         // ink back (`neutralTint`); its Team Space root re-applies the accent
         // itself (`companyWorkspaceTheme`). Personal keeps the app's tint.
         .tint(companyAccent ?? neutralTint)
-        .onGeometryChange(for: Double.self) { Double($0.size.width) } action: { barWidth = $0 }
         .modifier(RootAccessoryMount(design: design, providers: accessoryProviders,
                                      isSuppressed: activeTabHidesBar, open: openAccessory))
         .atumDesign(design)
@@ -466,10 +475,11 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         return tabIcon(design.symbol("Mic")).renderingMode(.template)
     }
 
-    /// One system tab, icon-only unless the labelled bar shows its name
-    /// (RD-2). The Kit's Phosphor glyphs stay the images (Light at rest,
-    /// Fill when selected) and the exported title stays the
-    /// accessibility label and the large-content-viewer title, as before.
+    /// One system tab, icon-only (FlowPhone2's phone shell; owner,
+    /// REQ-MOBILE-WORK-GRAFT-NAV-01: no names under the icons). The Kit's
+    /// Phosphor glyphs are the images (Light at rest, Fill when selected) and
+    /// the exported title stays the accessibility label and the
+    /// large-content-viewer title, as before.
     /// The system draws the selection (the tint is the app's ink) and the
     /// Liquid Glass. Only a mention earns a mark (gap spec §2), drawn by the
     /// system badge with the same "99+" cap as a Home row. An unavailable tab
@@ -491,30 +501,17 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         return Tab(value: RootTabSlot.destination(kind)) {
             destination
         } label: {
-            // Today's bar has no title text: FlowPhone2's phone shell is
-            // icon tabs. RD-2's labelled bar (owner call D2) adds the same
-            // exported title under the icon at 350 pt and up. A `.fill`
-            // custom symbol must not be picked up by the bar's automatic fill
-            // variant, so variants are pinned off.
-            let icon = tabIcon(symbolName(for: kind, selected: selected, atum: atum))
-            if showsTitles {
-                Label { Text(verbatim: title) } icon: { icon }
-                    .environment(\.symbolVariants, .none)
-            } else {
-                icon.environment(\.symbolVariants, .none)
-            }
+            // No title text under the icon. A `.fill` custom symbol must not
+            // be picked up by the bar's automatic fill variant, so variants
+            // are pinned off.
+            tabIcon(symbolName(for: kind, selected: selected, atum: atum))
+                .environment(\.symbolVariants, .none)
         }
         .badge(badgeText(for: kind))
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityValue(Text(verbatim: isAvailable(kind) ? badgeDescription(for: kind)
             : design.text("desktop.atum.discover.comingSoon")))
         .accessibilityIdentifier("phone.tab." + kind.identifier)
-    }
-
-    /// RD-2: names under the icons only for the labelled bar at 350 pt and
-    /// up; the spoken name (`accessibilityLabel`) is the same title either way.
-    private var showsTitles: Bool {
-        RootBarLayout.showsTitles(labelledBar: labelledBar, width: barWidth)
     }
 
     /// The tab glyph at the Kit's `icon.xl` (24 pt), the size the pre-P1 bar
@@ -550,25 +547,11 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         CompanyCopy(design: design).tabMarkDescription(badge(for: tab))
     }
 
-    /// The Kit's Phosphor chat-circle, folder-simple, compass and briefcase:
-    /// Light at rest, Fill for the selected tab (STYLE §8). Nil for the
-    /// company Board and Marketplace tabs, which use curated Phosphor Light
-    /// names (`CompanyPageGlyph`).
-    private func glyph(for tab: Router.Tab, selected: Bool) -> AtumGlyph? {
-        switch tab {
-        case .home: selected ? .messageCircleFilled : .messageCircle
-        case .drive: selected ? .folderFilled : .folder
-        case .store: selected ? .compassFilled : .compass
-        case .teamSpace, .work, .companyWork: selected ? .briefcaseFilled : .briefcase
-        case .companyBoard, .companyMarketplace: nil
-        }
-    }
-
     /// The bar image's asset name: the tab's Kit glyph, else the company
     /// page's curated Phosphor symbol (it has no Fill cut; the system tint
     /// marks the selection).
     private func symbolName(for tab: Router.Tab, selected: Bool, atum: AtumVisualSystem) -> String {
-        if let glyph = glyph(for: tab, selected: selected) { return atum.symbol(glyph) }
+        if let glyph = RootTabGlyph.glyph(for: tab, selected: selected) { return atum.symbol(glyph) }
         return CompanyPageGlyph.asset(for: tab.companyPage ?? .board, design: design)
     }
 
@@ -589,7 +572,7 @@ extension RootTabs where WorkContent == EmptyView {
          badges: PhoneTabBadges = .none,
          teamSpaceGate: TeamSpaceBetaGate = .open,
          onVoiceCapture: (() -> Void)? = nil,
-         labelledBar: Bool = false,
+         redesignedBar: Bool = false,
          floatingMark: Bool = false,
          markBadge: CaptureMarkBadge = .none,
          voiceMarkDestinations: VoiceMarkDestinations? = nil,
@@ -601,7 +584,7 @@ extension RootTabs where WorkContent == EmptyView {
          @ViewBuilder teamSpace: @escaping () -> TeamSpaceContent,
          @ViewBuilder account: @escaping () -> AccountContent) {
         self.init(router: router, design: design, availability: availability, badges: badges,
-                  teamSpaceGate: teamSpaceGate, onVoiceCapture: onVoiceCapture, labelledBar: labelledBar,
+                  teamSpaceGate: teamSpaceGate, onVoiceCapture: onVoiceCapture, redesignedBar: redesignedBar,
                   floatingMark: floatingMark, markBadge: markBadge, voiceMarkDestinations: voiceMarkDestinations,
                   accessoryProviders: accessoryProviders, openAccessory: openAccessory, showsWorkTab: false,
                   home: home, drive: drive, store: store, teamSpace: teamSpace,
@@ -674,6 +657,26 @@ enum PhoneTabCopy {
         case .chats: design.text("desktop.atum.roster.title")
         case .drive: design.text("src.matrix.drive-copy.matrixDriveCopy.title")
         case .teamSpace: teamTitle(design)
+        }
+    }
+}
+
+/// The bar's destination glyphs, one source for `RootTabs` and its tests.
+enum RootTabGlyph {
+    /// The Kit's Phosphor chat-circle, folder-simple, compass, laptop and
+    /// briefcase: Light at rest, Fill for the selected tab (STYLE §8). Work,
+    /// personal and company, is the laptop, as on the desktop
+    /// (REQ-MOBILE-WORK-GRAFT-NAV-01); the legacy Team Space tab keeps the
+    /// briefcase. Nil for the company Board and Marketplace tabs, which use
+    /// curated Phosphor Light names (`CompanyPageGlyph`).
+    static func glyph(for tab: Router.Tab, selected: Bool) -> AtumGlyph? {
+        switch tab {
+        case .home: selected ? .messageCircleFilled : .messageCircle
+        case .drive: selected ? .folderFilled : .folder
+        case .store: selected ? .compassFilled : .compass
+        case .work, .companyWork: selected ? .laptopFilled : .laptop
+        case .teamSpace: selected ? .briefcaseFilled : .briefcase
+        case .companyBoard, .companyMarketplace: nil
         }
     }
 }
@@ -1214,7 +1217,8 @@ enum RootTabSlot: Hashable, Sendable {
     /// the pinned `phone.tab.*` identifiers. Without a hero it is exactly
     /// `Router.Tab.barOrder`. With one (plan Part 2.2, owner decision OD-1):
     /// four destinations put it in the true centre
-    /// (`Home · Drive · ● · Store · Team Space`); three have no centre, so it
+    /// (`Home · Drive · ● · Store · Team Space`, `Home · Work · ● · Drive ·
+    /// Store`); three have no centre, so it
     /// closes the bar as a trailing end-cap (`Home · Drive · Store · ●`).
     /// RD-3's trailing mark is always last, after every destination
     /// (`VoiceMarkPlacement.index`).
@@ -1288,7 +1292,8 @@ extension Router.Tab {
             // legacy Team Space tab is gone.
             return [.home, .drive, .store, .teamSpace]
         }
-        return showingWork ? [.home, .drive, .store, .work] : [.home, .drive, .store]
+        // REQ-MOBILE-WORK-GRAFT-NAV-01: Work right after Chats, as on the desktop.
+        return showingWork ? [.home, .work, .drive, .store] : [.home, .drive, .store]
     }
 
     fileprivate var identifier: String {

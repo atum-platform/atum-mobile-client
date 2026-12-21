@@ -1760,6 +1760,16 @@ private struct SignedInShell: View {
     private var design: LiveDesign { shell.design }
     private var companyThreads: CompanyThreadsCoordinator { shell.companyThreads }
 
+    // A replacement client can finish its /me probe between two SwiftUI updates.
+    // Include the generation so an uninterrupted true gate still rebinds the new account.
+    private var workTabGeneration: UInt64? {
+        guard router.spaceScope == .personal, shell.redesignGate.drawsWorkTab(
+            teamSpaceTabShown: !shell.teamSpaceGate.isHidden && !router.spaceSwitchEnabled,
+            space: router.spaceScope.redesignSpace
+        ) else { return nil }
+        return model.mobileWorkStore.accountGeneration
+    }
+
     var body: some View {
         RootTabsHost(shell: shell, account: account)
             .environment(\.showsConnectionGlyph, model.showsConnectionGlyph)
@@ -1827,17 +1837,18 @@ private struct SignedInShell: View {
             // RD-7 / REQ-SPACE-WORK-SPLIT-01: personal Work tab stays strictly
             // dark until `RedesignGate` enables `.work`, and never appears in a
             // company space or alongside the legacy Team Space tab.
-            .onChange(of: shell.redesignGate.drawsWorkTab(
-                teamSpaceTabShown: !shell.teamSpaceGate.isHidden && !router.spaceSwitchEnabled,
-                space: router.spaceScope.redesignSpace
-            ) && router.spaceScope == .personal, initial: true) { _, on in
+            .onChange(of: workTabGeneration, initial: true) { _, generation in
+                let on = generation != nil
                 router.setWorkTabEnabled(on)
+                model.syncWorkWebAccess(enabled: on)
                 if !on { model.mobileWorkStore.closeThread() }
             }
             // Catch an access change between publishSignedIn and mounting the
             // shell, without dispatching a second initial /me request.
             .onChange(of: model.betaFeatures && model.accountConnection != .offline, initial: true) { _, enabled in
-                if enabled || model.mobileWorkStore.accountID != nil { model.syncMobileWorkAccess() }
+                if enabled || model.mobileWorkStore.accountID != nil || model.workMobileSyncStore.accountID != nil {
+                    model.syncMobileWorkAccess()
+                }
             }
             // A Work route carries the old phone's host and thread identifiers.
             .onChange(of: model.mobileWorkStore.accountGeneration) { _, _ in
@@ -1974,7 +1985,7 @@ private struct RootTabsHost: View {
             teamSpaceGate: shell.teamSpaceGate,
             // A10: no in-app recording from a company space.
             onVoiceCapture: companyScope ? nil : { Task { await model.startVoiceCaptureFromHero() } },
-            labelledBar: gate.isAvailable(.labelledBar, space: space),
+            redesignedBar: gate.isAvailable(.labelledBar, space: space),
             floatingMark: floatingMark,
             markBadge: floatingMark ? capture.badge : .none,
             voiceMarkDestinations: floatingMark && !companyScope ? VoiceMarkDestinations(
@@ -2079,19 +2090,16 @@ private struct RootTabsHost: View {
     }
 }
 
-/// RD-7: the personal Work tab's root view, mounted only when
-/// `RedesignGate.drawsWorkTab` is enabled in personal space.
+/// RD-7 / REQ-MOBILE-WORK-GRAFT-NAV-01: the personal Work tab's root view,
+/// mounted only when `RedesignGate.drawsWorkTab` is enabled in personal space.
+/// Mounts the real T3 Code mobile web graft directly without any phone-approval gate.
 private struct WorkTabHost: View {
     let shell: RootShell
 
     var body: some View {
-        let store = shell.model.mobileWorkStore
-        if store.phoneID == nil, let approvals = shell.model.phoneApprovals {
-            PhoneApprovalSettingsPage(design: shell.design, model: approvals)
-        } else {
-            WorkTabRootView(design: shell.design, store: store)
-                .id(store.accountGeneration)
-        }
+        let store = shell.model.workMobileSyncStore
+        WorkT3WebGraftView(design: shell.design, store: store)
+            .id(store.accountGeneration)
     }
 }
 

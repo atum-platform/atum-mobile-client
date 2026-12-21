@@ -88,6 +88,9 @@ public struct AgentsRead: Sendable {
     private static let personalContactsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/contacts")!
     /// REQ-A-TALKS-TO-B-BOT-INITIATOR-01: POST /api/matrix/v1/public-agents/start.
     private static let publicAgentsStartURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/public-agents/start")!
+    /// REQ-MOBILE-WORK-GRAFT-NAV-01: Work mobile-sync routes (hosts + assertion).
+    private static let workMobileSyncHostsURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/work/mobile-sync/hosts")!
+    private static let workMobileSyncAssertionURL = URL(string: "https://api.atumplatform.com/api/matrix/v1/work/mobile-sync/assertion")!
     /// The Shell's host routes for an agent's desk (W4-E3, desktop #51).
     private static let hostDeskURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.deskPath)!
     private static let hostControlURL = URL(string: "https://api.atumplatform.com" + HostAgentDesk.controlPath)!
@@ -2577,6 +2580,67 @@ public struct AgentsRead: Sendable {
         return (second.status, second.headers, second.body)
     }
 
+    /// Fixed-origin, no-redirect, single-flight-401-refresh transport for
+    /// `/api/matrix/v1/work/mobile-sync/hosts` and `/api/matrix/v1/work/mobile-sync/assertion`.
+    /// Uses standard MAS Bearer custody (no phone enrollment, no custom contract header, no cookies).
+    func workMobileSyncHTTP(
+        route: WorkMobileSyncPlatformRoute,
+        body: Data?,
+        dispatchGate: @escaping NativeDispatchGate = { true }
+    ) async throws -> (status: Int, headers: [String: String], body: Data) {
+        let url: URL
+        let method: String
+        let maxRequestBytes: Int
+        switch route {
+        case .hosts:
+            guard body == nil else { throw NativeDomainClientFailure.invalidRequest }
+            url = Self.workMobileSyncHostsURL
+            method = "GET"
+            maxRequestBytes = 0
+        case .assertion:
+            guard let body, !body.isEmpty, body.count <= 4_096 else {
+                throw NativeDomainClientFailure.invalidRequest
+            }
+            url = Self.workMobileSyncAssertionURL
+            method = "POST"
+            maxRequestBytes = 4_096
+        }
+        try requireActiveTask()
+        guard dispatchGate() else { throw NativeDispatchBlocked() }
+        let nonJSONStatuses = Set([400, 401, 403, 404, 409, 429]).union(500...599)
+        let firstToken = try await authorize(isCurrent: dispatchGate)
+        try requireActiveTask()
+        let first = try await perform(
+            url: url, token: firstToken, method: method, body: body,
+            maximumRequestBodyBytes: maxRequestBytes,
+            maximumResponseBodyBytes: 262_144,
+            allowNonJSONStatuses: nonJSONStatuses,
+            dispatchGate: dispatchGate, isCurrent: dispatchGate
+        )
+        try requireActiveTask()
+        if first.status != 401 {
+            return (first.status, first.headers, first.body)
+        }
+        guard dispatchGate() else { throw NativeDispatchBlocked() }
+        let refreshedToken = try await authorize(
+            rejecting: MatrixBearerRejection(accessToken: firstToken),
+            isCurrent: dispatchGate
+        )
+        try requireActiveTask()
+        let second = try await perform(
+            url: url, token: refreshedToken, method: method, body: body,
+            maximumRequestBodyBytes: maxRequestBytes,
+            maximumResponseBodyBytes: 262_144,
+            allowNonJSONStatuses: nonJSONStatuses,
+            dispatchGate: dispatchGate, isCurrent: dispatchGate
+        )
+        try requireActiveTask()
+        if second.status == 401, dispatchGate() {
+            reportTerminalRejection(refreshedToken)
+        }
+        return (second.status, second.headers, second.body)
+    }
+
     /// Owner-authenticated transport for `atum.chat-memory/1` (`GET`/`PUT /api/matrix/v1/chat-memory`).
     /// Reuses single-flight 401 refresh, ephemeral cookie-free URLSession, redirect refusal,
     /// same-origin URL validation, and `NativeDispatchGate` cancellation safety.
@@ -3390,7 +3454,8 @@ public struct AgentsRead: Sendable {
                             Self.inviteLinkPreviewURL.path, Self.inviteLinkRedeemURL.path,
                             Self.driveAccountURL.path, Self.privateCosCapabilityURL.path,
                             Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path,
-                            Self.accountDeletionURL.path, Self.chatMemoryURL.path, Self.personalContactsURL.path]
+                            Self.accountDeletionURL.path, Self.chatMemoryURL.path, Self.personalContactsURL.path,
+                            Self.workMobileSyncHostsURL.path, Self.workMobileSyncAssertionURL.path]
         let storeRoot = Self.baseURL.path + "/store/"
         let storeTail = String(url.path.dropFirst(storeRoot.count))
         let storeParts = storeTail.split(separator: "/", omittingEmptySubsequences: false)
@@ -3809,6 +3874,32 @@ public extension PhoneRegistryError {
     /// Shell's structured refusal for a consent-gated Work selection write.
     var isWorkConsentRequired: Bool {
         error == .forbidden && details?.reason == "work_consent_required"
+    }
+}
+
+// Reuse the bounded, redirect-refusing transport without invoking MAS authorization.
+/// No platform bearer or shared credentials are sent to the desktop.
+extension WorkMobileSyncClient {
+    static func sendTunnelRequest(
+        _ request: URLRequest, protocolClasses: [URLProtocol.Type]?, maximumBodyBytes: Int,
+        dispatchGate: @escaping NativeDispatchGate
+    ) async throws -> (status: Int, headers: [String: String], body: Data) {
+        let operation = NativeDomainBoundedOperation(
+            request: request, protocolClasses: protocolClasses, timeout: 15,
+            maximumBodyBytes: maximumBodyBytes, allowNonJSONStatuses: Set([204]).union(400...599)
+        )
+        let response: NativeDomainHTTPResponse = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled, dispatchGate() else {
+                    continuation.resume(throwing: NativeDomainClientFailure.cancelled)
+                    return
+                }
+                operation.start(continuation)
+            }
+        } onCancel: {
+            operation.cancel()
+        }
+        return (response.status, response.headers, response.body)
     }
 }
 

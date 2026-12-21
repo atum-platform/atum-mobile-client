@@ -72,7 +72,11 @@
     "Info": "info",
     "KeyRound": "key",
     "Keyboard": "keyboard",
-    "Laptop": "desktop",
+    "Laptop": "laptop",
+    "LaptopFilled": {
+      "name": "laptop",
+      "weight": "fill"
+    },
     "LayoutGallery": "image",
     "LayoutGroups": "files",
     "Link": "link",

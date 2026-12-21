@@ -1,4 +1,5 @@
 import AtumChat
+import AtumVoiceNote
 @testable import AtumMobile
 import MatrixRustSDK
 import XCTest
@@ -169,6 +170,31 @@ final class VoiceNoteMatrixTests: XCTestCase {
         let ciphertext = try XCTUnwrap(uploaded)
         XCTAssertEqual(ciphertext.count, note.bytes.count)
         XCTAssertNotEqual(ciphertext, note.bytes)
+    }
+
+    func testVoiceNoteMatrixSendDelegatesToUnifiedEncryptedAttachmentCore() throws {
+        let note = try voiceNote()
+        let prepared = try VoiceNoteMatrixSend.prepare(note)
+        let json = try VoiceNoteMatrixSend.content(
+            prepared: prepared.descriptor,
+            metadata: note.metadata,
+            filename: note.filename,
+            provider: nil,
+            url: "mxc://test/unified_1"
+        )
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        XCTAssertEqual(fields["msgtype"] as? String, "m.audio")
+        XCTAssertEqual((fields["file"] as? [String: Any])?["url"] as? String, "mxc://test/unified_1")
+        XCTAssertEqual(
+            VoiceNoteAssistantRoomVerifier.localHint(
+                roomType: "io.atum.assistant",
+                hasCreateState: true,
+                memberStateKeys: ["@owner:test", "@other-assistant:test"],
+                owner: "@owner:test",
+                assistant: "@assistant:test"
+            ),
+            .excluded
+        )
     }
 
     private func voiceNote() throws -> OutgoingVoiceNote {
