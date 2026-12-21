@@ -749,7 +749,7 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                     }
                     let models: [AccountConnectionModel] = (try c.optional("models")) ?? []
                     connection = AccountConnection(id: id, kind: .apiKey, status: status, models: models)
-                case .integration, .tools, .app:
+                case .integration, .tools, .app, .unknown:
                     throw ContractViolation.invalidValue
                 }
             }

@@ -2648,6 +2648,12 @@ public struct AgentsRead: Sendable {
               !isCompanyWorkPath(url.path)
                   || (url.path.hasSuffix("/work") ? (method == "GET" && body == nil) : (method == "POST" && body != nil)),
               !isBareAgentPath(url.path) || (method == "DELETE" && body?.isEmpty == true),
+              !GoogleConnectionContract.isApprovedPath(url.path)
+                  || (GoogleConnectionContract.admitsMethod(path: url.path, method: method, body: body)
+                      && extraHeaders.isEmpty),
+              !GoogleProposalsContract.isApprovedPath(url.path)
+                  || (GoogleProposalsContract.admitsMethod(path: url.path, method: method, body: body)
+                      && extraHeaders == [GoogleProposalsContract.contractHeader: GoogleProposalsContract.contractVersion]),
               admitsAgentReachabilityMethod(path: url.path, method: method, body: body),
               admitsPublicAgentStartMethod(path: url.path, method: method, body: body),
               appPathSuffix(url.path) != "bot/chips" || (method == "GET" && body == nil),
@@ -2707,6 +2713,11 @@ public struct AgentsRead: Sendable {
                       return value == LookPackContract.negotiationValue && method == "GET"
                           && (url == Self.appsURL || url == Self.lookGalleryURL
                               || (isAppPath(url.path) && url.path.hasSuffix("/manifest")))
+                  }
+                  if name == GoogleProposalsContract.contractHeader,
+                     GoogleProposalsContract.isApprovedPath(url.path) {
+                      return value == GoogleProposalsContract.contractVersion
+                          && GoogleProposalsContract.admitsMethod(path: url.path, method: method, body: body)
                   }
                   if name == ChatGPTTraining.contractHeader {
                       return value == ChatGPTTraining.contract && url.path == ChatGPTTraining.url.path
@@ -2786,6 +2797,96 @@ public struct AgentsRead: Sendable {
         } onCancel: {
             operation.cancel()
         }
+    }
+
+    /// Internal (not private) so `GoogleConnection.swift` reuses the exact bearer
+    /// custody, single-flight 401 refresh, redirect refusal, and `NativeDispatchGate`
+    /// on the allowlisted `atum.google-connection/1` routes.
+    func googleConnectionHTTP(url: URL,
+                              method: String,
+                              body: Data?,
+                              isCurrent: @escaping NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        guard isApprovedURL(url),
+              GoogleConnectionContract.isApprovedPath(url.path),
+              GoogleConnectionContract.admitsMethod(path: url.path, method: method, body: body) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        let nonJSONStatuses = Set([401, 403, 404, 409]).union(500...599)
+        let maxRequestBytes = method == "GET" ? 0 : GoogleConnectionContract.maximumRequestBodyBytes
+        let token = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(url: url, token: token, method: method, body: body,
+                                       maximumRequestBodyBytes: maxRequestBytes,
+                                       maximumResponseBodyBytes: GoogleConnectionContract.maximumResponseBytes,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+        try requireActiveTask()
+        if result.status == 401 {
+            guard isCurrent() else { throw NativeDispatchBlocked() }
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                                isCurrent: isCurrent)
+            try requireActiveTask()
+            result = try await perform(url: url, token: refreshed, method: method, body: body,
+                                       maximumRequestBodyBytes: maxRequestBytes,
+                                       maximumResponseBodyBytes: GoogleConnectionContract.maximumResponseBytes,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+            try requireActiveTask()
+            if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
+    }
+
+    /// Internal (not private) so `GoogleProposals.swift` reuses the exact bearer
+    /// custody, mandatory `X-Atum-Host-Bridge-Contract` header, single-flight 401
+    /// refresh, redirect refusal, and `NativeDispatchGate` on the allowlisted
+    /// `/api/connections/google/proposals*` routes.
+    func googleProposalsHTTP(url: URL,
+                             method: String,
+                             body: Data?,
+                             isCurrent: @escaping NativeDispatchGate = { true }) async throws
+        -> (status: Int, headers: [String: String], body: Data) {
+        guard isApprovedURL(url),
+              GoogleProposalsContract.isApprovedPath(url.path),
+              GoogleProposalsContract.admitsMethod(path: url.path, method: method, body: body) else {
+            throw NativeDomainClientFailure.invalidRequest
+        }
+        try requireActiveTask()
+        guard isCurrent() else { throw NativeDispatchBlocked() }
+        let nonJSONStatuses = Set([401, 403, 404, 409]).union(500...599)
+        let maxRequestBytes = method == "GET" ? 0 : GoogleProposalsContract.maximumRequestBodyBytes
+        let headers = [GoogleProposalsContract.contractHeader: GoogleProposalsContract.contractVersion]
+        let token = try await authorize(isCurrent: isCurrent)
+        try requireActiveTask()
+        var result = try await perform(url: url, token: token, method: method, body: body,
+                                       maximumRequestBodyBytes: maxRequestBytes,
+                                       maximumResponseBodyBytes: GoogleProposalsContract.maximumResponseBytes,
+                                       extraHeaders: headers,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+        try requireActiveTask()
+        if result.status == 401 {
+            guard isCurrent() else { throw NativeDispatchBlocked() }
+            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
+                                                isCurrent: isCurrent)
+            try requireActiveTask()
+            result = try await perform(url: url, token: refreshed, method: method, body: body,
+                                       maximumRequestBodyBytes: maxRequestBytes,
+                                       maximumResponseBodyBytes: GoogleProposalsContract.maximumResponseBytes,
+                                       extraHeaders: headers,
+                                       allowNonJSONStatuses: nonJSONStatuses,
+                                       dispatchGate: isCurrent, isCurrent: isCurrent)
+            try requireActiveTask()
+            if result.status == 401, isCurrent() {
+                reportTerminalRejection(refreshed)
+            }
+        }
+        return (result.status, result.headers, result.body)
     }
 
     /// Internal (not private) so `NativeDomainClient+PersonalContacts.swift` reuses
@@ -3372,6 +3473,7 @@ public struct AgentsRead: Sendable {
         if url.path == Self.hostDeskURL.path || url.path == Self.hostControlURL.path { return url.query == nil }
         if url.path == CloudScheduleStop.path { return url.query == nil }
         if url.path == ChatGPTTraining.url.path { return url.query == nil }
+        if GoogleProposalsContract.isApprovedPath(url.path) { return url.query == nil }
         if url.path == Self.publicAgentsStartURL.path { return url == Self.publicAgentsStartURL }
         guard url.path.hasPrefix(Self.baseURL.path + "/") else { return false }
         let phoneRoot = Self.baseURL.path + "/device-services"
@@ -3390,7 +3492,10 @@ public struct AgentsRead: Sendable {
                             Self.inviteLinkPreviewURL.path, Self.inviteLinkRedeemURL.path,
                             Self.driveAccountURL.path, Self.privateCosCapabilityURL.path,
                             Self.chatGPTRelayURL.path, Self.providerConnectionsURL.path,
-                            Self.accountDeletionURL.path, Self.chatMemoryURL.path, Self.personalContactsURL.path]
+                            Self.accountDeletionURL.path, Self.chatMemoryURL.path, Self.personalContactsURL.path,
+                            GoogleConnectionContract.statusURL.path,
+                            GoogleConnectionContract.connectURL.path,
+                            GoogleConnectionContract.disconnectURL.path]
         let storeRoot = Self.baseURL.path + "/store/"
         let storeTail = String(url.path.dropFirst(storeRoot.count))
         let storeParts = storeTail.split(separator: "/", omittingEmptySubsequences: false)
