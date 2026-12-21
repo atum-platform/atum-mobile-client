@@ -1251,6 +1251,9 @@ struct AppRoot: View {
             // REQ-APPLE-INTEGRATIONS-01 Wave 3: the Apple rows, card and sheets
             // exist only while `AppleSourcesFeatureFlag` is on (never in Release).
             .environment(\.atumAppleSources, model.appleSources.isFeatureEnabled ? model.appleSources : nil)
+            // REQ-AGENT-CONTEXT-APPLE-GOOGLE-RELIABILITY-01 B-S2: Gmail / Calendar
+            // approval cards, beta accounts only until the surface ships to all.
+            .environment(\.atumGoogleProposals, model.betaFeatures ? model.googleProposalsStore : nil)
             // Never nil while signed in: before delivery attaches it reads the
             // owner's recordings from this iPhone, or says they are locked.
             .environment(\.voiceCaptureSettings, model.voiceCaptureHistory)
@@ -2920,6 +2923,7 @@ private struct AccountSheetHost: View {
             deviceSignOutURL: { await model.deviceSignOutURL(deviceID: $0) },
             phoneApprovals: model.phoneApprovals,
             accountConnections: model.accountConnectionsActions(),
+            googleConnection: model.betaFeatures ? model.googleConnectionStore : nil,
             security: shell.securityActions,
             signOutKeepingRecovery: { await model.signOutKeepingRecovery($0) },
             aiProviderConsent: AccountAIProviderConsent(

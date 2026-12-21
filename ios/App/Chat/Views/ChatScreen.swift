@@ -141,6 +141,8 @@ struct ChatScreen: View {
     @Environment(\.protonTopUp) private var protonTopUp
     /// REQ-APPLE-INTEGRATIONS-01 Wave 3: nil unless `AppleSourcesFeatureFlag` is on.
     @Environment(\.atumAppleSources) private var appleSources
+    /// B-S2: Gmail / Calendar approval cards; nil unless `AppRoot` installs it.
+    @Environment(\.atumGoogleProposals) private var googleProposals
     @State private var links = ChatLinkRouter()
     @State private var chrome = ChatChrome()
     @State private var haptics = ChatHaptics()
@@ -744,6 +746,10 @@ struct ChatScreen: View {
             if let appleEngine {
                 ApplePromptCardSlot(design: design, engine: appleEngine, presenter: applePresenter,
                                     roomID: store.roomID)
+            }
+            // REQ-AGENT-CONTEXT-APPLE-GOOGLE-RELIABILITY-01 B-S2: assistant chats only.
+            if store.kind == .assistant, let googleProposals {
+                GoogleProposalCardSlot(design: design, proposals: googleProposals, conversation: store)
             }
             if let banner = conversationChat?.banner {
                 // Read-only is the platform's word: no composer, only the banner.

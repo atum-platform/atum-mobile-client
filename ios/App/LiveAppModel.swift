@@ -192,6 +192,12 @@ final class LiveAppModel {
     /// Settings › Your devices › Approve on this iPhone for the signed-in
     /// account (phone approvals slice 2b). Nil without a domain client.
     private(set) var phoneApprovals: PhoneApprovalSettingsModel?
+    /// REQ-AGENT-CONTEXT-APPLE-GOOGLE-RELIABILITY-01 Track B: Google OAuth
+    /// status and Gmail / Calendar write proposals, rebuilt per domain client
+    /// and bound to its account (nil while signed out). Strictly lazy: only
+    /// Settings › Connections and an open assistant chat read them.
+    private(set) var googleConnectionStore: GoogleConnectionStore?
+    private(set) var googleProposalsStore: GoogleProposalsStore?
     /// RD-7 Mobile Work v1: memory-only, account-scoped store bound to the
     /// active `NativeDomainClient` (`MobileWorkPlatformAPI`), direct Mac door
     /// client (`MobileWorkDoorClient`), and hardware-backed Secure Enclave
@@ -487,6 +493,7 @@ final class LiveAppModel {
                 resetCompanyWorkForAccountSwitch()
                 // Only a newly bound client may serve the next account.
                 clearChatMemoryAccountScope()
+                retireGoogleStores()
             }
         }
     }
@@ -774,6 +781,7 @@ final class LiveAppModel {
             refreshPersonalContactsQuietly()
             syncCompanyPeopleRoles()
             rebindPhoneApprovals()
+            rebindGoogleStores()
             rebindMobileWorkStore()
             resetCompanyWorkForAccountSwitch()
             syncCompanyWork(probeCapabilities: true)
@@ -10375,6 +10383,26 @@ final class LiveAppModel {
         }
         phoneApprovals = model
         Task { await model.refresh() }
+    }
+
+    /// A new client (sign-in, account switch) gets fresh stores; sign-out,
+    /// deletion and every other client loss wipe the old ones. No read here.
+    private func rebindGoogleStores() {
+        retireGoogleStores()
+        guard let domainClient, let owner = context?.runtime.ticket.session.userID else { return }
+        let connection = GoogleConnectionStore(client: domainClient)
+        connection.bindAccount(owner)
+        let proposals = GoogleProposalsStore(client: domainClient)
+        proposals.bindAccount(owner)
+        googleConnectionStore = connection
+        googleProposalsStore = proposals
+    }
+
+    private func retireGoogleStores() {
+        googleConnectionStore?.reset()
+        googleProposalsStore?.reset()
+        googleConnectionStore = nil
+        googleProposalsStore = nil
     }
 
     private func resetMobileWorkStore() {

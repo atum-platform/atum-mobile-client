@@ -228,6 +228,9 @@ struct AccountActions {
     /// Settings › Connections: the account's plans, OpenCode Go and data and
     /// tools (`account_connections_read`). Nil keeps the "Not available yet" row.
     var accountConnections: AccountConnectionsActions? = nil
+    /// Settings › Connections › Google (REQ-AGENT-CONTEXT-APPLE-GOOGLE-RELIABILITY-01
+    /// B-S3): the account's Google OAuth store. Nil keeps the page as it was.
+    var googleConnection: GoogleConnectionStore? = nil
     /// Settings › Encrypted messages › Private chats (ML5). Nil hides the row
     /// and keeps sign-out exactly as before.
     var security: SecurityActions? = nil
