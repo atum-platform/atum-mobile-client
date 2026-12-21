@@ -3,7 +3,7 @@
 `LiveDesign.text` stops the app on a key the pin does not carry, and `AtumCopy.text`
 needs the key in both `Localizable.xcstrings` and the `copy-contract.json`
 parameters. Swift tests only reach the enums they list; this reads every key literal
-in the shipped Swift sources, so a mistyped or not-yet-exported key fails CI.
+in the shipped Swift sources and the app's externalized copy tables.
 A literal ending in "." is a prefix completed at run time; it cannot be checked here
 and stays the job of its own Swift test or `copy.contains` guard.
 """
@@ -221,17 +221,36 @@ def pinned_keys():
     return strings & parameters
 
 
-def key_literals():
-    for directory in SOURCES:
+# These tables used to be Swift literals. Keep the pin and both retirement
+# checks on their keys and values, including tables with suffix-only keys.
+APP_COPY_TABLES = [
+    *PENDING_TABLE_READERS,
+    *(ROOT / "ios/Sources/AtumChat/Resources" / f"{name}.json" for name in (
+        "CapturePendingCopy", "CaptureOverlayExtraCopy", "CompanyPendingCopy",
+        "ConversationPendingCopy", "TeamSpaceWave1Round2Copy",
+    )),
+]
+
+
+def copy_sources(directories):
+    for directory in directories:
         for path in sorted(directory.rglob("*.swift")):
-            for number, line in enumerate(path.read_text().splitlines(), 1):
-                for match in KEY.finditer(line):
-                    yield match.group(1), path, number
-    for path in sorted(PENDING_TABLE_READERS):
-        entries = json.loads(path.read_text(encoding="utf-8"))
-        for key in entries:
-            if KEY.fullmatch(f'"{key}"'):
-                yield key, path, 1
+            yield path
+    yield from APP_COPY_TABLES
+
+
+def source_text(path):
+    text = path.read_text(encoding="utf-8")
+    if path in APP_COPY_TABLES:
+        return json.dumps(json.loads(text), ensure_ascii=False, indent=2)
+    return text
+
+
+def key_literals():
+    for path in copy_sources(SOURCES):
+        for number, line in enumerate(source_text(path).splitlines(), 1):
+            for match in KEY.finditer(line):
+                yield match.group(1), path, number
 
 
 def missing(pinned, literals):
@@ -251,12 +270,12 @@ class CopyKeysInPinTests(unittest.TestCase):
     def test_retired_model_display_labels_stay_out_of_phone_sources_and_fixtures(self):
         # Keep the exact hyphenated wire identifiers available to the decoders.
         retired = re.compile(r"\b(?:nguyet thuc|nhat thuc|binh minh|thai cuc)\b", re.IGNORECASE)
-        paths = [path for source in SOURCES for path in source.rglob("*.swift")]
+        paths = list(copy_sources(SOURCES))
         paths += list((ROOT / "ios/Tests/Fixtures").rglob("*.json"))
         paths += list((ROOT / "ios/Sources/AtumPrototype/Fixtures").rglob("*.json"))
         paths += [VENDOR / "Localizable.xcstrings"]
         for path in paths:
-            decomposed = unicodedata.normalize("NFD", path.read_text(encoding="utf-8"))
+            decomposed = unicodedata.normalize("NFD", source_text(path))
             plain = "".join(c for c in decomposed if not unicodedata.combining(c))
             self.assertIsNone(retired.search(plain), str(path.relative_to(ROOT)))
 
@@ -330,9 +349,8 @@ class CopyKeysInPinTests(unittest.TestCase):
                        ROOT / "ios/NotificationsTests", ROOT / "ios/UITests"]
         references = [
             f"{path.relative_to(ROOT)}:{number}: {match.group()}"
-            for directory in directories
-            for path in sorted(directory.rglob("*.swift"))
-            for number, line in enumerate(path.read_text().splitlines(), 1)
+            for path in copy_sources(directories)
+            for number, line in enumerate(source_text(path).splitlines(), 1)
             for match in RETIRED_REFERENCE.finditer(line)
         ]
         self.assertEqual(references, [], "retired copy is unavailable in the desktop export")
