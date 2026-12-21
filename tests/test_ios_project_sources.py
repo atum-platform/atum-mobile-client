@@ -165,6 +165,9 @@ class IOSProjectSourcesTests(unittest.TestCase):
         release = objects[release_id]
         self.assertIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS = ATUM_MATRIX_SDK_COMBINED_OAUTH;", release)
         self.assertNotIn("ATUM_IOS_COMBINED_SIGN_IN =", PROJECT.read_text())
+        self.assertNotIn("ATUM_IOS_APPLE_SOURCES_INTERNAL =", PROJECT.read_text())
+        app_info = plistlib.loads((APP / "Info.plist").read_bytes())
+        self.assertEqual(app_info.get("AtumAppleSourcesInternal"), "$(ATUM_IOS_APPLE_SOURCES_INTERNAL)")
         excluded = re.search(r"EXCLUDED_SOURCE_FILE_NAMES = \((.*?)\);", release, re.S)[1]
         patterns = [line.strip().rstrip(',').strip('"') for line in excluded.splitlines()]
         for path in [*APP.joinpath("Debug").glob("*.swift"),

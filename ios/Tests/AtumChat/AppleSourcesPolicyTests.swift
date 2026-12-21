@@ -163,4 +163,68 @@ final class AppleSourcesPolicyTests: XCTestCase {
         XCTAssertFalse(policy.isOn(.calendar))
         XCTAssertFalse(policy.isSuppressed(.contacts, now: now))
     }
+
+    // MARK: A-S2 Dynamic Gate Policy
+
+    func testDynamicGateIsStrictlyOffInReleaseUnlessBothInternalFlagAndBetaFeaturesHold() {
+        // Release builds ignore the Debug launch argument and require BOTH flags.
+        XCTAssertFalse(AppleSourcesGatePolicy.isEnabled(
+            isDebugBuild: false, debugLaunchEnabled: false, internalBuildFlag: false, betaFeaturesEnabled: false))
+        XCTAssertFalse(AppleSourcesGatePolicy.isEnabled(
+            isDebugBuild: false, debugLaunchEnabled: false, internalBuildFlag: false, betaFeaturesEnabled: true))
+        XCTAssertFalse(AppleSourcesGatePolicy.isEnabled(
+            isDebugBuild: false, debugLaunchEnabled: false, internalBuildFlag: true, betaFeaturesEnabled: false))
+        XCTAssertFalse(AppleSourcesGatePolicy.isEnabled(
+            isDebugBuild: false, debugLaunchEnabled: true, internalBuildFlag: false, betaFeaturesEnabled: true))
+        XCTAssertFalse(AppleSourcesGatePolicy.isEnabled(
+            isDebugBuild: false, debugLaunchEnabled: true, internalBuildFlag: true, betaFeaturesEnabled: false))
+        XCTAssertTrue(AppleSourcesGatePolicy.isEnabled(
+            isDebugBuild: false, debugLaunchEnabled: false, internalBuildFlag: true, betaFeaturesEnabled: true))
+
+        // Debug builds still honor `-AtumAppleSourcesBridge YES` without internal/beta flags.
+        XCTAssertTrue(AppleSourcesGatePolicy.isEnabled(
+            isDebugBuild: true, debugLaunchEnabled: true, internalBuildFlag: false, betaFeaturesEnabled: false))
+        XCTAssertFalse(AppleSourcesGatePolicy.isEnabled(
+            isDebugBuild: true, debugLaunchEnabled: false, internalBuildFlag: false, betaFeaturesEnabled: true))
+        XCTAssertTrue(AppleSourcesGatePolicy.isEnabled(
+            isDebugBuild: true, debugLaunchEnabled: false, internalBuildFlag: true, betaFeaturesEnabled: true))
+    }
+
+    func testInternalBuildFlagParserAcceptsOnlyExplicitYesOrTrue() {
+        XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag(nil))
+        XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag(""))
+        XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag("NO"))
+        XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag("false"))
+        XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag("$(ATUM_IOS_APPLE_SOURCES_INTERNAL)"))
+        XCTAssertFalse(AppleSourcesGatePolicy.parseInternalBuildFlag(false))
+        XCTAssertTrue(AppleSourcesGatePolicy.parseInternalBuildFlag("YES"))
+        XCTAssertTrue(AppleSourcesGatePolicy.parseInternalBuildFlag(" yes "))
+        XCTAssertTrue(AppleSourcesGatePolicy.parseInternalBuildFlag(true))
+    }
+
+    // MARK: P0 #2 Foreground Renewal Deferral Policy
+
+    func testRenewalDeferralProtectsActiveAppleSheetsUpToHardSafetyFloor() {
+        let expiresAt = now.addingTimeInterval(45)
+        // Active prompt with 45s left -> defers in 2s steps.
+        XCTAssertEqual(AppleSessionRenewalPolicy.deferralWaitSeconds(
+            hasActiveAppleWork: true, sessionInvalid: false, expiresAt: expiresAt, now: now), 2)
+        // Near floor (11s left, floor 10s) -> tightens wait to 1s.
+        XCTAssertEqual(AppleSessionRenewalPolicy.deferralWaitSeconds(
+            hasActiveAppleWork: true, sessionInvalid: false,
+            expiresAt: now.addingTimeInterval(11), now: now), 1)
+        // At or below 10s hard safety floor -> must renew now so auth never expires silently.
+        XCTAssertNil(AppleSessionRenewalPolicy.deferralWaitSeconds(
+            hasActiveAppleWork: true, sessionInvalid: false,
+            expiresAt: now.addingTimeInterval(10), now: now))
+        XCTAssertNil(AppleSessionRenewalPolicy.deferralWaitSeconds(
+            hasActiveAppleWork: true, sessionInvalid: false,
+            expiresAt: now.addingTimeInterval(3), now: now))
+        // Session already invalid -> must renew immediately.
+        XCTAssertNil(AppleSessionRenewalPolicy.deferralWaitSeconds(
+            hasActiveAppleWork: true, sessionInvalid: true, expiresAt: expiresAt, now: now))
+        // No active Apple work -> no deferral.
+        XCTAssertNil(AppleSessionRenewalPolicy.deferralWaitSeconds(
+            hasActiveAppleWork: false, sessionInvalid: false, expiresAt: expiresAt, now: now))
+    }
 }

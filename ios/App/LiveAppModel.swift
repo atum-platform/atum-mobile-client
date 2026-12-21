@@ -246,6 +246,7 @@ final class LiveAppModel {
             oldValue?.cancelPushRoomObservation()
             roomCreation.attemptedInvites.removeAll()
             roomCreation.loggedPersonInvites.removeAll()
+            appleSources.setFeatureEnabled(AppleSourcesFeatureFlag.isEnabled(betaFeatures: betaFeatures))
             liveMatrix?.appleSources = bindAppleSources(for: liveMatrix)
             oldValue?.stopObservingRoomLook()
             // A replaced session's rows are never served from the memo.
@@ -481,6 +482,8 @@ final class LiveAppModel {
             }
             if accountChanged || oldValue?.installation != context?.installation {
                 betaFeatureState.endAccountScope()
+                appleSources.beginSignOut()
+                appleSources.setFeatureEnabled(AppleSourcesFeatureFlag.isEnabled(betaFeatures: false))
                 // The outgoing client cannot be paired with the new context.
                 // publishSignedIn and the new domain client activate Work.
                 resetMobileWorkStore()
@@ -1668,6 +1671,7 @@ final class LiveAppModel {
         // Bump the creation generation before `stop()` yields.
         roomCreation.clear()
         appleSources.beginSignOut()
+        appleSources.setFeatureEnabled(AppleSourcesFeatureFlag.isEnabled(betaFeatures: false))
         if let liveMatrix { await liveMatrix.stop() }
         do {
             guard context?.runtime === current.runtime else { throw LocalSignOutFailure.identityChanged }
@@ -1857,6 +1861,7 @@ final class LiveAppModel {
             // REQ-APPLE-INTEGRATIONS-01 (Sol R1 P1 #4): no account context,
             // so the whole Apple folder goes; a failure fails this sign-out.
             appleSources.beginSignOut()
+            appleSources.setFeatureEnabled(AppleSourcesFeatureFlag.isEnabled(betaFeatures: false))
             try appleSources.purge()
             if usesLiveAccountCleanup { try voiceNoteSendJournal.removeAll() }
             _ = try strandedArchive.archive(revocations: oidcRevocations,
@@ -3045,21 +3050,67 @@ final class LiveAppModel {
     }
 
     /// REQ-APPLE-INTEGRATIONS-01: binds the engine to this session's account
-    /// (nil while the flag is off). Its inputs are read fresh per request.
+    /// (nil while the flag is off). Its inputs are read fresh per request, with
+    /// cold-launch fallback to the account-scoped cached chat list before the
+    /// first `/agents` HTTP read settles so first-turn `io.atum.origin` is never
+    /// dropped.
     private func bindAppleSources(for matrix: LiveMatrixSession?) -> AppleSourcesEngine? {
         guard let matrix, let current = context, current.runtime === matrix.runtime else { return nil }
         let session = current.runtime.ticket.session
         guard appleSources.bind(accountID: session.userID, deviceID: session.deviceID,
                                 installGeneration: current.installation.generation.uuidString) else { return nil }
-        appleSources.ownAssistantIDs = { [weak self] in
-            Set(self?.agentsRead.value?.agents.compactMap { $0.matrixUser?.rawValue } ?? [])
-        }
-        appleSources.assistantForRoom = { [weak self] in self?.agentForRoom($0)?.matrixUser?.rawValue }
+        appleSources.ownAssistantIDs = { [weak self] in self?.appleOwnAssistantIDs() ?? [] }
+        appleSources.assistantForRoom = { [weak self] in self?.appleAssistantForRoom($0) }
         appleSources.aiConsentGranted = { [weak self] in
             AIProviderConsentPolicy.allowsAssistantContent(self?.aiProviderConsent)
         }
         appleSources.aiConsentDidChange()
         return appleSources
+    }
+
+    private func appleOwnAssistantIDs() -> Set<String> {
+        if let agents = agentsRead.value?.agents {
+            return Set(agents.filter { $0.status == .active }.compactMap { $0.matrixUser?.rawValue })
+        }
+        return Set(cachedChatList.compactMap { row in
+            guard row.isAssistantConversation, !row.isFounder,
+                  let matrixUserID = row.assistantMatrixUserID, !matrixUserID.isEmpty else { return nil }
+            return matrixUserID
+        })
+    }
+
+    private func appleAssistantForRoom(_ roomID: String) -> String? {
+        if agentsRead.value != nil {
+            return agentForRoom(roomID)?.matrixUser?.rawValue
+        }
+        guard let row = cachedChatList.first(where: { $0.roomID == roomID && $0.isAssistantConversation && !$0.isFounder }),
+              let matrixUserID = row.assistantMatrixUserID, !matrixUserID.isEmpty else { return nil }
+        return matrixUserID
+    }
+
+    private func syncAppleSourcesAvailability() {
+        let enabled = AppleSourcesFeatureFlag.isEnabled(betaFeatures: betaFeatures)
+        let changed = appleSources.isFeatureEnabled != enabled
+        appleSources.setFeatureEnabled(enabled)
+        guard let session = liveMatrix else { return }
+        if enabled {
+            let bound = bindAppleSources(for: session)
+            session.appleSources = bound
+            if bound != nil, changed || !session.hasAppleBridge {
+                Task { @MainActor [weak self] in
+                    guard let self, self.liveMatrix === session else { return }
+                    await session.syncAppleBridgeAvailability()
+                }
+            }
+        } else {
+            session.appleSources = nil
+            if session.hasAppleBridge {
+                Task { @MainActor [weak self] in
+                    guard let self, self.liveMatrix === session else { return }
+                    await session.syncAppleBridgeAvailability()
+                }
+            }
+        }
     }
 
     /// Shared protected-account guard for `m.ignored_user_list` writes and the
@@ -3920,7 +3971,7 @@ final class LiveAppModel {
                   self.appAccountGeneration == accountGeneration,
                   self.assistantLifecycleGeneration == generation,
                   self.assistantTurnStopRoute(roomID: roomID) == route else { return .failed }
-            if AppleSourcesFeatureFlag.isEnabled, case let .turn(eventID) = intent.target {
+            if self.appleSources.isFeatureEnabled, case let .turn(eventID) = intent.target {
                 self.appleSources.cancelPending(ownerEventID: eventID)
             }
             var unavailableTarget: AssistantTurnStopIntent.Target?
@@ -7873,6 +7924,16 @@ final class LiveAppModel {
                 lastAttemptAt: lastRenewalAttemptAt, hasReadySuccessor: hasReadySuccessor)
             switch step {
             case .renewNow, .rebuildStored:
+                if let deferral = AppleSessionRenewalPolicy.deferralWaitSeconds(
+                    hasActiveAppleWork: appleSources.isFeatureEnabled
+                        && (appleSources.prompts.hasPrompts || session.hasPendingAppleRequests),
+                    sessionInvalid: invalid,
+                    expiresAt: expiresAt,
+                    now: now
+                ) {
+                    await waitForSessionKeepAlive(seconds: deferral)
+                    continue
+                }
                 let rebuild = invalid || hasReadySuccessor
                 LiveFlowLog.session(.keepAlive, outcome: rebuild ? "rebuild_started" : "renew_started")
                 let result = await renewMatrixRuntime(current: current, session: session, now: now,
@@ -9758,6 +9819,7 @@ final class LiveAppModel {
             context = repaired
             domainClient = makeDomainClient(refresh: domain.refresh, metadata: metadata)
             betaFeatureState.record(domain.betaFeatures)
+            syncAppleSourcesAvailability()
             domainRecoveryState = .available
             LiveAuthDiagnostics.recordSuccess(phase: "domain_reauthorization")
             await refreshDomainReads()
@@ -10191,6 +10253,7 @@ final class LiveAppModel {
         bindWidgetPublisher(current.installation.generation)
         widgetRouter.widgetSessionReady(WidgetSnapshot.generation(for: current.installation.generation))
         stage = .signedIn(fallback)
+        syncAppleSourcesAvailability()
         if clearingCaptureFence {
             accountAccessFenced = false
         }
@@ -10709,6 +10772,7 @@ final class LiveAppModel {
                 guard self.domainClient === client, !self.signOutInProgress else { throw CancellationError() }
                 return me.betaFeatures
             }
+            self.syncAppleSourcesAvailability()
         }
     }
 
@@ -10741,7 +10805,7 @@ final class LiveAppModel {
             guard context?.runtime === current.runtime, !signOutInProgress else { return }
             let client = makeDomainClient(refresh: refresh, metadata: metadata)
             domainClient = client
-            if let finished { betaFeatureState.record(finished.betaFeatures) }
+            if let finished { betaFeatureState.record(finished.betaFeatures); syncAppleSourcesAvailability() }
             else { readBetaFeatures(using: client, account: resume.account) }
             domainRecoveryState = .available
             LiveFlowLog.session(.continuity, outcome: "account_service_restored_silently")

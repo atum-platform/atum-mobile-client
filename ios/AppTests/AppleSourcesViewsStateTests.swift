@@ -332,5 +332,26 @@ final class AppleSourcesViewsStateTests: XCTestCase {
         XCTAssertEqual(companyNames.primary, "Clinic")
         XCTAssertNil(companyNames.secondary)
         XCTAssertFalse(AppleContactPickRows.showsCaptions(company))
+        XCTAssertEqual(AppleContactPickRows.displayCandidates([person, company]).map(\.id), ["a"])
+    }
+
+    func testCommittedSaveAndDeniedPromptEventsAreRoomScopedAndHandledOnce() {
+        let inA = ApplePromptPresenter(), inB = ApplePromptPresenter()
+        let save = AppleCommittedSaveEvent(roomID: Self.roomA, kind: .calendar)
+        inB.observeCommittedSave(save, room: Self.roomB)
+        XCTAssertNil(inB.notice)
+        inA.observeCommittedSave(save, room: Self.roomA)
+        XCTAssertEqual(inA.notice, .added(.calendar))
+        inA.clearNotice()
+        inA.observeCommittedSave(save, room: Self.roomA)
+        XCTAssertNil(inA.notice, "same commit event ID is never replayed")
+
+        let denied = AppleDeniedSourceNotice(roomID: Self.roomA, source: .reminders)
+        inB.observeDeniedPrompt(denied, room: Self.roomB)
+        XCTAssertNil(inB.deniedSource)
+        inA.observeDeniedPrompt(denied, room: Self.roomA)
+        XCTAssertEqual(inA.deniedSource, .reminders)
+        inA.clearDeniedSource()
+        XCTAssertNil(inA.deniedSource)
     }
 }

@@ -450,10 +450,12 @@ final class LiveMatrixSession {
     private var roomEntries: RoomListEntriesWithDynamicAdaptersResult?
     private var roomEntriesController: RoomListDynamicEntriesController?
     private var roomEntriesStream: TaskHandle?
-    /// REQ-APPLE-INTEGRATIONS-01: the account's Apple engine (nil while
-    /// `AppleSourcesFeatureFlag` is off) and this epoch's to-device bridge.
+    /// REQ-APPLE-INTEGRATIONS-01: the account's Apple engine (nil while the
+    /// feature gate is off) and this epoch's to-device bridge.
     @ObservationIgnored var appleSources: AppleSourcesEngine?
     @ObservationIgnored private var appleBridge: AppleDeviceBridge?
+    var hasAppleBridge: Bool { appleBridge != nil }
+    var hasPendingAppleRequests: Bool { (appleBridge?.pendingRequestCount ?? 0) > 0 }
     private var roomListener: LiveMatrixRoomListListener?
     @ObservationIgnored private var rosterIgnoredUsers: TypingIgnoredUsers?
     @ObservationIgnored private var rosterPreviews = RosterPreview()
@@ -1296,6 +1298,7 @@ final class LiveMatrixSession {
     ) async -> LiveMatrixSessionDisplaySnapshot {
         let snapshot = displaySnapshot
         let retainedError = forcedError ?? error ?? .startupFailed
+        await appleBridge?.stopGracefully()
         let epoch = fenceCallbacksForTeardown()
         runtime.stopObservingRosterAuthentication(for: self)
         await discardLiveResources()
@@ -2222,6 +2225,7 @@ final class LiveMatrixSession {
     }
 
     func stop() async {
+        await appleBridge?.stopGracefully()
         let epoch = fenceCallbacksForTeardown()
         runtime.stopObservingRosterAuthentication(for: self)
         clearRosterDisplay()
@@ -2386,6 +2390,18 @@ final class LiveMatrixSession {
                     await self?.sendQueueWakeScope?(readsServer) ?? .rooms([])
                 }
             )
+            // REQ-APPLE-INTEGRATIONS-01 (P0 #1): attach to-device and send-queue
+            // listeners BEFORE `lifecycle.start()` starts `SyncService` and wakes
+            // send queues, so early requests and `io.atum.origin` hints are never
+            // dropped on cold start or 300 s token renewal.
+            await startAppleBridge(sessionEpoch: expectedEpoch)
+            try runtime.requireCurrent()
+            guard sessionEpoch == expectedEpoch, syncService != nil else {
+                appleBridge?.stop()
+                appleBridge = nil
+                await service.stop()
+                return
+            }
             self.lifecycle = lifecycle
             lifecycle.start()
             try runtime.requireCurrent()
@@ -2395,7 +2411,6 @@ final class LiveMatrixSession {
                 await service.stop()
                 return
             }
-            startAppleBridge(sessionEpoch: expectedEpoch)
             onSessionReady?()
         } catch {
             await failSessionStart(after: error, expectedSessionEpoch: expectedEpoch)
@@ -2403,10 +2418,10 @@ final class LiveMatrixSession {
     }
 
     /// REQ-APPLE-INTEGRATIONS-01: one bridge per session epoch, default off.
-    private func startAppleBridge(sessionEpoch expectedEpoch: UInt64) {
+    private func startAppleBridge(sessionEpoch expectedEpoch: UInt64) async {
         appleBridge?.stop()
         appleBridge = nil
-        guard AppleSourcesFeatureFlag.isEnabled, let engine = appleSources else { return }
+        guard let engine = appleSources, engine.isFeatureEnabled else { return }
         let sessionRuntime = runtime
         let bridge = AppleDeviceBridge(
             transport: MatrixSDKAppleToDeviceTransport(client: sessionRuntime.client), engine: engine,
@@ -2419,7 +2434,25 @@ final class LiveMatrixSession {
             })
         appleBridge = bridge
         VoiceNoteMatrixSend.onRawSendCompleted = { [weak bridge] in bridge?.recordOwnVoiceOrRawSend(roomID: $0, eventID: $1) }
-        Task { @MainActor in await bridge.start() }
+        await bridge.start()
+        guard sessionEpoch == expectedEpoch, appleBridge === bridge, engine.isFeatureEnabled else {
+            bridge.stop()
+            if appleBridge === bridge { appleBridge = nil }
+            return
+        }
+    }
+
+    /// Starts or tears down the Apple to-device bridge when the dynamic
+    /// account-scoped feature gate flips after session startup.
+    func syncAppleBridgeAvailability() async {
+        guard let engine = appleSources, engine.isFeatureEnabled,
+              syncService != nil, !rosterAuthorizationWithdrawn else {
+            await appleBridge?.stopGracefully()
+            appleBridge = nil
+            return
+        }
+        guard appleBridge == nil else { return }
+        await startAppleBridge(sessionEpoch: sessionEpoch)
     }
 
     private func failSessionStart(after error: any Error,
