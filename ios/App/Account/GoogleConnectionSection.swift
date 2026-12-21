@@ -22,8 +22,10 @@ struct GoogleConnectionSection: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var attempt: GoogleConnectionAttempt?
     @State private var confirmsDisconnect = false
+    @State private var confirmedRevision: Int?
     /// Google's sign-in sheet is up: the app's own return must not re-read under it.
-    @State private var authorizing = false
+    @State private var connectTask: Task<Void, Never>?
+    private var authorizing: Bool { connectTask != nil }
     @State private var webAuth: GoogleWebAuthPresenter?
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -40,9 +42,25 @@ struct GoogleConnectionSection: View {
         let row = row
         Section {
             statusRow(row)
+                .task(id: scenePhase) {
+                    if scenePhase == .active, !authorizing { await read() }
+                }
+                .task(id: row.phase == .disconnecting && !store.isDisconnecting) {
+                    // `revoking` settles on the server: read once more after a beat.
+                    guard row.phase == .disconnecting, !store.isDisconnecting else { return }
+                    do { try await Task.sleep(for: GoogleConnectionPresentation.revokingRecheck) } catch { return }
+                    await read()
+                }
+                .onDisappear {
+                    connectTask?.cancel()
+                    connectTask = nil
+                    webAuth?.cancel()
+                    webAuth = nil
+                }
             if row.actions.contains(.disconnect) {
                 Button(role: .destructive) {
-                    confirmsDisconnect = true
+                    confirmedRevision = store.status?.revision
+                    confirmsDisconnect = confirmedRevision != nil
                 } label: {
                     Text(words(GoogleCopy.disconnect))
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -50,33 +68,21 @@ struct GoogleConnectionSection: View {
                 .disabled(row.busy)
                 .accessibilityLabel(words(GoogleCopy.disconnectTitle(GoogleCopy.brand)))
                 .accessibilityIdentifier("account.settings.connections.google.disconnect")
+                .confirmationDialog(words(GoogleCopy.disconnectTitle(GoogleCopy.brand)),
+                                    isPresented: $confirmsDisconnect, titleVisibility: .visible) {
+                    Button(words(GoogleCopy.confirmDisconnect), role: .destructive) {
+                        if let revision = confirmedRevision {
+                            Task { await disconnect(revision: revision) }
+                        }
+                    }
+                    .accessibilityIdentifier("account.settings.connections.google.disconnect.confirm")
+                    Button(words(GoogleCopy.cancel), role: .cancel) {}
+                } message: {
+                    Text(words(GoogleCopy.disconnectBody(GoogleCopy.brand)))
+                }
             }
         } header: {
             Text(words(GoogleCopy.google))
-        }
-        .task(id: ObjectIdentifier(store)) { await read() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active, !authorizing { Task { await read() } }
-        }
-        .task(id: row.phase == .disconnecting && !store.isDisconnecting) {
-            // `revoking` settles on the server: read once more after a beat.
-            guard row.phase == .disconnecting, !store.isDisconnecting else { return }
-            do { try await Task.sleep(for: GoogleConnectionPresentation.revokingRecheck) } catch { return }
-            await read()
-        }
-        .confirmationDialog(words(GoogleCopy.disconnectTitle(GoogleCopy.brand)),
-                            isPresented: $confirmsDisconnect, titleVisibility: .visible) {
-            Button(words(GoogleCopy.confirmDisconnect), role: .destructive) {
-                Task { await disconnect() }
-            }
-            .accessibilityIdentifier("account.settings.connections.google.disconnect.confirm")
-            Button(words(GoogleCopy.cancel), role: .cancel) {}
-        } message: {
-            Text(words(GoogleCopy.disconnectBody(GoogleCopy.brand)))
-        }
-        .onDisappear {
-            webAuth?.cancel()
-            webAuth = nil
         }
     }
 
@@ -156,9 +162,9 @@ struct GoogleConnectionSection: View {
                 .accessibilityLabel(words(GoogleCopy.checking))
                 .accessibilityIdentifier("account.settings.connections.google.busy")
         } else if row.actions.contains(.connect) {
-            actionButton(GoogleCopy.connect, id: "connect") { Task { await connect() } }
+            actionButton(GoogleCopy.connect, id: "connect") { startConnect() }
         } else if row.actions.contains(.reconnect) {
-            actionButton(GoogleCopy.reconnect, id: "reconnect") { Task { await connect() } }
+            actionButton(GoogleCopy.reconnect, id: "reconnect") { startConnect() }
         } else if row.actions.contains(.retry) {
             actionButton(GoogleCopy.tryAgain, id: "retry") { Task { await read() } }
         }
@@ -175,6 +181,7 @@ struct GoogleConnectionSection: View {
     // MARK: Calls
 
     private func read() async {
+        guard !Task.isCancelled else { return }
         attempt = .read
         await store.refresh()
     }
@@ -183,33 +190,43 @@ struct GoogleConnectionSection: View {
     /// (the person's existing Safari Google session is reused), then the
     /// status endpoint decides what landed, whether the sheet came back on
     /// the callback or was closed.
-    private func connect() async {
+    private func startConnect() {
         guard !authorizing else { return }
+        let generation = store.accountGeneration
+        connectTask = Task { @MainActor in
+            defer { if !Task.isCancelled { connectTask = nil } }
+            guard !Task.isCancelled, generation == store.accountGeneration else { return }
+            await connect(generation: generation)
+        }
+    }
+
+    private func connect(generation: UInt64) async {
         attempt = .connect
         let url: URL
         do { url = try await store.beginConnect() } catch { return }
-        guard let operationID = store.pendingAuthorization?.operationId else { return }
+        guard !Task.isCancelled, generation == store.accountGeneration,
+              let operationID = store.pendingAuthorization?.operationId else { return }
         guard let presenter = GoogleWebAuthPresenter.make() else {
             await store.refresh()
             return
         }
         webAuth = presenter
-        authorizing = true
         let callback = await presenter.authorize(at: url)
-        authorizing = false
-        if webAuth === presenter { webAuth = nil }
+        guard !Task.isCancelled, webAuth === presenter, generation == store.accountGeneration,
+              store.pendingAuthorization?.operationId == operationID else { return }
+        webAuth = nil
         switch GoogleConnectionPresentation.callbackStep(for: callback) {
         case let .verifyCallback(callbackURL):
             _ = try? await store.completeCallbackAndRefresh(url: callbackURL, operationId: operationID)
         case .refreshOnly:
-            await store.refresh()
+            await read()
         }
     }
 
-    private func disconnect() async {
+    private func disconnect(revision: Int) async {
         attempt = .disconnect
         do {
-            try await store.disconnect()
+            try await store.disconnect(expectedRevision: revision)
             attempt = .read
             await store.refresh()
         } catch GoogleConnectionFailure.revisionConflict {

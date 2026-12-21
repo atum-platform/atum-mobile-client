@@ -193,6 +193,8 @@ final class GooglePresentationTests: XCTestCase {
 
         let noRecipients = GoogleProposalPresentation.card(proposal(preview: .email(
             GoogleEmailDraftPreview(to: [], subject: "S", body: "B"))))
+        XCTAssertFalse(GoogleProposalPresentation.card(proposal(preview: .email(
+            GoogleEmailDraftPreview(to: [" "], subject: "S", body: "B")))).canApprove)
         XCTAssertFalse(noRecipients.canApprove, "an email with no recipient is never sendable from the card")
     }
 
@@ -212,6 +214,13 @@ final class GooglePresentationTests: XCTestCase {
 
         let partial = GoogleProposalPresentation.card(
             proposal(preview: .calendarEvent(event), raw: ["attendees": .array([.string("x@example.com"), .int(3)])]))
+        XCTAssertFalse(partial.canApprove)
+        for invalid in [GoogleJSONValue.string("hidden"), .array([.object(["email": .string(" ")])])] {
+            XCTAssertFalse(GoogleProposalPresentation.card(
+                proposal(preview: .calendarEvent(event), raw: ["attendees": invalid])).canApprove)
+        }
+        XCTAssertTrue(GoogleProposalPresentation.card(
+            proposal(preview: .calendarEvent(event), raw: ["attendees": .array([])])).canApprove)
         XCTAssertFalse(partial.fields.contains { $0.label == GoogleCopy.people }, "a partial attendee list is not shown")
 
         let utc = TimeZone(identifier: "UTC")!
@@ -260,6 +269,9 @@ final class GooglePresentationTests: XCTestCase {
         XCTAssertNil(GoogleProposalPresentation.visibleProposal([second], roomID: ""))
 
         let now = Date(timeIntervalSince1970: 1_000)
+        XCTAssertEqual(GoogleProposalPresentation.remainingThrottle(now: now, lastRefresh: nil), 0)
+        XCTAssertEqual(GoogleProposalPresentation.remainingThrottle(now: now, lastRefresh: now.addingTimeInterval(-2)), 3)
+        XCTAssertEqual(GoogleProposalPresentation.remainingThrottle(now: now, lastRefresh: now.addingTimeInterval(-5)), 0)
         XCTAssertTrue(GoogleProposalPresentation.shouldRefresh(now: now, lastRefresh: nil, forced: false))
         XCTAssertFalse(GoogleProposalPresentation.shouldRefresh(now: now, lastRefresh: now.addingTimeInterval(-2),
                                                                 forced: false))

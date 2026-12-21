@@ -27,6 +27,7 @@ struct GoogleProposalCardSlot: View {
     @State private var failed: Set<String> = []
     @State private var lastRefresh: Date?
     @State private var refreshRequest = 0
+    @State private var appearance: UUID?
 
     private struct Settled: Equatable {
         let proposalID: String
@@ -57,23 +58,34 @@ struct GoogleProposalCardSlot: View {
                     decline: { Task { await decide(proposal, key: key, approve: false) } })
                     .id(key)
                     // Idempotent per (proposal, digest) in the store.
-                    .task(id: key) { await proposals.markDelivered(proposal) }
+                    .task(id: key) {
+                        guard !Task.isCancelled, !conversation.isClosed,
+                              proposals.activeAccountID == conversation.ownUserID else { return }
+                        await proposals.markDelivered(proposal)
+                    }
             }
         }
-        .task(id: roomID) { await refresh(forced: true) }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await refresh(forced: true) } }
+        .onAppear { appearance = UUID() }
+        .onDisappear { appearance = nil }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await refresh(forced: true) }
         }
         .onChange(of: latestOtherRowID) { _, _ in refreshRequest &+= 1 }
         .task(id: refreshRequest) {
             // A burst of assistant rows asks for one read after the last.
             guard refreshRequest > 0 else { return }
             do { try await Task.sleep(for: GoogleProposalPresentation.refreshDebounce) } catch { return }
+            // Keep the last change in a burst even if the chat just opened.
+            let delay = GoogleProposalPresentation.remainingThrottle(now: Date(), lastRefresh: lastRefresh)
+            if delay > 0 {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            }
             await refresh(forced: false)
         }
     }
 
     private func refresh(forced: Bool) async {
+        guard !Task.isCancelled, proposals.activeAccountID == conversation.ownUserID else { return }
         let now = Date()
         guard GoogleProposalPresentation.shouldRefresh(now: now, lastRefresh: lastRefresh, forced: forced) else { return }
         lastRefresh = now
@@ -81,9 +93,13 @@ struct GoogleProposalCardSlot: View {
     }
 
     private func decide(_ proposal: GoogleWriteProposal, key: String, approve: Bool) async {
+        guard let appearance, proposal.room == roomID, !conversation.isClosed,
+              proposals.activeAccountID == conversation.ownUserID else { return }
         failed.remove(key)
         let outcome = approve ? await proposals.approve(proposal) : await proposals.decline(proposal)
-        guard let phase = GoogleProposalPresentation.phase(outcome) else { return }
+        guard self.appearance == appearance, !conversation.isClosed,
+              proposals.activeAccountID == conversation.ownUserID,
+              let phase = GoogleProposalPresentation.phase(outcome) else { return }
         if phase == .failed {
             failed.insert(key)
         } else if phase.isSettled {
@@ -117,6 +133,23 @@ struct GoogleProposalCardView: View {
         let card = GoogleProposalPresentation.card(proposal) {
             GoogleProposalPresentation.eventTime($0, locale: locale)
         }
+        // The safe-area bar cannot scroll. Keep the complete draft and both
+        // answers reachable with the keyboard up and at accessibility sizes.
+        ViewThatFits(in: .vertical) {
+            contents(card).fixedSize(horizontal: false, vertical: true)
+            ScrollView { contents(card) }
+                .scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(maxHeight: 320)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(LiveGlass(design: design, radius: kit.phoneRadius(.lg)))
+        .padding(.horizontal, kit.space(.s3))
+        .padding(.vertical, kit.space(.s2))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.google-proposal")
+    }
+
+    private func contents(_ card: GoogleProposalCard) -> some View {
         VStack(alignment: .leading, spacing: kit.space(.s3)) {
             header(card)
             ForEach(Array(card.fields.enumerated()), id: \.offset) { _, field in
@@ -146,11 +179,6 @@ struct GoogleProposalCardView: View {
         }
         .padding(kit.space(.s4))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(LiveGlass(design: design, radius: kit.phoneRadius(.lg)))
-        .padding(.horizontal, kit.space(.s3))
-        .padding(.vertical, kit.space(.s2))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.google-proposal")
     }
 
     private func header(_ card: GoogleProposalCard) -> some View {

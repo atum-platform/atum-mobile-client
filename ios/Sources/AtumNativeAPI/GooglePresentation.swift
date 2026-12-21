@@ -357,8 +357,12 @@ public enum GoogleProposalPresentation {
 
     /// Whether a debounced list read may go out now.
     public static func shouldRefresh(now: Date, lastRefresh: Date?, forced: Bool) -> Bool {
-        guard !forced, let lastRefresh else { return true }
-        return now.timeIntervalSince(lastRefresh) >= minimumRefreshInterval
+        forced || remainingThrottle(now: now, lastRefresh: lastRefresh) == 0
+    }
+
+    public static func remainingThrottle(now: Date, lastRefresh: Date?) -> TimeInterval {
+        guard let lastRefresh else { return 0 }
+        return max(0, minimumRefreshInterval - max(0, now.timeIntervalSince(lastRefresh)))
     }
 
     public static func phase(inFlight: GoogleProposalDecision?, resolution: GoogleProposalResolution?,
@@ -414,6 +418,9 @@ public enum GoogleProposalPresentation {
             }
             if let attendees = attendeeLine(proposal.draft.rawFields) {
                 fields.append(GoogleProposalField(label: GoogleCopy.people, value: .verbatim(attendees)))
+            } else if let raw = proposal.draft.rawFields["attendees"], raw != .array([]), raw != .null {
+                // An invitation must never be approved with hidden recipients.
+                return unknownCard(proposal)
             }
             if let description = nonEmpty(event.description) {
                 fields.append(GoogleProposalField(label: nil, value: .verbatim(description), isLong: true))
@@ -476,7 +483,7 @@ public enum GoogleProposalPresentation {
         }
         if email.inReplyTo != nil || email.threadId != nil { notes.append(GoogleCopy.inReplyTo) }
         return GoogleProposalCard(proposalID: id, kind: .email, question: question, fields: fields, notes: notes,
-                                  canApprove: !email.to.isEmpty || email.mode != .sendEmail)
+                                  canApprove: email.mode != .sendEmail || email.to.contains { nonEmpty($0) != nil })
     }
 
     /// A draft the phone can't read whole is never shown as safe to approve.
@@ -490,9 +497,9 @@ public enum GoogleProposalPresentation {
         guard let entries = raw["attendees"]?.arrayValue, !entries.isEmpty else { return nil }
         var names: [String] = []
         for entry in entries {
-            if let value = entry.stringValue, !value.isEmpty {
+            if let value = nonEmpty(entry.stringValue) {
                 names.append(value)
-            } else if let email = entry.objectValue?["email"]?.stringValue, !email.isEmpty {
+            } else if let email = nonEmpty(entry.objectValue?["email"]?.stringValue) {
                 names.append(email)
             } else {
                 return nil

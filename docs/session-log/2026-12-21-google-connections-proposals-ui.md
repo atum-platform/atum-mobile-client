@@ -49,8 +49,9 @@ reviewed Track B core at 8742afe6.
   Decline only, with the "doesn't match" line.
 - The email body, quotes and event descriptions are line-limited to four
   lines with Show more; VoiceOver always reads the full value.
-- The calendar draft model has no attendee field. Attendees are shown, under
-  "People", only when the additive `attendees` wire field decodes in full.
+- The calendar preview reads the additive `attendees` field from the raw
+  draft. An unreadable list makes the proposal decline-only so no invitees
+  can be hidden from someone approving it.
 - The vendored copy has no "Gmail and Google Calendar" title, so the row is
   titled "Google", as the existing section header was. Disconnect reuses the
   app-account disconnect phrases with "Google" as the argument.
@@ -76,3 +77,24 @@ reviewed Track B core at 8742afe6.
 - `xcodebuild`, UI tests and a live OAuth or proposal round trip were not run
   on the MacBook Air (policy). They belong to the Mac mini lane and the
   cross-family review.
+
+## Single-pass review
+
+- The status row owns the browser task through initiation and callback.
+  Dismissal cancels both the task and session. Account generation, presenter
+  identity and operation ID guard late answers. Closing the browser while
+  Settings stays open still reads status. Disconnect sends the revision
+  shown when confirmation opened, even if another read has since landed.
+- The card slot now follows the room and store identity, requires the
+  conversation owner to match, and drops announcements after disappearance.
+  A change inside the five-second throttle window now reads at its trailing
+  edge. Previously it could leave the only incoming proposal unseen.
+- Oversized previews and their answers scroll together in the composer bar.
+  Tests cover malformed or empty attendees, blank send recipients and the
+  remaining refresh delay. The independent catalog audit checked 63 unique
+  keys against all five locales and their placeholder contracts.
+- Focused arm64 iOS 26 Simulator typechecks used the app source set, Swift 6,
+  the pinned Matrix bindings and the package modules. The test host was
+  checked in-module. Two unrelated Textual types were declared for import
+  resolution. Sentry was omitted via its existing conditional import.
+  No live Google actions or interactive accessibility tests ran.

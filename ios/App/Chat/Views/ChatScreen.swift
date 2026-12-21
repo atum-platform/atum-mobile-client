@@ -748,8 +748,11 @@ struct ChatScreen: View {
                                     roomID: store.roomID)
             }
             // REQ-AGENT-CONTEXT-APPLE-GOOGLE-RELIABILITY-01 B-S2: assistant chats only.
-            if store.kind == .assistant, let googleProposals {
+            if store.kind == .assistant, !store.isClosed, let googleProposals,
+               googleProposals.activeAccountID == store.ownUserID {
                 GoogleProposalCardSlot(design: design, proposals: googleProposals, conversation: store)
+                    .id(ObjectIdentifier(googleProposals))
+                    .id(store.roomID)
             }
             if let banner = conversationChat?.banner {
                 // Read-only is the platform's word: no composer, only the banner.
