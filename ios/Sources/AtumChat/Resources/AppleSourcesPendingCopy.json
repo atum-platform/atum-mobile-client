@@ -1,0 +1,513 @@
+{
+  "sectionTitle": {
+    "en": "Apple on this iPhone",
+    "vi": "Apple trên iPhone này",
+    "ja": "この iPhone の Apple",
+    "zh": "这台 iPhone 上的 Apple",
+    "zh-Hant": "這台 iPhone 上的 Apple"
+  },
+  "sectionFooter": {
+    "en": "What your assistant reads on this iPhone is sent through OpenRouter to its AI provider and stays in chat history.",
+    "vi": "Nội dung trợ lý đọc trên iPhone này được gửi qua OpenRouter đến nhà cung cấp AI của trợ lý và lưu trong lịch sử trò chuyện.",
+    "ja": "この iPhone でアシスタントが読み取った内容は、OpenRouter を通じて AI プロバイダーに送られ、チャット履歴に残ります。",
+    "zh": "助手在这台 iPhone 上读取的内容会通过 OpenRouter 发送给其 AI 提供商，并保留在聊天记录中。",
+    "zh-Hant": "助理在這台 iPhone 上讀取的內容會透過 OpenRouter 傳送給其 AI 供應商，並保留在聊天記錄中。"
+  },
+  "row.calendar.title": {
+    "en": "Calendar",
+    "vi": "Lịch",
+    "ja": "カレンダー",
+    "zh": "日历",
+    "zh-Hant": "行事曆"
+  },
+  "row.calendar.line": {
+    "en": "Check your schedule and add events.",
+    "vi": "Xem lịch trình và thêm sự kiện.",
+    "ja": "予定の確認と追加。",
+    "zh": "查看日程并添加事件。",
+    "zh-Hant": "查看行程並新增活動。"
+  },
+  "row.reminders.title": {
+    "en": "Reminders",
+    "vi": "Lời nhắc",
+    "ja": "リマインダー",
+    "zh": "提醒事项",
+    "zh-Hant": "提醒事項"
+  },
+  "row.reminders.line": {
+    "en": "Check, add, and complete reminders.",
+    "vi": "Xem, thêm và đánh dấu xong lời nhắc.",
+    "ja": "リマインダーの確認・追加・完了。",
+    "zh": "查看、添加和完成提醒事项。",
+    "zh-Hant": "查看、新增和完成提醒事項。"
+  },
+  "row.contacts.title": {
+    "en": "Contacts",
+    "vi": "Danh bạ",
+    "ja": "連絡先",
+    "zh": "通讯录",
+    "zh-Hant": "聯絡人"
+  },
+  "row.contacts.line": {
+    "en": "Look up phone numbers and emails.",
+    "vi": "Tìm số điện thoại và email.",
+    "ja": "電話番号とメールアドレスの検索。",
+    "zh": "查找电话号码和电子邮件。",
+    "zh-Hant": "查找電話號碼和電子郵件。"
+  },
+  "state.off": {
+    "en": "Off",
+    "vi": "Đang tắt",
+    "ja": "オフ",
+    "zh": "已关闭",
+    "zh-Hant": "已關閉"
+  },
+  "state.on": {
+    "en": "On",
+    "vi": "Đang bật",
+    "ja": "オン",
+    "zh": "已开启",
+    "zh-Hant": "已開啟"
+  },
+  "state.needsPermission": {
+    "en": "Needs permission",
+    "vi": "Cần cấp quyền",
+    "ja": "許可が必要",
+    "zh": "需要权限",
+    "zh-Hant": "需要權限"
+  },
+  "state.limited": {
+    "en": "Limited access",
+    "vi": "Quyền truy cập giới hạn",
+    "ja": "限定的なアクセス",
+    "zh": "受限访问",
+    "zh-Hant": "有限存取"
+  },
+  "state.restricted": {
+    "en": "Restricted",
+    "vi": "Bị hạn chế",
+    "ja": "制限されています",
+    "zh": "已受限制",
+    "zh-Hant": "受到限制"
+  },
+  "action.openSettings": {
+    "en": "Open Settings",
+    "vi": "Mở Cài đặt",
+    "ja": "設定を開く",
+    "zh": "打开设置",
+    "zh-Hant": "開啟設定"
+  },
+  "a11y.switchHint": {
+    "en": "Turns assistant access on or off for this source on this iPhone.",
+    "vi": "Bật hoặc tắt quyền truy cập của trợ lý cho nguồn này trên iPhone này.",
+    "ja": "この iPhone でのアシスタントのアクセスをオンまたはオフにします。",
+    "zh": "开启或关闭助手在这台 iPhone 上对此来源的访问。",
+    "zh-Hant": "開啟或關閉助理在這台 iPhone 上對此來源的存取。"
+  },
+  "consent.calendar.title": {
+    "en": "Allow Calendar on this iPhone?",
+    "vi": "Cho phép dùng Lịch trên iPhone này?",
+    "ja": "この iPhone のカレンダーを許可しますか？",
+    "zh": "允许在这台 iPhone 上使用日历？",
+    "zh-Hant": "允許在這台 iPhone 上使用行事曆？"
+  },
+  "consent.calendar.body": {
+    "en": "When you ask, Atum reads your calendar events on this iPhone and sends them through OpenRouter to your assistant’s AI provider. Your assistant can also add events you ask for.",
+    "vi": "Khi bạn nhờ, Atum đọc các sự kiện lịch trên iPhone này và gửi qua OpenRouter đến nhà cung cấp AI của trợ lý. Trợ lý cũng có thể thêm sự kiện theo yêu cầu của bạn.",
+    "ja": "頼んだときに、Atum はこの iPhone のカレンダーの予定を読み取り、OpenRouter を通じてアシスタントの AI プロバイダーに送ります。頼んだ予定の追加もできます。",
+    "zh": "当你提问时，Atum 会读取这台 iPhone 上的日历日程，并通过 OpenRouter 发送给助手的 AI 提供商。助手也可以按你的要求添加日程。",
+    "zh-Hant": "當你提問時，Atum 會讀取這台 iPhone 上的行事曆活動，並透過 OpenRouter 傳送給助理的 AI 供應商。助理也可以按你的要求新增活動。"
+  },
+  "consent.reminders.title": {
+    "en": "Allow Reminders on this iPhone?",
+    "vi": "Cho phép dùng Lời nhắc trên iPhone này?",
+    "ja": "この iPhone のリマインダーを許可しますか？",
+    "zh": "允许在这台 iPhone 上使用提醒事项？",
+    "zh-Hant": "允許在這台 iPhone 上使用提醒事項？"
+  },
+  "consent.reminders.body": {
+    "en": "When you ask, Atum reads your reminders on this iPhone and sends them through OpenRouter to your assistant’s AI provider. Your assistant can also add or complete reminders you ask for.",
+    "vi": "Khi bạn nhờ, Atum đọc lời nhắc trên iPhone này và gửi qua OpenRouter đến nhà cung cấp AI của trợ lý. Trợ lý cũng có thể thêm hoặc đánh dấu xong lời nhắc theo yêu cầu của bạn.",
+    "ja": "頼んだときに、Atum はこの iPhone のリマインダーを読み取り、OpenRouter を通じてアシスタントの AI プロバイダーに送ります。頼んだリマインダーの追加や完了もできます。",
+    "zh": "当你提问时，Atum 会读取这台 iPhone 上的提醒事项，并通过 OpenRouter 发送给助手的 AI 提供商。助手也可以按你的要求添加或完成提醒事项。",
+    "zh-Hant": "當你提問時，Atum 會讀取這台 iPhone 上的提醒事項，並透過 OpenRouter 傳送給助理的 AI 供應商。助理也可以按你的要求新增或完成提醒事項。"
+  },
+  "consent.contacts.title": {
+    "en": "Allow Contacts on this iPhone?",
+    "vi": "Cho phép dùng Danh bạ trên iPhone này?",
+    "ja": "この iPhone の連絡先を許可しますか？",
+    "zh": "允许在这台 iPhone 上使用通讯录？",
+    "zh-Hant": "允許在這台 iPhone 上使用聯絡人？"
+  },
+  "consent.contacts.body": {
+    "en": "When you ask, Atum searches names, organizations, phone numbers, and emails on this iPhone and sends only the match you need through OpenRouter to your assistant’s AI provider. Contact notes are never read.",
+    "vi": "Khi bạn nhờ, Atum tìm tên, tổ chức, số điện thoại và email trên iPhone này và chỉ gửi thông tin khớp bạn cần qua OpenRouter đến nhà cung cấp AI của trợ lý. Ghi chú danh bạ không bao giờ được đọc.",
+    "ja": "頼んだときに、Atum はこの iPhone の名前、組織、電話番号、メールアドレスを検索し、必要な一致結果だけを OpenRouter を通じてアシスタントの AI プロバイダーに送ります。連絡先のメモは読み取りません。",
+    "zh": "当你提问时，Atum 会在你这台 iPhone 上搜索姓名、组织、电话号码和电子邮件，并仅将你需要的匹配结果通过 OpenRouter 发送给助手的 AI 提供商。通讯录备注绝不会被读取。",
+    "zh-Hant": "當你提問時，Atum 會在你這台 iPhone 上搜尋姓名、組織、電話號碼和電子郵件，並僅將你需要的符合結果透過 OpenRouter 傳送給助理的 AI 供應商。聯絡人備註絕不會被讀取。"
+  },
+  "consent.retention": {
+    "en": "Details your assistant reads stay in your chat history.",
+    "vi": "Thông tin trợ lý đọc được sẽ lưu trong lịch sử trò chuyện của bạn.",
+    "ja": "アシスタントが読み取った内容はチャット履歴に残ります。",
+    "zh": "助手读取的内容会保留在你的聊天记录中。",
+    "zh-Hant": "助理讀取的內容會保留在你的聊天記錄中。"
+  },
+  "consent.scope": {
+    "en": "Used only while Atum is open on this iPhone when you ask—never in scheduled runs.",
+    "vi": "Chỉ dùng khi bạn mở Atum trên iPhone này và hỏi trợ lý—không bao giờ dùng trong việc định kỳ.",
+    "ja": "この iPhone で Atum を開いて頼んだときだけ使用され、定期タスクでは使われません。",
+    "zh": "仅在你打开这台 iPhone 上的 Atum 并提问时使用，绝不用于定时任务。",
+    "zh-Hant": "僅在你開啟這台 iPhone 上的 Atum 並提問時使用，絕不用於排程任務。"
+  },
+  "consent.allow": {
+    "en": "Allow",
+    "vi": "Cho phép",
+    "ja": "許可",
+    "zh": "允许",
+    "zh-Hant": "允許"
+  },
+  "consent.notNow": {
+    "en": "Not now",
+    "vi": "Để sau",
+    "ja": "あとで",
+    "zh": "暂不",
+    "zh-Hant": "暫不"
+  },
+  "consent.needsAIConsent": {
+    "en": "Allow third-party AI for assistants first so your assistant can answer using data from this iPhone.",
+    "vi": "Hãy cho phép AI bên thứ ba cho trợ lý trước để trợ lý có thể trả lời bằng dữ liệu trên iPhone này.",
+    "ja": "この iPhone のデータを使ってアシスタントが応答できるよう、先にアシスタントの第三者 AI を許可してください。",
+    "zh": "请先允许助手使用第三方 AI，这样助手才能结合这台 iPhone 上的数据回答你。",
+    "zh-Hant": "請先允許助理使用第三方 AI，這樣助理才能結合這台 iPhone 上的資料回答你。"
+  },
+  "card.calendar.title": {
+    "en": "Allow Calendar on this iPhone?",
+    "vi": "Cho phép dùng Lịch trên iPhone này?",
+    "ja": "この iPhone のカレンダーを許可しますか？",
+    "zh": "允许在这台 iPhone 上使用日历？",
+    "zh-Hant": "允許在這台 iPhone 上使用行事曆？"
+  },
+  "card.calendar.body": {
+    "en": "Your assistant wants to use Calendar on this iPhone. What it reads goes through OpenRouter to its AI provider and stays in chat history.",
+    "vi": "Trợ lý muốn dùng Lịch trên iPhone này. Nội dung đọc được sẽ qua OpenRouter đến nhà cung cấp AI của trợ lý và lưu trong lịch sử trò chuyện.",
+    "ja": "アシスタントがこの iPhone のカレンダーを使おうとしています。読み取った内容は OpenRouter を通じて AI プロバイダーに送られ、チャット履歴に残ります。",
+    "zh": "助手想要使用这台 iPhone 上的日历。读取的内容会通过 OpenRouter 发送给其 AI 提供商，并保留在聊天记录中。",
+    "zh-Hant": "助理想要使用這台 iPhone 上的行事曆。讀取的內容會透過 OpenRouter 傳送給其 AI 供應商，並保留在聊天記錄中。"
+  },
+  "card.reminders.title": {
+    "en": "Allow Reminders on this iPhone?",
+    "vi": "Cho phép dùng Lời nhắc trên iPhone này?",
+    "ja": "この iPhone のリマインダーを許可しますか？",
+    "zh": "允许在这台 iPhone 上使用提醒事项？",
+    "zh-Hant": "允許在這台 iPhone 上使用提醒事項？"
+  },
+  "card.reminders.body": {
+    "en": "Your assistant wants to use Reminders on this iPhone. What it reads goes through OpenRouter to its AI provider and stays in chat history.",
+    "vi": "Trợ lý muốn dùng Lời nhắc trên iPhone này. Nội dung đọc được sẽ qua OpenRouter đến nhà cung cấp AI của trợ lý và lưu trong lịch sử trò chuyện.",
+    "ja": "アシスタントがこの iPhone のリマインダーを使おうとしています。読み取った内容は OpenRouter を通じて AI プロバイダーに送られ、チャット履歴に残ります。",
+    "zh": "助手想要使用这台 iPhone 上的提醒事项。读取的内容会通过 OpenRouter 发送给其 AI 提供商，并保留在聊天记录中。",
+    "zh-Hant": "助理想要使用這台 iPhone 上的提醒事項。讀取的內容會透過 OpenRouter 傳送給其 AI 供應商，並保留在聊天記錄中。"
+  },
+  "card.contacts.title": {
+    "en": "Allow Contacts on this iPhone?",
+    "vi": "Cho phép dùng Danh bạ trên iPhone này?",
+    "ja": "この iPhone の連絡先を許可しますか？",
+    "zh": "允许在这台 iPhone 上使用通讯录？",
+    "zh-Hant": "允許在這台 iPhone 上使用聯絡人？"
+  },
+  "card.contacts.body": {
+    "en": "Your assistant wants to look up a contact on this iPhone. Only the match you need goes through OpenRouter to its AI provider and stays in chat history.",
+    "vi": "Trợ lý muốn tìm liên hệ trên iPhone này. Chỉ thông tin khớp bạn cần mới qua OpenRouter đến nhà cung cấp AI của trợ lý và lưu trong lịch sử trò chuyện.",
+    "ja": "アシスタントがこの iPhone の連絡先を検索しようとしています。必要な一致結果だけが OpenRouter を通じて AI プロバイダーに送られ、チャット履歴に残ります。",
+    "zh": "助手想要在这台 iPhone 上查找联系人。只有你需要的匹配结果会通过 OpenRouter 发送给其 AI 提供商，并保留在聊天记录中。",
+    "zh-Hant": "助理想要在這台 iPhone 上查找聯絡人。只有你需要的符合結果會透過 OpenRouter 傳送給其 AI 供應商，並保留在聊天記錄中。"
+  },
+  "card.allow": {
+    "en": "Allow",
+    "vi": "Cho phép",
+    "ja": "許可",
+    "zh": "允许",
+    "zh-Hant": "允許"
+  },
+  "card.notNow": {
+    "en": "Not now",
+    "vi": "Để sau",
+    "ja": "あとで",
+    "zh": "暂不",
+    "zh-Hant": "暫不"
+  },
+  "card.denied": {
+    "en": "%1$@ is turned off for Atum in iOS Settings.",
+    "vi": "%1$@ đang tắt với Atum trong Cài đặt iOS.",
+    "ja": "iOS の設定で Atum の%1$@がオフになっています。",
+    "zh": "%1$@已在 iOS 设置中对 Atum 关闭。",
+    "zh-Hant": "%1$@已在 iOS 設定中對 Atum 關閉。"
+  },
+  "card.expired": {
+    "en": "This request timed out. Ask your assistant again when you’re ready.",
+    "vi": "Yêu cầu này đã hết thời gian chờ. Hãy hỏi lại trợ lý khi bạn sẵn sàng.",
+    "ja": "このリクエストはタイムアウトしました。準備ができたらもう一度アシスタントに頼んでください。",
+    "zh": "此请求已超时。准备好后再向助手提问。",
+    "zh-Hant": "此要求已逾時。準備好後再向助理提問。"
+  },
+  "confirm.title.createEvent": {
+    "en": "Add event to Calendar?",
+    "vi": "Thêm sự kiện vào Lịch?",
+    "ja": "カレンダーに予定を追加しますか？",
+    "zh": "添加日程到日历？",
+    "zh-Hant": "新增活動到行事曆？"
+  },
+  "confirm.title.createReminder": {
+    "en": "Add to Reminders?",
+    "vi": "Thêm vào Lời nhắc?",
+    "ja": "リマインダーに追加しますか？",
+    "zh": "添加到提醒事项？",
+    "zh-Hant": "新增到提醒事項？"
+  },
+  "confirm.title.completeReminder": {
+    "en": "Mark reminder completed?",
+    "vi": "Đánh dấu xong lời nhắc?",
+    "ja": "リマインダーを完了にしますか？",
+    "zh": "将提醒标记为已完成？",
+    "zh-Hant": "將提醒標記為已完成？"
+  },
+  "confirm.title.updateEvent": {
+    "en": "Update event in Calendar?",
+    "vi": "Cập nhật sự kiện trong Lịch?",
+    "ja": "カレンダーの予定を更新しますか？",
+    "zh": "更新日历中的日程？",
+    "zh-Hant": "更新行事曆中的活動？"
+  },
+  "field.title": {
+    "en": "Title",
+    "vi": "Tên",
+    "ja": "タイトル",
+    "zh": "标题",
+    "zh-Hant": "標題"
+  },
+  "field.when": {
+    "en": "When",
+    "vi": "Thời gian",
+    "ja": "日時",
+    "zh": "时间",
+    "zh-Hant": "時間"
+  },
+  "field.allDay": {
+    "en": "All day",
+    "vi": "Cả ngày",
+    "ja": "終日",
+    "zh": "全天",
+    "zh-Hant": "整天"
+  },
+  "field.due": {
+    "en": "Due",
+    "vi": "Hạn",
+    "ja": "期限",
+    "zh": "到期时间",
+    "zh-Hant": "到期時間"
+  },
+  "field.repeat": {
+    "en": "Repeat",
+    "vi": "Lặp lại",
+    "ja": "繰り返し",
+    "zh": "重复",
+    "zh-Hant": "重複"
+  },
+  "field.location": {
+    "en": "Location",
+    "vi": "Địa điểm",
+    "ja": "場所",
+    "zh": "地点",
+    "zh-Hant": "地點"
+  },
+  "field.notes": {
+    "en": "Notes",
+    "vi": "Ghi chú",
+    "ja": "メモ",
+    "zh": "备注",
+    "zh-Hant": "備註"
+  },
+  "field.destination": {
+    "en": "Save to",
+    "vi": "Lưu vào",
+    "ja": "保存先",
+    "zh": "保存到",
+    "zh-Hant": "儲存至"
+  },
+  "repeat.daily": {
+    "en": "Every day",
+    "vi": "Hằng ngày",
+    "ja": "毎日",
+    "zh": "每天",
+    "zh-Hant": "每天"
+  },
+  "repeat.weekly": {
+    "en": "Every week",
+    "vi": "Hằng tuần",
+    "ja": "毎週",
+    "zh": "每周",
+    "zh-Hant": "每週"
+  },
+  "repeat.monthly": {
+    "en": "Every month",
+    "vi": "Hằng tháng",
+    "ja": "毎月",
+    "zh": "每月",
+    "zh-Hant": "每月"
+  },
+  "repeat.yearly": {
+    "en": "Every year",
+    "vi": "Hằng năm",
+    "ja": "毎年",
+    "zh": "每年",
+    "zh-Hant": "每年"
+  },
+  "reason.externalContent": {
+    "en": "Your assistant read content from another source in this conversation. Review the details before saving.",
+    "vi": "Trợ lý vừa đọc nội dung từ nguồn bên ngoài trong cuộc trò chuyện này. Hãy xem lại thông tin trước khi lưu.",
+    "ja": "この会話でアシスタントが外部の内容を読み取りました。保存前に詳細を確認してください。",
+    "zh": "助手在此对话中读取了来自其他来源的内容。保存前请核对详细信息。",
+    "zh-Hant": "助理在此對話中讀取了來自其他來源的內容。儲存前請核對詳細資訊。"
+  },
+  "reason.destinationUnverified": {
+    "en": "Atum can’t confirm whether this calendar or list is private. Review the details before saving.",
+    "vi": "Atum chưa xác minh được lịch hoặc danh sách này có riêng tư hay không. Hãy xem lại thông tin trước khi lưu.",
+    "ja": "このカレンダーまたはリストが非公開かどうか確認できませんでした。保存前に詳細を確認してください。",
+    "zh": "Atum 无法确认此日历或列表是否为私人专用。保存前请核对详细信息。",
+    "zh-Hant": "Atum 無法確認此行事曆或列表是否為私人專用。儲存前請核對詳細資訊。"
+  },
+  "reason.destinationShared": {
+    "en": "This calendar or list is shared with other people. Review the details before saving.",
+    "vi": "Lịch hoặc danh sách này đang chia sẻ với người khác. Hãy xem lại thông tin trước khi lưu.",
+    "ja": "このカレンダーまたはリストは他の人と共有されています。保存前に詳細を確認してください。",
+    "zh": "此日历或列表已与他人共享。保存前请核对详细信息。",
+    "zh-Hant": "此行事曆或列表已與他人共享。儲存前請核對詳細資訊。"
+  },
+  "confirm.save": {
+    "en": "Save",
+    "vi": "Lưu",
+    "ja": "保存",
+    "zh": "保存",
+    "zh-Hant": "儲存"
+  },
+  "confirm.cancel": {
+    "en": "Cancel",
+    "vi": "Hủy",
+    "ja": "キャンセル",
+    "zh": "取消",
+    "zh-Hant": "取消"
+  },
+  "confirm.timedOut": {
+    "en": "This confirmation timed out. Nothing was saved—ask your assistant again when you’re ready.",
+    "vi": "Xác nhận này đã hết thời gian chờ. Chưa có gì được lưu—hãy hỏi lại trợ lý khi bạn sẵn sàng.",
+    "ja": "確認がタイムアウトしました。何も保存されていません—準備ができたらもう一度アシスタントに頼んでください。",
+    "zh": "此确认已超时，未保存任何内容。准备好后再向助手提问。",
+    "zh-Hant": "此確認已逾時，未儲存任何內容。準備好後再向助理提問。"
+  },
+  "picker.title": {
+    "en": "Choose a contact",
+    "vi": "Chọn liên hệ",
+    "ja": "連絡先を選択",
+    "zh": "选择联系人",
+    "zh-Hant": "選擇聯絡人"
+  },
+  "picker.body": {
+    "en": "Only the detail you choose is sent to your assistant. Other matches stay on this iPhone.",
+    "vi": "Chỉ thông tin bạn chọn mới được gửi cho trợ lý. Các liên hệ khớp khác vẫn ở lại trên iPhone này.",
+    "ja": "選んだ情報だけがアシスタントに送られます。他の一致候補はこの iPhone に残ります。",
+    "zh": "只有你选择的这项信息会发送给助手，其他匹配结果会留在这台 iPhone 上。",
+    "zh-Hant": "只有你選擇的這項資訊會傳送給助理，其他符合結果會留在這台 iPhone 上。"
+  },
+  "picker.chooseNumber": {
+    "en": "Choose a phone number",
+    "vi": "Chọn số điện thoại",
+    "ja": "電話番号を選択",
+    "zh": "选择电话号码",
+    "zh-Hant": "選擇電話號碼"
+  },
+  "picker.chooseEmail": {
+    "en": "Choose an email",
+    "vi": "Chọn email",
+    "ja": "メールアドレスを選択",
+    "zh": "选择电子邮件",
+    "zh-Hant": "選擇電子郵件"
+  },
+  "picker.noneOfThese": {
+    "en": "None of these",
+    "vi": "Không phải các mục này",
+    "ja": "どれでもない",
+    "zh": "都不是",
+    "zh-Hant": "都不是"
+  },
+  "picker.limitedFooter": {
+    "en": "Atum can only see the contacts you shared. Add more contacts if the person you want isn’t listed.",
+    "vi": "Atum chỉ thấy các liên hệ bạn đã chia sẻ. Hãy thêm liên hệ nếu không thấy người bạn cần.",
+    "ja": "Atum は共有された連絡先だけを確認できます。探している相手が表示されない場合は、連絡先を追加してください。",
+    "zh": "Atum 只能看到你共享的联系人。如果列表里没有你要找的人，可以添加更多联系人。",
+    "zh-Hant": "Atum 只能看到你分享的聯絡人。如果列表中沒有你要找的人，可以新增更多聯絡人。"
+  },
+  "added.calendar": {
+    "en": "Added to Calendar",
+    "vi": "Đã thêm vào Lịch",
+    "ja": "カレンダーに追加しました",
+    "zh": "已添加到日历",
+    "zh-Hant": "已新增到行事曆"
+  },
+  "added.reminders": {
+    "en": "Added to Reminders",
+    "vi": "Đã thêm vào Lời nhắc",
+    "ja": "リマインダーに追加しました",
+    "zh": "已添加到提醒事项",
+    "zh-Hant": "已新增到提醒事項"
+  },
+  "completed.reminder": {
+    "en": "Marked completed in Reminders",
+    "vi": "Đã đánh dấu xong trong Lời nhắc",
+    "ja": "リマインダーを完了にしました",
+    "zh": "已在提醒事项中标记为已完成",
+    "zh-Hant": "已在提醒事項中標記為已完成"
+  },
+  "error.osDenied.calendar": {
+    "en": "Calendar access is turned off for Atum in iOS Settings.",
+    "vi": "Quyền truy cập Lịch đang tắt với Atum trong Cài đặt iOS.",
+    "ja": "iOS の設定で Atum のカレンダーへのアクセスがオフになっています。",
+    "zh": "日历访问权限已在 iOS 设置中对 Atum 关闭。",
+    "zh-Hant": "行事曆存取權限已在 iOS 設定中對 Atum 關閉。"
+  },
+  "error.osDenied.reminders": {
+    "en": "Reminders access is turned off for Atum in iOS Settings.",
+    "vi": "Quyền truy cập Lời nhắc đang tắt với Atum trong Cài đặt iOS.",
+    "ja": "iOS の設定で Atum のリマインダーへのアクセスがオフになっています。",
+    "zh": "提醒事项访问权限已在 iOS 设置中对 Atum 关闭。",
+    "zh-Hant": "提醒事項存取權限已在 iOS 設定中對 Atum 關閉。"
+  },
+  "error.osDenied.contacts": {
+    "en": "Contacts access is turned off for Atum in iOS Settings.",
+    "vi": "Quyền truy cập Danh bạ đang tắt với Atum trong Cài đặt iOS.",
+    "ja": "iOS の設定で Atum の連絡先へのアクセスがオフになっています。",
+    "zh": "通讯录访问权限已在 iOS 设置中对 Atum 关闭。",
+    "zh-Hant": "聯絡人存取權限已在 iOS 設定中對 Atum 關閉。"
+  },
+  "error.restricted": {
+    "en": "Access is restricted on this iPhone by Screen Time or device management.",
+    "vi": "Quyền truy cập bị hạn chế trên iPhone này do Thời gian sử dụng hoặc quản lý thiết bị.",
+    "ja": "この iPhone ではスクリーンタイムまたはデバイス管理によりアクセスが制限されています。",
+    "zh": "由于屏幕使用时间或设备管理，这台 iPhone 上的访问已受限制。",
+    "zh-Hant": "由於螢幕使用時間或裝置管理，這台 iPhone 上的存取已受到限制。"
+  },
+  "error.unavailable": {
+    "en": "Couldn’t reach this source on this iPhone right now. Try again in a moment.",
+    "vi": "Hiện chưa truy cập được nguồn này trên iPhone này. Hãy thử lại sau giây lát.",
+    "ja": "いまこの iPhone でこのソースにアクセスできませんでした。しばらくしてからもう一度お試しください。",
+    "zh": "暂时无法在这台 iPhone 上访问此来源，请稍后再试。",
+    "zh-Hant": "暫時無法在這台 iPhone 上存取此來源，請稍後再試。"
+  },
+  "error.notNowSuppressed": {
+    "en": "You chose Not now for this source. You can turn it on anytime in Settings › Connections.",
+    "vi": "Bạn đã chọn Để sau cho nguồn này. Bạn có thể bật lại bất cứ lúc nào trong Cài đặt › Kết nối.",
+    "ja": "このソースは「あとで」を選んでいます。設定 › 接続からいつでもオンにできます。",
+    "zh": "你已为此来源选择了“暂不”。随时可在“设置 › 连接”中开启。",
+    "zh-Hant": "你已為此來源選擇了「暫不」。隨時可在「設定 › 連接」中開啟。"
+  }
+}

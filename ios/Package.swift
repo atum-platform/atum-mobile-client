@@ -22,7 +22,8 @@ let package = Package(
         .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Widgets", "WidgetsTests", "Sources/AtumPrototype", "Sources/AtumNativeAPI", "Sources/AtumRichText", "Sources/AtumDrive", "Sources/AtumChat", "Sources/AtumVoiceNote", "Sources/AtumVoiceNoteOpus", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
                 sources: ["Sources/AtumDesign"], resources: [.copy("Vendor/AtumDesign")]),
         .target(name: "AtumPrototype", dependencies: ["AtumDesign", "AtumNativeAPI"], path: "Sources/AtumPrototype", resources: [.copy("Fixtures")]),
-        .target(name: "AtumNativeAPI", dependencies: ["AtumChat"], path: "Sources/AtumNativeAPI"),
+        .target(name: "AtumNativeAPI", dependencies: ["AtumChat"], path: "Sources/AtumNativeAPI",
+                resources: [.process("Resources")]),
         // Matrix HTML → the chat's native blocks. App-only: the extensions
         // link AtumNativeAPI and never carry the HTML parser.
         .target(name: "AtumRichText", dependencies: ["AtumNativeAPI", .product(name: "SwiftSoup", package: "SwiftSoup")],
@@ -30,7 +31,8 @@ let package = Package(
         .target(name: "AtumDrive", dependencies: ["AtumNativeAPI"],
                 path: "Sources/AtumDrive", resources: [.copy("Resources/DriveStageACopy.json")]),
         // Pure chat core of the revamp (plan §2.2): no SDK, no SwiftUI, no UIKit.
-        .target(name: "AtumChat", path: "Sources/AtumChat"),
+        .target(name: "AtumChat", path: "Sources/AtumChat",
+                resources: [.process("Resources")]),
         .target(name: "AtumVoiceNoteOpus", dependencies: [
             .product(name: "YbridOpus", package: "opus-swift"),
             .product(name: "YbridOgg", package: "ogg-swift")

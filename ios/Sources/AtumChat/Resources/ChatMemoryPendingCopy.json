@@ -1,0 +1,807 @@
+{
+  "featureTitle": {
+    "en": "Pause memory",
+    "vi": "Tạm dừng ghi nhớ",
+    "ja": "記憶を一時停止",
+    "zh": "暂停记忆",
+    "zh-Hant": "暫停記憶"
+  },
+  "featureFullTitle": {
+    "en": "Pause memory for this chat",
+    "vi": "Tạm dừng ghi nhớ cho cuộc trò chuyện này",
+    "ja": "このチャットの記憶を一時停止",
+    "zh": "为此对话暂停记忆",
+    "zh-Hant": "為此對話暫停記憶"
+  },
+  "menuPauseAction": {
+    "en": "Pause memory",
+    "vi": "Tạm dừng ghi nhớ",
+    "ja": "記憶を一時停止",
+    "zh": "暂停记忆",
+    "zh-Hant": "暫停記憶"
+  },
+  "menuResumeAction": {
+    "en": "Resume memory",
+    "vi": "Tiếp tục ghi nhớ",
+    "ja": "記憶を再開",
+    "zh": "恢复记忆",
+    "zh-Hant": "恢復記憶"
+  },
+  "menuViewStatusAction": {
+    "en": "Memory status",
+    "vi": "Trạng thái ghi nhớ",
+    "ja": "記憶の状態",
+    "zh": "记忆状态",
+    "zh-Hant": "記憶狀態"
+  },
+  "detailsSectionTitle": {
+    "en": "Memory",
+    "vi": "Bộ nhớ",
+    "ja": "記憶",
+    "zh": "记忆",
+    "zh-Hant": "記憶"
+  },
+  "detailsToggleTitle": {
+    "en": "Pause memory for this chat",
+    "vi": "Tạm dừng ghi nhớ cho cuộc trò chuyện này",
+    "ja": "このチャットの記憶を一時停止",
+    "zh": "为此对话暂停记忆",
+    "zh-Hant": "為此對話暫停記憶"
+  },
+  "detailsToggleSubtitleOff": {
+    "en": "Messages here can be saved to your assistant’s memory and knowledge base.",
+    "vi": "Tin nhắn ở đây có thể được lưu vào bộ nhớ và kho kiến thức của trợ lý.",
+    "ja": "このチャットのメッセージは、アシスタントの記憶やナレッジベースに保存される場合があります。",
+    "zh": "此对话中的消息可能会保存到助手的记忆和知识库中。",
+    "zh-Hant": "此對話中的訊息可能會儲存到助理的記憶與知識庫中。"
+  },
+  "detailsToggleSubtitleOn": {
+    "en": "Nothing from this chat is saved to memory or your knowledge base while paused.",
+    "vi": "Khi đang tạm dừng, không có nội dung nào từ cuộc trò chuyện này được lưu vào bộ nhớ hay kho kiến thức.",
+    "ja": "一時停止中は、このチャットの内容は記憶にもナレッジベースにも保存されません。",
+    "zh": "暂停期间，此对话中的任何内容都不会保存到记忆或知识库中。",
+    "zh-Hant": "暫停期間，此對話中的任何內容都不會儲存到記憶或知識庫中。"
+  },
+  "detailsLearnMoreAction": {
+    "en": "How this works",
+    "vi": "Cách hoạt động",
+    "ja": "仕組みを見る",
+    "zh": "了解工作原理",
+    "zh-Hant": "了解運作方式"
+  },
+  "toggleAccessibilityLabel": {
+    "en": "Pause memory for this chat",
+    "vi": "Tạm dừng ghi nhớ cho cuộc trò chuyện này",
+    "ja": "このチャットの記憶を一時停止",
+    "zh": "为此对话暂停记忆",
+    "zh-Hant": "為此對話暫停記憶"
+  },
+  "toggleAccessibilityHintOff": {
+    "en": "Stops saving new messages from this chat to your assistant’s memory and knowledge base.",
+    "vi": "Dừng lưu tin nhắn mới từ cuộc trò chuyện này vào bộ nhớ và kho kiến thức của trợ lý.",
+    "ja": "このチャットの新しいメッセージをアシスタントの記憶やナレッジベースに保存しないようにします。",
+    "zh": "停止将此对话中的新消息保存到助手的记忆和知识库。",
+    "zh-Hant": "停止將此對話中的新訊息儲存到助理的記憶與知識庫。"
+  },
+  "toggleAccessibilityHintOn": {
+    "en": "Resumes saving new messages from this chat to your assistant’s memory and knowledge base.",
+    "vi": "Tiếp tục lưu tin nhắn mới từ cuộc trò chuyện này vào bộ nhớ và kho kiến thức của trợ lý.",
+    "ja": "このチャットの新しいメッセージをアシスタントの記憶やナレッジベースに保存するのを再開します。",
+    "zh": "恢复将此对话中的新消息保存到助手的记忆和知识库。",
+    "zh-Hant": "恢復將此對話中的新訊息儲存到助理的記憶與知識庫。"
+  },
+  "badgeAccessibilityLabel": {
+    "en": "Memory paused for this chat. Open details.",
+    "vi": "Đã tạm dừng ghi nhớ cho cuộc trò chuyện này. Mở chi tiết.",
+    "ja": "このチャットの記憶は一時停止中です。詳細を開きます。",
+    "zh": "已为此对话暂停记忆。打开详情。",
+    "zh-Hant": "已為此對話暫停記憶。開啟詳細資訊。"
+  },
+  "badgeActive": {
+    "en": "Memory paused",
+    "vi": "Đã tạm dừng ghi nhớ",
+    "ja": "記憶を一時停止中",
+    "zh": "记忆已暂停",
+    "zh-Hant": "記憶已暫停"
+  },
+  "badgeTurningOn": {
+    "en": "Pausing memory…",
+    "vi": "Đang tạm dừng ghi nhớ…",
+    "ja": "一時停止を設定中…",
+    "zh": "正在暂停记忆…",
+    "zh-Hant": "正在暫停記憶…"
+  },
+  "badgeTurningOff": {
+    "en": "Resuming memory…",
+    "vi": "Đang tiếp tục ghi nhớ…",
+    "ja": "記憶を再開中…",
+    "zh": "正在恢复记忆…",
+    "zh-Hant": "正在恢復記憶…"
+  },
+  "badgeStatusUnknown": {
+    "en": "Memory status unknown",
+    "vi": "Chưa rõ trạng thái ghi nhớ",
+    "ja": "記憶の状態が不明",
+    "zh": "记忆状态未知",
+    "zh-Hant": "記憶狀態未知"
+  },
+  "badgeNotEnforced": {
+    "en": "Memory pause unavailable",
+    "vi": "Không thể tạm dừng ghi nhớ",
+    "ja": "記憶の一時停止は利用不可",
+    "zh": "暂停记忆不可用",
+    "zh-Hant": "暫停記憶無法使用"
+  },
+  "stateUnknownTitle": {
+    "en": "Status unknown",
+    "vi": "Chưa rõ trạng thái",
+    "ja": "状態を確認できません",
+    "zh": "状态未知",
+    "zh-Hant": "狀態未知"
+  },
+  "stateUnknownSubtitle": {
+    "en": "Couldn’t verify whether memory is paused for this chat. Check your connection and try again.",
+    "vi": "Chưa xác minh được liệu cuộc trò chuyện này có đang tạm dừng ghi nhớ hay không. Kiểm tra kết nối rồi thử lại.",
+    "ja": "このチャットで記憶が一時停止されているか確認できませんでした。接続を確認してもう一度お試しください。",
+    "zh": "无法确认此对话的记忆是否已暂停。请检查网络连接后重试。",
+    "zh-Hant": "無法確認此對話的記憶是否已暫停。請檢查網路連線後再試一次。"
+  },
+  "stateOffTitle": {
+    "en": "Memory on",
+    "vi": "Đang bật ghi nhớ",
+    "ja": "記憶オン",
+    "zh": "记忆已开启",
+    "zh-Hant": "記憶已開啟"
+  },
+  "stateOffSubtitle": {
+    "en": "Your assistant can save information from this chat to its memory and your knowledge base.",
+    "vi": "Trợ lý có thể lưu thông tin từ cuộc trò chuyện này vào bộ nhớ và kho kiến thức của bạn.",
+    "ja": "アシスタントはこのチャットの情報を記憶やナレッジベースに保存できます。",
+    "zh": "助手可以将此对话中的信息保存到其记忆和你的知识库中。",
+    "zh-Hant": "助理可以將此對話中的資訊儲存到其記憶與你的知識庫中。"
+  },
+  "stateOffResumedSubtitle": {
+    "en": "Memory resumed. Messages sent after %1$@ can be saved; earlier messages stay out of memory.",
+    "vi": "Đã tiếp tục ghi nhớ. Tin nhắn gửi sau %1$@ có thể được lưu; các tin nhắn trước đó vẫn không được lưu vào bộ nhớ.",
+    "ja": "記憶を再開しました。%1$@ より後に送られたメッセージは保存される場合があります。それ以前のメッセージは記憶に入りません。",
+    "zh": "记忆已恢复。%1$@ 之后发送的消息可能会被保存，此前的消息仍不会进入记忆。",
+    "zh-Hant": "記憶已恢復。%1$@ 之後傳送的訊息可能會被儲存，此前的訊息仍不會進入記憶。"
+  },
+  "stateTurningOnTitle": {
+    "en": "Pausing memory…",
+    "vi": "Đang tạm dừng ghi nhớ…",
+    "ja": "記憶を一時停止しています…",
+    "zh": "正在暂停记忆…",
+    "zh-Hant": "正在暫停記憶…"
+  },
+  "stateTurningOnSubtitle": {
+    "en": "Waiting for confirmation before pausing takes effect. Wait for confirmation before sending anything sensitive.",
+    "vi": "Đang chờ xác nhận trước khi việc tạm dừng có hiệu lực. Hãy đợi xác nhận trước khi gửi thông tin nhạy cảm.",
+    "ja": "一時停止が有効になるまで確認を待っています。機微な内容を送る前に確認完了をお待ちください。",
+    "zh": "正在等待确认以使暂停生效。发送敏感内容前，请先等待确认完成。",
+    "zh-Hant": "正在等待確認以使暫停生效。傳送敏感內容前，請先等待確認完成。"
+  },
+  "stateOnTitle": {
+    "en": "Memory paused",
+    "vi": "Đã tạm dừng ghi nhớ",
+    "ja": "記憶を一時停止中",
+    "zh": "记忆已暂停",
+    "zh-Hant": "記憶已暫停"
+  },
+  "stateOnSubtitle": {
+    "en": "Nothing from this chat is saved to your assistant’s memory or knowledge base, and other chats can’t look it up. Your assistant still knows what it already knew.",
+    "vi": "Không có nội dung nào từ cuộc trò chuyện này được lưu vào bộ nhớ hay kho kiến thức của trợ lý, và các cuộc trò chuyện khác không thể tra cứu cuộc trò chuyện này. Trợ lý vẫn biết những gì đã biết trước đó.",
+    "ja": "このチャットの内容はアシスタントの記憶やナレッジベースに保存されず、他のチャットから参照されることもありません。アシスタントがすでに知っている内容はそのまま使えます。",
+    "zh": "此对话中的任何内容都不会保存到助手的记忆或知识库中，其他对话也无法查阅此对话。助手仍记得之前已掌握的内容。",
+    "zh-Hant": "此對話中的任何內容都不會儲存到助理的記憶或知識庫中，其他對話也無法查閱此對話。助理仍記得先前已掌握的內容。"
+  },
+  "stateTurningOffTitle": {
+    "en": "Resuming memory…",
+    "vi": "Đang tiếp tục ghi nhớ…",
+    "ja": "記憶を再開しています…",
+    "zh": "正在恢复记忆…",
+    "zh-Hant": "正在恢復記憶…"
+  },
+  "stateTurningOffSubtitle": {
+    "en": "Memory pause is no longer active. New messages may be saved as soon as resuming begins.",
+    "vi": "Việc tạm dừng ghi nhớ không còn hiệu lực. Tin nhắn mới có thể được lưu ngay khi quá trình tiếp tục bắt đầu.",
+    "ja": "記憶の一時停止はすでに終了しています。再開を始めた時点から、新しいメッセージが保存される場合があります。",
+    "zh": "记忆暂停已不再生效。一旦开始恢复，新消息就可能会被保存。",
+    "zh-Hant": "記憶暫停已不再生效。一旦開始恢復，新訊息就可能會被儲存。"
+  },
+  "stateRefusedTitle": {
+    "en": "Memory pause couldn’t be confirmed",
+    "vi": "Chưa thể xác nhận tạm dừng ghi nhớ",
+    "ja": "記憶の一時停止を確認できませんでした",
+    "zh": "无法确认记忆暂停",
+    "zh-Hant": "無法確認記憶暫停"
+  },
+  "stateRefusedSubtitle": {
+    "en": "This assistant can’t keep memory paused right now. New messages may be saved until this is restored.",
+    "vi": "Trợ lý này hiện chưa thể duy trì việc tạm dừng ghi nhớ. Tin nhắn mới có thể được lưu cho đến khi tính năng này hoạt động lại.",
+    "ja": "このアシスタントでは現在、記憶の一時停止を維持できません。復旧するまで新しいメッセージが保存される場合があります。",
+    "zh": "此助手目前无法维持记忆暂停。在恢复之前，新消息可能会被保存。",
+    "zh-Hant": "此助理目前無法維持記憶暫停。在恢復之前，新訊息可能會被儲存。"
+  },
+  "stateIneligibleTitle": {
+    "en": "Not available for this chat",
+    "vi": "Không khả dụng cho cuộc trò chuyện này",
+    "ja": "このチャットでは利用できません",
+    "zh": "此对话不支持此功能",
+    "zh-Hant": "此對話不支援此功能"
+  },
+  "stateIneligibleSubtitle": {
+    "en": "Pausing memory is only available in your personal assistant chats.",
+    "vi": "Tạm dừng ghi nhớ chỉ khả dụng trong các cuộc trò chuyện với trợ lý cá nhân của bạn.",
+    "ja": "記憶の一時停止は、個人アシスタントとのチャットでのみ利用できます。",
+    "zh": "暂停记忆仅适用于你的个人助手对话。",
+    "zh-Hant": "暫停記憶僅適用於你的個人助理對話。"
+  },
+  "kbStatusReconciling": {
+    "en": "Removing this chat’s copy from your knowledge base…",
+    "vi": "Đang gỡ bản sao của cuộc trò chuyện này khỏi kho kiến thức…",
+    "ja": "このチャットのコピーをナレッジベースから削除中…",
+    "zh": "正在从知识库中移除此对话的副本…",
+    "zh-Hant": "正在從知識庫中移除此對話的副本…"
+  },
+  "kbStatusReconcilingDetail": {
+    "en": "This chat’s copy is being removed from your knowledge base.",
+    "vi": "Bản sao của cuộc trò chuyện này đang được gỡ khỏi kho kiến thức của bạn.",
+    "ja": "このチャットのコピーはナレッジベースから削除されています。",
+    "zh": "此对话的副本正在从你的知识库中移除。",
+    "zh-Hant": "此對話的副本正在從你的知識庫中移除。"
+  },
+  "kbStatusPurged": {
+    "en": "Removed from your knowledge base",
+    "vi": "Đã gỡ khỏi kho kiến thức",
+    "ja": "ナレッジベースから削除済み",
+    "zh": "已从知识库中移除",
+    "zh-Hant": "已從知識庫中移除"
+  },
+  "kbStatusPurgedDetail": {
+    "en": "This chat’s copy has been removed from your knowledge base. Things your assistant already saved before you paused stay until you remove them.",
+    "vi": "Bản sao của cuộc trò chuyện này đã được gỡ khỏi kho kiến thức của bạn. Những gì trợ lý đã lưu trước khi bạn tạm dừng vẫn được giữ lại cho đến khi bạn tự gỡ.",
+    "ja": "このチャットのコピーはナレッジベースから削除されました。一時停止する前にアシスタントが保存した内容は、あなたが削除するまで残ります。",
+    "zh": "此对话的副本已从你的知识库中移除。暂停前助手已保存的内容会一直保留，直到你手动删除。",
+    "zh-Hant": "此對話的副本已從你的知識庫中移除。暫停前助理已儲存的內容會一直保留，直到你手動刪除。"
+  },
+  "kbStatusReconcilingAccessibility": {
+    "en": "Knowledge base status: removing this chat’s copy.",
+    "vi": "Trạng thái kho kiến thức: đang gỡ bản sao của cuộc trò chuyện này.",
+    "ja": "ナレッジベースの状態：このチャットのコピーを削除中。",
+    "zh": "知识库状态：正在移除此对话的副本。",
+    "zh-Hant": "知識庫狀態：正在移除此對話的副本。"
+  },
+  "kbStatusPurgedAccessibility": {
+    "en": "Knowledge base status: removed from your knowledge base.",
+    "vi": "Trạng thái kho kiến thức: đã gỡ khỏi kho kiến thức của bạn.",
+    "ja": "ナレッジベースの状態：ナレッジベースから削除済み。",
+    "zh": "知识库状态：已从知识库中移除。",
+    "zh-Hant": "知識庫狀態：已從知識庫中移除。"
+  },
+  "turnOnTitle": {
+    "en": "Pause memory for this chat?",
+    "vi": "Tạm dừng ghi nhớ cho cuộc trò chuyện này?",
+    "ja": "このチャットの記憶を一時停止しますか？",
+    "zh": "为此对话暂停记忆？",
+    "zh-Hant": "為此對話暫停記憶？"
+  },
+  "turnOnSubtitle": {
+    "en": "What to know before pausing:",
+    "vi": "Những điều cần biết trước khi tạm dừng:",
+    "ja": "一時停止する前にご確認ください：",
+    "zh": "暂停前须知：",
+    "zh-Hant": "暫停前須知："
+  },
+  "turnOnBulletNotSaved": {
+    "en": "Nothing from this chat is saved to your assistant’s memory or knowledge base while paused, and other chats can’t look this chat up.",
+    "vi": "Khi đang tạm dừng, không có nội dung nào từ cuộc trò chuyện này được lưu vào bộ nhớ hay kho kiến thức của trợ lý, và các cuộc trò chuyện khác không thể tra cứu cuộc trò chuyện này.",
+    "ja": "一時停止中は、このチャットの内容はアシスタントの記憶やナレッジベースに保存されず、他のチャットから参照されることもありません。",
+    "zh": "暂停期间，此对话中的任何内容都不会保存到助手的记忆或知识库，其他对话也无法查阅此对话。",
+    "zh-Hant": "暫停期間，此對話中的任何內容都不會儲存到助理的記憶或知識庫，其他對話也無法查閱此對話。"
+  },
+  "turnOnBulletExistingKnowledge": {
+    "en": "Your assistant still knows what it already knew. Things it already saved before now stay until you remove them.",
+    "vi": "Trợ lý vẫn biết những gì đã biết trước đó. Những gì trợ lý đã lưu trước lúc này vẫn được giữ lại cho đến khi bạn gỡ đi.",
+    "ja": "アシスタントはすでに知っている内容をそのまま使えます。これまでに保存された内容は、あなたが削除するまで残ります。",
+    "zh": "助手仍记得之前已掌握的内容。此前已保存的内容会继续保留，直到你将其移除。",
+    "zh-Hant": "助理仍記得先前已掌握的內容。此前已儲存的內容會繼續保留，直到你將其移除。"
+  },
+  "turnOnBulletKnowledgeBaseRemoved": {
+    "en": "Turning this on removes this chat’s copy from your knowledge base.",
+    "vi": "Khi bật, bản sao của cuộc trò chuyện này sẽ được gỡ khỏi kho kiến thức của bạn.",
+    "ja": "オンにすると、このチャットのコピーがナレッジベースから削除されます。",
+    "zh": "开启后，此对话的副本将从你的知识库中移除。",
+    "zh-Hant": "開啟後，此對話的副本將從你的知識庫中移除。"
+  },
+  "turnOnBulletChatsAndThreads": {
+    "en": "This conversation stays in Chats until you delete it. Pausing applies to the whole chat, including its threads.",
+    "vi": "Cuộc trò chuyện này vẫn ở lại trong mục Trò chuyện cho đến khi bạn xóa. Việc tạm dừng áp dụng cho toàn bộ cuộc trò chuyện, bao gồm cả các chuỗi thảo luận.",
+    "ja": "この会話自体は削除するまでチャットに残ります。一時停止はスレッドを含め、チャット全体に適用されます。",
+    "zh": "此对话本身会保留在“对话”中，直到你将其删除。暂停适用于整个对话，包括其中的讨论串。",
+    "zh-Hant": "此對話本身會保留在「對話」中，直到你將其刪除。暫停適用於整個對話，包括其中的討論串。"
+  },
+  "turnOnBulletFilesAndTasks": {
+    "en": "Files and tasks you ask for are still saved.",
+    "vi": "Các tệp và tác vụ bạn yêu cầu vẫn được lưu.",
+    "ja": "あなたが依頼したファイルやタスクは引き続き保存されます。",
+    "zh": "你要求创建的文件和任务仍会被保存。",
+    "zh-Hant": "你要求建立的檔案與任務仍會被儲存。"
+  },
+  "turnOnBulletWaitForConfirmation": {
+    "en": "Turning this on can take a moment. Wait for confirmation before sending anything sensitive.",
+    "vi": "Việc bật có thể mất một lúc. Hãy đợi xác nhận trước khi gửi thông tin nhạy cảm.",
+    "ja": "オンになるまで少し時間がかかる場合があります。機微な内容を送る前に確認完了をお待ちください。",
+    "zh": "开启可能需要片刻。发送敏感内容前，请先等待确认完成。",
+    "zh-Hant": "開啟可能需要片刻。傳送敏感內容前，請先等待確認完成。"
+  },
+  "turnOnConfirmAction": {
+    "en": "Pause memory",
+    "vi": "Tạm dừng ghi nhớ",
+    "ja": "記憶を一時停止",
+    "zh": "暂停记忆",
+    "zh-Hant": "暫停記憶"
+  },
+  "turnOnConfirmingAction": {
+    "en": "Pausing…",
+    "vi": "Đang tạm dừng…",
+    "ja": "一時停止中…",
+    "zh": "正在暂停…",
+    "zh-Hant": "正在暫停…"
+  },
+  "turnOnCancelAction": {
+    "en": "Cancel",
+    "vi": "Hủy",
+    "ja": "キャンセル",
+    "zh": "取消",
+    "zh-Hant": "取消"
+  },
+  "turnOffTitle": {
+    "en": "Resume memory for this chat?",
+    "vi": "Tiếp tục ghi nhớ cho cuộc trò chuyện này?",
+    "ja": "このチャットの記憶を再開しますか？",
+    "zh": "恢复此对话的记忆？",
+    "zh-Hant": "恢復此對話的記憶？"
+  },
+  "turnOffWarning": {
+    "en": "As soon as you start turning this off, new messages may be saved.",
+    "vi": "Ngay khi bạn bắt đầu tắt chế độ tạm dừng, tin nhắn mới có thể được lưu.",
+    "ja": "一時停止の解除を始めた時点から、新しいメッセージが保存される場合があります。",
+    "zh": "一旦开始关闭暂停，新消息就可能会被保存。",
+    "zh-Hant": "一旦開始關閉暫停，新訊息就可能會被儲存。"
+  },
+  "turnOffBulletStartsAgain": {
+    "en": "After you turn this off, saving starts again for new messages. Everything earlier in this chat stays out of memory for good.",
+    "vi": "Sau khi tắt, việc lưu sẽ bắt đầu lại cho tin nhắn mới. Mọi nội dung trước đó trong cuộc trò chuyện này vẫn luôn nằm ngoài bộ nhớ.",
+    "ja": "オフにすると、新しいメッセージの保存が再開されます。それ以前のやり取りは今後も記憶に入りません。",
+    "zh": "关闭后，新消息将重新开始保存。此对话中此前的所有内容将永久排除在记忆之外。",
+    "zh-Hant": "關閉後，新訊息將重新開始儲存。此對話中此前的所有內容將永久排除在記憶之外。"
+  },
+  "turnOffBulletThreads": {
+    "en": "This applies to the whole chat, including its threads.",
+    "vi": "Thay đổi này áp dụng cho toàn bộ cuộc trò chuyện, bao gồm cả các chuỗi thảo luận.",
+    "ja": "これはスレッドを含め、チャット全体に適用されます。",
+    "zh": "此设置适用于整个对话，包括其中的讨论串。",
+    "zh-Hant": "此設定適用於整個對話，包括其中的討論串。"
+  },
+  "turnOffConfirmAction": {
+    "en": "Resume memory",
+    "vi": "Tiếp tục ghi nhớ",
+    "ja": "記憶を再開",
+    "zh": "恢复记忆",
+    "zh-Hant": "恢復記憶"
+  },
+  "turnOffConfirmingAction": {
+    "en": "Resuming…",
+    "vi": "Đang tiếp tục…",
+    "ja": "再開中…",
+    "zh": "正在恢复…",
+    "zh-Hant": "正在恢復…"
+  },
+  "turnOffCancelAction": {
+    "en": "Keep paused",
+    "vi": "Giữ tạm dừng",
+    "ja": "一時停止を続ける",
+    "zh": "保持暂停",
+    "zh-Hant": "保持暫停"
+  },
+  "infoTitle": {
+    "en": "How pausing memory works",
+    "vi": "Cách hoạt động của tạm dừng ghi nhớ",
+    "ja": "記憶の一時停止の仕組み",
+    "zh": "暂停记忆的工作原理",
+    "zh-Hant": "暫停記憶的運作方式"
+  },
+  "infoSectionWhenOnHeading": {
+    "en": "While memory is paused",
+    "vi": "Khi đang tạm dừng ghi nhớ",
+    "ja": "記憶を一時停止している間",
+    "zh": "暂停记忆期间",
+    "zh-Hant": "暫停記憶期間"
+  },
+  "infoBulletNoNewMemory": {
+    "en": "Nothing from this chat is saved to your assistant’s memory or knowledge base, and other chats can’t look it up.",
+    "vi": "Không có nội dung nào từ cuộc trò chuyện này được lưu vào bộ nhớ hay kho kiến thức của trợ lý, và các cuộc trò chuyện khác không thể tra cứu cuộc trò chuyện này.",
+    "ja": "このチャットの内容はアシスタントの記憶やナレッジベースに保存されず、他のチャットから参照されることもありません。",
+    "zh": "此对话中的任何内容都不会保存到助手的记忆或知识库中，其他对话也无法查阅此对话。",
+    "zh-Hant": "此對話中的任何內容都不會儲存到助理的記憶或知識庫中，其他對話也無法查閱此對話。"
+  },
+  "infoBulletStillKnows": {
+    "en": "Your assistant still knows what it already knew.",
+    "vi": "Trợ lý vẫn biết những gì đã biết trước đó.",
+    "ja": "アシスタントはすでに知っている内容をそのまま使えます。",
+    "zh": "助手仍记得之前已掌握的内容。",
+    "zh-Hant": "助理仍記得先前已掌握的內容。"
+  },
+  "infoBulletKbRemoved": {
+    "en": "Turning it on removes this chat’s copy from your knowledge base.",
+    "vi": "Khi bật, bản sao của cuộc trò chuyện này sẽ được gỡ khỏi kho kiến thức của bạn.",
+    "ja": "オンにすると、このチャットのコピーがナレッジベースから削除されます。",
+    "zh": "开启后，此对话的副本将从你的知识库中移除。",
+    "zh-Hant": "開啟後，此對話的副本將從你的知識庫中移除。"
+  },
+  "infoSectionWhatStaysHeading": {
+    "en": "What stays saved",
+    "vi": "Những gì vẫn được giữ lại",
+    "ja": "そのまま残るもの",
+    "zh": "仍会保留的内容",
+    "zh-Hant": "仍會保留的內容"
+  },
+  "infoBulletTranscriptStays": {
+    "en": "The conversation itself stays in Chats until you delete it.",
+    "vi": "Bản thân cuộc trò chuyện vẫn ở lại trong mục Trò chuyện cho đến khi bạn xóa.",
+    "ja": "会話自体は削除するまでチャットに残ります。",
+    "zh": "对话本身会保留在“对话”中，直到你将其删除。",
+    "zh-Hant": "對話本身會保留在「對話」中，直到你將其刪除。"
+  },
+  "infoBulletEarlierMemoriesStay": {
+    "en": "Things your assistant already saved before this was turned on stay until you remove them.",
+    "vi": "Những gì trợ lý đã lưu trước khi bật tạm dừng vẫn được giữ lại cho đến khi bạn gỡ đi.",
+    "ja": "一時停止をオンにする前にアシスタントが保存した内容は、あなたが削除するまで残ります。",
+    "zh": "开启暂停前助手已保存的内容会一直保留，直到你将其移除。",
+    "zh-Hant": "開啟暫停前助理已儲存的內容會一直保留，直到你將其移除。"
+  },
+  "infoBulletFilesTasksSaved": {
+    "en": "Files and tasks you ask for are still saved.",
+    "vi": "Các tệp và tác vụ bạn yêu cầu vẫn được lưu.",
+    "ja": "あなたが依頼したファイルやタスクは引き続き保存されます。",
+    "zh": "你要求创建的文件和任务仍会被保存。",
+    "zh-Hant": "你要求建立的檔案與任務仍會被儲存。"
+  },
+  "infoSectionTimingHeading": {
+    "en": "Scope and timing",
+    "vi": "Phạm vi và thời điểm",
+    "ja": "適用範囲とタイミング",
+    "zh": "适用范围与生效时机",
+    "zh-Hant": "適用範圍與生效時機"
+  },
+  "infoBulletWholeChatThreads": {
+    "en": "It applies to the whole chat, including its threads.",
+    "vi": "Tính năng này áp dụng cho toàn bộ cuộc trò chuyện, bao gồm cả các chuỗi thảo luận.",
+    "ja": "スレッドを含め、チャット全体に適用されます。",
+    "zh": "适用于整个对话，包括其中的讨论串。",
+    "zh-Hant": "適用於整個對話，包括其中的討論串。"
+  },
+  "infoBulletWaitOn": {
+    "en": "Turning it on can take a moment. Wait for confirmation before sending anything sensitive.",
+    "vi": "Việc bật có thể mất một lúc. Hãy đợi xác nhận trước khi gửi thông tin nhạy cảm.",
+    "ja": "オンになるまで少し時間がかかる場合があります。機微な内容を送る前に確認完了をお待ちください。",
+    "zh": "开启可能需要片刻。发送敏感内容前，请先等待确认完成。",
+    "zh-Hant": "開啟可能需要片刻。傳送敏感內容前，請先等待確認完成。"
+  },
+  "infoBulletResumeBoundary": {
+    "en": "As soon as you start turning it off, new messages may be saved. After it turns off, saving starts again while everything earlier in this chat stays out.",
+    "vi": "Ngay khi bạn bắt đầu tắt, tin nhắn mới có thể được lưu. Sau khi tắt xong, việc lưu bắt đầu lại còn mọi nội dung trước đó trong cuộc trò chuyện này vẫn nằm ngoài bộ nhớ.",
+    "ja": "オフにし始めた時点から、新しいメッセージが保存される場合があります。オフになったあとは保存が再開されますが、それ以前のやり取りは記憶に入りません。",
+    "zh": "一旦开始关闭，新消息就可能会被保存。关闭后保存会重新开始，但此对话中此前的所有内容仍不会进入记忆。",
+    "zh-Hant": "一旦開始關閉，新訊息就可能會被儲存。關閉後儲存會重新開始，但此對話中此前的所有內容仍不會進入記憶。"
+  },
+  "infoCloseAction": {
+    "en": "Done",
+    "vi": "Xong",
+    "ja": "完了",
+    "zh": "完成",
+    "zh-Hant": "完成"
+  },
+  "composerHoldTurningOn": {
+    "en": "Pausing memory for this chat… Sending is held until confirmed.",
+    "vi": "Đang tạm dừng ghi nhớ cho cuộc trò chuyện này… Tin nhắn sẽ tạm giữ cho đến khi được xác nhận.",
+    "ja": "このチャットの記憶を一時停止しています… 確認が完了するまで送信を保留しています。",
+    "zh": "正在为此对话暂停记忆… 确认完成前已暂停发送。",
+    "zh-Hant": "正在為此對話暫停記憶… 確認完成前已暫緩傳送。"
+  },
+  "composerHoldTurningOff": {
+    "en": "Resuming memory for this chat… Sending is held until this finishes.",
+    "vi": "Đang tiếp tục ghi nhớ cho cuộc trò chuyện này… Tin nhắn sẽ tạm giữ cho đến khi hoàn tất.",
+    "ja": "このチャットの記憶を再開しています… 完了するまで送信を保留しています。",
+    "zh": "正在恢复此对话的记忆… 完成前已暂停发送。",
+    "zh-Hant": "正在恢復此對話的記憶… 完成前已暫緩傳送。"
+  },
+  "composerCheckingStatus": {
+    "en": "Checking memory status before sending…",
+    "vi": "Đang kiểm tra trạng thái ghi nhớ trước khi gửi…",
+    "ja": "送信前に記憶の状態を確認しています…",
+    "zh": "正在发送前确认记忆状态…",
+    "zh-Hant": "正在傳送前確認記憶狀態…"
+  },
+  "sendHeldDraftKeptNote": {
+    "en": "Your message wasn’t sent and is still in the composer.",
+    "vi": "Tin nhắn của bạn chưa được gửi và vẫn còn trong ô soạn thảo.",
+    "ja": "メッセージはまだ送信されておらず、入力欄に残っています。",
+    "zh": "你的消息尚未发送，仍保留在输入框中。",
+    "zh-Hant": "你的訊息尚未傳送，仍保留在輸入框中。"
+  },
+  "sendHeldChangedPausedAgainTitle": {
+    "en": "Memory status changed on another device",
+    "vi": "Trạng thái ghi nhớ đã thay đổi trên thiết bị khác",
+    "ja": "別のデバイスで記憶の状態が変更されました",
+    "zh": "记忆状态已在其他设备上更改",
+    "zh-Hant": "記憶狀態已在其他裝置上變更"
+  },
+  "sendHeldChangedPausedAgainBody": {
+    "en": "Memory for this chat was changed elsewhere and is now paused again. Confirm you still want to send this message.",
+    "vi": "Chế độ ghi nhớ của cuộc trò chuyện này đã thay đổi ở thiết bị khác và hiện đang tạm dừng trở lại. Hãy xác nhận bạn vẫn muốn gửi tin nhắn này.",
+    "ja": "このチャットの記憶設定は別の場所で変更され、現在は再び一時停止されています。このメッセージを送信してよいか確認してください。",
+    "zh": "此对话的记忆设置已在其他地方更改，目前再次处于暂停状态。请确认是否仍要发送此消息。",
+    "zh-Hant": "此對話的記憶設定已在其他地方變更，目前再次處於暫停狀態。請確認是否仍要傳送此訊息。"
+  },
+  "sendHeldNoLongerPausedTitle": {
+    "en": "Memory is no longer paused",
+    "vi": "Chế độ tạm dừng ghi nhớ đã tắt",
+    "ja": "記憶の一時停止が解除されています",
+    "zh": "记忆已不再处于暂停状态",
+    "zh-Hant": "記憶已不再處於暫停狀態"
+  },
+  "sendHeldNoLongerPausedBody": {
+    "en": "Memory for this chat was resumed on another device, so your message wasn’t sent. Pause memory again before sending anything sensitive, or choose to send with memory on.",
+    "vi": "Chế độ ghi nhớ của cuộc trò chuyện này đã được bật lại trên thiết bị khác nên tin nhắn của bạn chưa được gửi. Hãy tạm dừng ghi nhớ lại trước khi gửi thông tin nhạy cảm, hoặc chọn gửi khi đang bật ghi nhớ.",
+    "ja": "別のデバイスでこのチャットの記憶が再開されたため、メッセージは送信されませんでした。機微な内容を送る場合はもう一度一時停止するか、記憶オンのまま送信してください。",
+    "zh": "此对话的记忆已在其他设备上恢复，因此你的消息尚未发送。如需发送敏感内容，请重新暂停记忆，或选择在开启记忆的情况下发送。",
+    "zh-Hant": "此對話的記憶已在其他裝置上恢復，因此你的訊息尚未傳送。如需傳送敏感內容，請重新暫停記憶，或選擇在開啟記憶的情況下傳送。"
+  },
+  "sendHeldResumingTitle": {
+    "en": "Memory is turning back on",
+    "vi": "Đang bật lại chế độ ghi nhớ",
+    "ja": "記憶を再開しています",
+    "zh": "记忆正在恢复开启",
+    "zh-Hant": "記憶正在恢復開啟"
+  },
+  "sendHeldResumingBody": {
+    "en": "Turning off memory pause has started for this chat, so new messages may be saved. Your message wasn’t sent.",
+    "vi": "Quá trình tắt tạm dừng ghi nhớ đã bắt đầu cho cuộc trò chuyện này nên tin nhắn mới có thể được lưu. Tin nhắn của bạn chưa được gửi.",
+    "ja": "このチャットで記憶の再開が始まっているため、新しいメッセージが保存される場合があります。メッセージは送信されませんでした。",
+    "zh": "此对话已开始关闭记忆暂停，新消息可能会被保存。你的消息尚未发送。",
+    "zh-Hant": "此對話已開始關閉記憶暫停，新訊息可能會被儲存。你的訊息尚未傳送。"
+  },
+  "sendHeldCapabilityLostTitle": {
+    "en": "Memory pause can’t be confirmed right now",
+    "vi": "Hiện chưa thể xác nhận tạm dừng ghi nhớ",
+    "ja": "現在、記憶の一時停止を確認できません",
+    "zh": "当前无法确认记忆暂停",
+    "zh-Hant": "目前無法確認記憶暫停"
+  },
+  "sendHeldCapabilityLostBody": {
+    "en": "This assistant can’t verify memory pause right now, so your message wasn’t sent. Try again shortly, or send with memory on.",
+    "vi": "Trợ lý này hiện chưa thể xác minh việc tạm dừng ghi nhớ nên tin nhắn của bạn chưa được gửi. Hãy thử lại sau ít phút hoặc gửi khi đang bật ghi nhớ.",
+    "ja": "このアシスタントで現在、記憶の一時停止を確認できないため、メッセージは送信されませんでした。しばらくしてから再確認するか、記憶オンのまま送信してください。",
+    "zh": "此助手目前无法确认记忆暂停，因此你的消息尚未发送。请稍后重试确认，或在开启记忆的情况下发送。",
+    "zh-Hant": "此助理目前無法確認記憶暫停，因此你的訊息尚未傳送。請稍後重試確認，或在開啟記憶的情況下傳送。"
+  },
+  "sendHeldUnknownTitle": {
+    "en": "Couldn’t verify memory status",
+    "vi": "Chưa xác minh được trạng thái ghi nhớ",
+    "ja": "記憶の状態を確認できませんでした",
+    "zh": "无法确认记忆状态",
+    "zh-Hant": "無法確認記憶狀態"
+  },
+  "sendHeldUnknownBody": {
+    "en": "Couldn’t check whether memory is paused for this chat, so your message hasn’t been sent yet. Check your connection and retry the check.",
+    "vi": "Chưa kiểm tra được liệu cuộc trò chuyện này có đang tạm dừng ghi nhớ hay không nên tin nhắn của bạn chưa được gửi. Kiểm tra kết nối rồi thử kiểm tra lại.",
+    "ja": "このチャットで記憶が一時停止中か確認できなかったため、メッセージはまだ送信されていません。接続を確認してもう一度お試しください。",
+    "zh": "无法检查此对话是否处于记忆暂停状态，因此你的消息尚未发送。请检查网络连接并重试检查。",
+    "zh-Hant": "無法檢查此對話是否處於記憶暫停狀態，因此你的訊息尚未傳送。請檢查網路連線並重試檢查。"
+  },
+  "sendHeldIneligibleTitle": {
+    "en": "Memory pause isn’t available here",
+    "vi": "Không thể tạm dừng ghi nhớ tại đây",
+    "ja": "このチャットでは記憶を一時停止できません",
+    "zh": "此对话无法暂停记忆",
+    "zh-Hant": "此對話無法暫停記憶"
+  },
+  "sendHeldIneligibleBody": {
+    "en": "Pausing memory isn’t available for this chat, so your message wasn’t sent. You can still send it with memory on.",
+    "vi": "Tạm dừng ghi nhớ không khả dụng cho cuộc trò chuyện này nên tin nhắn của bạn chưa được gửi. Bạn vẫn có thể gửi khi đang bật ghi nhớ.",
+    "ja": "このチャットでは記憶の一時停止を利用できないため、メッセージは送信されませんでした。記憶オンのまま送信することもできます。",
+    "zh": "此对话不支持暂停记忆，因此你的消息尚未发送。你仍可在开启记忆的情况下发送。",
+    "zh-Hant": "此對話不支援暫停記憶，因此你的訊息尚未傳送。你仍可在開啟記憶的情況下傳送。"
+  },
+  "sendHeldActionConfirmSendPaused": {
+    "en": "Send with memory paused",
+    "vi": "Gửi khi đang tạm dừng ghi nhớ",
+    "ja": "記憶を一時停止したまま送信",
+    "zh": "在暂停记忆下发送",
+    "zh-Hant": "在暫停記憶下傳送"
+  },
+  "sendHeldActionSendUnpaused": {
+    "en": "Send with memory on",
+    "vi": "Gửi khi đang bật ghi nhớ",
+    "ja": "記憶オンで送信",
+    "zh": "开启记忆并发送",
+    "zh-Hant": "開啟記憶並傳送"
+  },
+  "sendHeldActionPauseAgain": {
+    "en": "Pause memory again",
+    "vi": "Tạm dừng ghi nhớ lại",
+    "ja": "もう一度記憶を一時停止",
+    "zh": "重新暂停记忆",
+    "zh-Hant": "重新暫停記憶"
+  },
+  "sendHeldActionRetryCheck": {
+    "en": "Retry check",
+    "vi": "Kiểm tra lại",
+    "ja": "もう一度確認",
+    "zh": "重试检查",
+    "zh-Hant": "重試檢查"
+  },
+  "sendHeldActionCancel": {
+    "en": "Cancel",
+    "vi": "Hủy",
+    "ja": "キャンセル",
+    "zh": "取消",
+    "zh-Hant": "取消"
+  },
+  "sendStaleResendNotice": {
+    "en": "Memory status changed while your message was waiting. Review it and send again.",
+    "vi": "Trạng thái ghi nhớ đã thay đổi trong lúc tin nhắn của bạn đang chờ. Hãy kiểm tra lại rồi gửi lại.",
+    "ja": "メッセージの待機中に記憶の状態が変わりました。内容を確認してもう一度送信してください。",
+    "zh": "消息等待期间记忆状态发生了变化。请确认后重新发送。",
+    "zh-Hant": "訊息等待期間記憶狀態發生了變化。請確認後重新傳送。"
+  },
+  "ineligibleNoVerifiedBinding": {
+    "en": "This chat isn’t linked to a personal assistant that supports pausing memory.",
+    "vi": "Cuộc trò chuyện này chưa liên kết với trợ lý cá nhân có hỗ trợ tạm dừng ghi nhớ.",
+    "ja": "このチャットは、記憶の一時停止に対応した個人アシスタントに紐づけられていません。",
+    "zh": "此对话未关联支持暂停记忆的个人助手。",
+    "zh-Hant": "此對話未關聯支援暫停記憶的個人助理。"
+  },
+  "ineligibleCompanyCosRoom": {
+    "en": "Pausing memory isn’t available in company assistant chats.",
+    "vi": "Tạm dừng ghi nhớ không khả dụng trong cuộc trò chuyện với trợ lý của công ty.",
+    "ja": "会社用アシスタントとのチャットでは記憶を一時停止できません。",
+    "zh": "暂停记忆不适用于公司助手对话。",
+    "zh-Hant": "暫停記憶不適用於公司助理對話。"
+  },
+  "ineligibleCompanyRoom": {
+    "en": "Pausing memory isn’t available in Team Space or company chats.",
+    "vi": "Tạm dừng ghi nhớ không khả dụng trong Không gian nhóm hoặc cuộc trò chuyện của công ty.",
+    "ja": "チームスペースや会社のチャットでは記憶を一時停止できません。",
+    "zh": "暂停记忆不适用于团队空间或公司对话。",
+    "zh-Hant": "暫停記憶不適用於團隊空間或公司對話。"
+  },
+  "ineligibleNotPersonalAssistantRoom": {
+    "en": "Pausing memory is only available in your personal assistant chats, not in person, group, or app chats.",
+    "vi": "Tạm dừng ghi nhớ chỉ khả dụng trong cuộc trò chuyện với trợ lý cá nhân, không áp dụng cho trò chuyện với người khác, nhóm hoặc ứng dụng.",
+    "ja": "記憶の一時停止は個人アシスタントとのチャットでのみ利用でき、人・グループ・アプリのチャットでは利用できません。",
+    "zh": "暂停记忆仅适用于你的个人助手对话，不适用于联系人、群组或应用对话。",
+    "zh-Hant": "暫停記憶僅適用於你的個人助理對話，不適用於聯絡人、群組或應用程式對話。"
+  },
+  "ineligibleRoomTombstoned": {
+    "en": "This chat is no longer active, so its memory setting can’t be changed.",
+    "vi": "Cuộc trò chuyện này không còn hoạt động nên không thể thay đổi cài đặt ghi nhớ.",
+    "ja": "このチャットは終了しているため、記憶の設定を変更できません。",
+    "zh": "此对话已停用，因此无法更改其记忆设置。",
+    "zh-Hant": "此對話已停用，因此無法變更其記憶設定。"
+  },
+  "ineligibleControlsRoom": {
+    "en": "Pausing memory isn’t available in this system chat.",
+    "vi": "Tạm dừng ghi nhớ không khả dụng trong cuộc trò chuyện hệ thống này.",
+    "ja": "このシステムチャットでは記憶を一時停止できません。",
+    "zh": "暂停记忆不适用于此系统对话。",
+    "zh-Hant": "暫停記憶不適用於此系統對話。"
+  },
+  "ineligibleNotJoined": {
+    "en": "You’re no longer a member of this chat.",
+    "vi": "Bạn không còn là thành viên của cuộc trò chuyện này.",
+    "ja": "このチャットのメンバーではなくなっています。",
+    "zh": "你已不再是此对话的成员。",
+    "zh-Hant": "你已不再是此對話的成員。"
+  },
+  "ineligibleFallback": {
+    "en": "Pausing memory isn’t available for this chat.",
+    "vi": "Tạm dừng ghi nhớ không khả dụng cho cuộc trò chuyện này.",
+    "ja": "このチャットでは記憶を一時停止できません。",
+    "zh": "此对话无法暂停记忆。",
+    "zh-Hant": "此對話無法暫停記憶。"
+  },
+  "errorInvalid": {
+    "en": "Couldn’t update the memory setting for this chat. Try again.",
+    "vi": "Chưa cập nhật được cài đặt ghi nhớ cho cuộc trò chuyện này. Hãy thử lại.",
+    "ja": "このチャットの記憶設定を更新できませんでした。もう一度お試しください。",
+    "zh": "无法更新此对话的记忆设置。请重试。",
+    "zh-Hant": "無法更新此對話的記憶設定。請再試一次。"
+  },
+  "errorUnauthorized": {
+    "en": "Your session expired. Sign in again to manage memory for this chat.",
+    "vi": "Phiên đăng nhập đã hết hạn. Đăng nhập lại để quản lý bộ nhớ cho cuộc trò chuyện này.",
+    "ja": "セッションの有効期限が切れました。このチャットの記憶を管理するには、もう一度サインインしてください。",
+    "zh": "登录已过期。请重新登录以管理此对话的记忆设置。",
+    "zh-Hant": "登入已過期。請重新登入以管理此對話的記憶設定。"
+  },
+  "errorNotOwnerRoom": {
+    "en": "Only the owner of this assistant chat can change its memory setting.",
+    "vi": "Chỉ chủ sở hữu của cuộc trò chuyện trợ lý này mới có thể thay đổi cài đặt ghi nhớ.",
+    "ja": "このアシスタントチャットの記憶設定を変更できるのは所有者のみです。",
+    "zh": "只有此助手对话的所有者才能更改其记忆设置。",
+    "zh-Hant": "只有此助理對話的擁有者才能變更其記憶設定。"
+  },
+  "errorGenerationConflict": {
+    "en": "Memory status for this chat changed on another device. Showing the latest status.",
+    "vi": "Trạng thái ghi nhớ của cuộc trò chuyện này vừa thay đổi trên thiết bị khác. Đang hiển thị trạng thái mới nhất.",
+    "ja": "別のデバイスでこのチャットの記憶状態が変更されました。最新の状態を表示しています。",
+    "zh": "此对话的记忆状态已在其他设备上更改。当前显示最新状态。",
+    "zh-Hant": "此對話的記憶狀態已在其他裝置上變更。目前顯示最新狀態。"
+  },
+  "errorEnforcementUnavailable": {
+    "en": "This assistant can’t pause memory right now. Try again after it finishes updating.",
+    "vi": "Trợ lý này hiện chưa thể tạm dừng ghi nhớ. Hãy thử lại sau khi trợ lý cập nhật xong.",
+    "ja": "このアシスタントでは現在、記憶を一時停止できません。アップデート完了後にもう一度お試しください。",
+    "zh": "此助手目前无法暂停记忆。请待其更新完成后重试。",
+    "zh-Hant": "此助理目前無法暫停記憶。請待其更新完成後再試一次。"
+  },
+  "errorIneligible": {
+    "en": "Pausing memory isn’t available for this chat.",
+    "vi": "Tạm dừng ghi nhớ không khả dụng cho cuộc trò chuyện này.",
+    "ja": "このチャットでは記憶を一時停止できません。",
+    "zh": "此对话不支持暂停记忆。",
+    "zh-Hant": "此對話不支援暫停記憶。"
+  },
+  "errorUnavailable": {
+    "en": "Couldn’t verify memory status right now. Try again in a moment.",
+    "vi": "Hiện chưa xác minh được trạng thái ghi nhớ. Hãy thử lại sau giây lát.",
+    "ja": "現在、記憶の状態を確認できませんでした。しばらくしてからもう一度お試しください。",
+    "zh": "暂时无法确认记忆状态。请稍后再试。",
+    "zh-Hant": "暫時無法確認記憶狀態。請稍後再試一次。"
+  },
+  "errorNetworkUnknown": {
+    "en": "Couldn’t verify whether the change went through. Check your connection and refresh status.",
+    "vi": "Chưa xác minh được liệu thay đổi đã được áp dụng hay chưa. Kiểm tra kết nối và làm mới trạng thái.",
+    "ja": "変更が反映されたか確認できませんでした。接続を確認して状態を更新してください。",
+    "zh": "无法确认更改是否已生效。请检查网络连接并刷新状态。",
+    "zh-Hant": "無法確認變更是否已生效。請檢查網路連線並重新整理狀態。"
+  },
+  "errorSignInAgainAction": {
+    "en": "Sign in again",
+    "vi": "Đăng nhập lại",
+    "ja": "もう一度サインイン",
+    "zh": "重新登录",
+    "zh-Hant": "重新登入"
+  },
+  "errorRefreshStatusAction": {
+    "en": "Refresh status",
+    "vi": "Làm mới trạng thái",
+    "ja": "状態を更新",
+    "zh": "刷新状态",
+    "zh-Hant": "重新整理狀態"
+  },
+  "toastPausedConfirmed": {
+    "en": "Memory paused for this chat.",
+    "vi": "Đã tạm dừng ghi nhớ cho cuộc trò chuyện này.",
+    "ja": "このチャットの記憶を一時停止しました。",
+    "zh": "已为此对话暂停记忆。",
+    "zh-Hant": "已為此對話暫停記憶。"
+  },
+  "toastResumedConfirmed": {
+    "en": "Memory resumed for this chat. Earlier messages stay out of memory.",
+    "vi": "Đã tiếp tục ghi nhớ cho cuộc trò chuyện này. Các tin nhắn trước đó vẫn không được lưu vào bộ nhớ.",
+    "ja": "このチャットの記憶を再開しました。それ以前のメッセージは記憶に入りません。",
+    "zh": "已恢复此对话的记忆。此前的消息仍不会进入记忆。",
+    "zh-Hant": "已恢復此對話的記憶。此前的訊息仍不會進入記憶。"
+  },
+  "toastStillApplying": {
+    "en": "Still pausing memory for this chat. Wait for confirmation before sending anything sensitive.",
+    "vi": "Vẫn đang tạm dừng ghi nhớ cho cuộc trò chuyện này. Hãy đợi xác nhận trước khi gửi thông tin nhạy cảm.",
+    "ja": "このチャットの記憶を一時停止しています。機微な内容を送る前に確認完了をお待ちください。",
+    "zh": "仍在为此对话暂停记忆。发送敏感内容前，请先等待确认完成。",
+    "zh-Hant": "仍在為此對話暫停記憶。傳送敏感內容前，請先等待確認完成。"
+  }
+}

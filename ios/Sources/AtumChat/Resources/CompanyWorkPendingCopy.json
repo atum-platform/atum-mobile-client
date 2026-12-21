@@ -1,0 +1,1010 @@
+{
+  "navTitle": {
+    "en": "Work",
+    "vi": "Work",
+    "ja": "Work",
+    "zh": "Work",
+    "zh-Hant": "Work"
+  },
+  "paneTitle": {
+    "en": "Company Work",
+    "vi": "Work công ty",
+    "ja": "会社用 Work",
+    "zh": "公司 Work",
+    "zh-Hant": "公司 Work"
+  },
+  "paneSubtitle": {
+    "en": "Shared coding sessions running on your company Mac.",
+    "vi": "Các phiên lập trình dùng chung chạy trên máy Mac công ty.",
+    "ja": "会社用 Mac で実行される共有コーディングセッションです。",
+    "zh": "运行在公司 Mac 上的共享编程会话。",
+    "zh-Hant": "在公司 Mac 上執行的共享程式開發工作階段。"
+  },
+  "refreshAction": {
+    "en": "Refresh",
+    "vi": "Làm mới",
+    "ja": "更新",
+    "zh": "刷新",
+    "zh-Hant": "重新整理"
+  },
+  "refreshingLabel": {
+    "en": "Refreshing…",
+    "vi": "Đang làm mới…",
+    "ja": "更新中…",
+    "zh": "正在刷新…",
+    "zh-Hant": "正在重新整理…"
+  },
+  "retryAction": {
+    "en": "Try again",
+    "vi": "Thử lại",
+    "ja": "もう一度試す",
+    "zh": "重试",
+    "zh-Hant": "再試一次"
+  },
+  "cancelAction": {
+    "en": "Cancel",
+    "vi": "Hủy",
+    "ja": "キャンセル",
+    "zh": "取消",
+    "zh-Hant": "取消"
+  },
+  "closeAction": {
+    "en": "Close",
+    "vi": "Đóng",
+    "ja": "閉じる",
+    "zh": "关闭",
+    "zh-Hant": "關閉"
+  },
+  "confirmAction": {
+    "en": "Confirm",
+    "vi": "Xác nhận",
+    "ja": "確認",
+    "zh": "确认",
+    "zh-Hant": "確認"
+  },
+  "doneAction": {
+    "en": "Done",
+    "vi": "Xong",
+    "ja": "完了",
+    "zh": "完成",
+    "zh-Hant": "完成"
+  },
+  "entryLoading": {
+    "en": "Loading Company Work…",
+    "vi": "Đang tải Work công ty…",
+    "ja": "会社用 Work を読み込み中…",
+    "zh": "正在加载公司 Work…",
+    "zh-Hant": "正在載入公司 Work…"
+  },
+  "entryWorkOffTitle": {
+    "en": "Company Work is off",
+    "vi": "Work công ty đang tắt",
+    "ja": "会社用 Work はオフです",
+    "zh": "公司 Work 已关闭",
+    "zh-Hant": "公司 Work 已關閉"
+  },
+  "entryWorkOffBody": {
+    "en": "Shared coding sessions are currently turned off for this company. Ask an owner or admin to turn Company Work on.",
+    "vi": "Các phiên lập trình dùng chung hiện đang tắt cho công ty này. Hãy nhờ chủ sở hữu hoặc quản trị viên bật Work công ty.",
+    "ja": "この会社では現在、共有コーディングセッションがオフになっています。オーナーまたは管理者に会社用 Work をオンにするよう依頼してください。",
+    "zh": "此公司当前已关闭共享编程会话。请联系所有者或管理员开启公司 Work。",
+    "zh-Hant": "此公司目前已關閉共享程式開發工作階段。請聯絡擁有者或管理員開啟公司 Work。"
+  },
+  "entryNoHostTitle": {
+    "en": "No company Mac set up yet",
+    "vi": "Chưa thiết lập máy Mac công ty",
+    "ja": "会社用 Mac がまだ設定されていません",
+    "zh": "尚未设置公司 Mac",
+    "zh-Hant": "尚未設定公司 Mac"
+  },
+  "entryNoHostBody": {
+    "en": "This company doesn’t have a designated company Mac for Work yet. An owner or admin can set one up on a dedicated company Mac.",
+    "vi": "Công ty này chưa có máy Mac công ty nào được chỉ định cho Work. Chủ sở hữu hoặc quản trị viên có thể thiết lập trên một máy Mac công ty dùng riêng.",
+    "ja": "この会社にはまだ Work 用の会社用 Mac が指定されていません。オーナーまたは管理者が専用の会社用 Mac で設定できます。",
+    "zh": "此公司尚未指定用于 Work 的公司 Mac。所有者或管理员可在专用公司 Mac 上完成设置。",
+    "zh-Hant": "此公司尚未指定用於 Work 的公司 Mac。擁有者或管理員可在專用公司 Mac 上完成設定。"
+  },
+  "entryNoHostAdminBody": {
+    "en": "Designate a dedicated macOS login account on a company-controlled Mac for one project so teammates can view and reply to sessions.",
+    "vi": "Chỉ định một tài khoản đăng nhập macOS dùng riêng trên máy Mac do công ty quản lý cho một dự án để đồng đội xem và trả lời các phiên làm việc.",
+    "ja": "会社管理の Mac にある専用 macOS ログインアカウントを 1 つのプロジェクト用に指定すると、メンバーがセッションを閲覧・返信できるようになります。",
+    "zh": "在公司管理的 Mac 上为一个项目指定专用 macOS 登录账号，团队成员即可查看并回复会话。",
+    "zh-Hant": "在公司管理的 Mac 上為一個專案指定專用 macOS 登入帳號，團隊成員即可檢視並回覆工作階段。"
+  },
+  "entryDeniedTitle": {
+    "en": "Access denied",
+    "vi": "Không có quyền truy cập",
+    "ja": "アクセスできません",
+    "zh": "无权访问",
+    "zh-Hant": "無法存取"
+  },
+  "entryDeniedBody": {
+    "en": "You don’t have access to Company Work in this Team Space. If you think this is a mistake, check your company membership with an owner or admin.",
+    "vi": "Bạn không có quyền truy cập Work công ty trong Không gian nhóm này. Nếu cho rằng có nhầm lẫn, hãy kiểm tra tư cách thành viên công ty với chủ sở hữu hoặc quản trị viên.",
+    "ja": "このチームスペースの会社用 Work へのアクセス権がありません。誤りと思われる場合は、オーナーまたは管理者に会社のメンバー設定をご確認ください。",
+    "zh": "你无权访问此团队空间中的公司 Work。如有疑问，请联系所有者或管理员确认你的公司成员资格。",
+    "zh-Hant": "你沒有存取此團隊空間中公司 Work 的權限。如有疑問，請聯絡擁有者或管理員確認你的公司成員資格。"
+  },
+  "entryErrorTitle": {
+    "en": "Couldn’t load Company Work",
+    "vi": "Không tải được Work công ty",
+    "ja": "会社用 Work を読み込めませんでした",
+    "zh": "无法加载公司 Work",
+    "zh-Hant": "無法載入公司 Work"
+  },
+  "entryErrorBody": {
+    "en": "Something went wrong while checking Company Work status. Check your connection and try again.",
+    "vi": "Đã xảy ra sự cố khi kiểm tra trạng thái Work công ty. Kiểm tra kết nối rồi thử lại.",
+    "ja": "会社用 Work の状態確認中に問題が発生しました。接続を確認してもう一度お試しください。",
+    "zh": "检查公司 Work 状态时出现问题。请检查网络连接后重试。",
+    "zh-Hant": "檢查公司 Work 狀態時發生問題。請檢查網路連線後再試一次。"
+  },
+  "entryUpdateRequiredTitle": {
+    "en": "Update Atum to use Company Work",
+    "vi": "Cập nhật Atum để dùng Work công ty",
+    "ja": "会社用 Work を使うには Atum をアップデートしてください",
+    "zh": "更新 Atum 以使用公司 Work",
+    "zh-Hant": "更新 Atum 以使用公司 Work"
+  },
+  "entryUpdateRequiredBody": {
+    "en": "Install the latest version of Atum to view and respond to shared company coding sessions.",
+    "vi": "Cài đặt phiên bản Atum mới nhất để xem và phản hồi các phiên lập trình dùng chung của công ty.",
+    "ja": "共有の会社用コーディングセッションを閲覧・応答するには、最新版の Atum をインストールしてください。",
+    "zh": "安装最新版 Atum，即可查看并回应公司共享编程会话。",
+    "zh-Hant": "安裝最新版 Atum，即可檢視並回應公司共享程式開發工作階段。"
+  },
+  "projectHeaderLabel": {
+    "en": "Project",
+    "vi": "Dự án",
+    "ja": "プロジェクト",
+    "zh": "项目",
+    "zh-Hant": "專案"
+  },
+  "projectBadge": {
+    "en": "Project: %1$@",
+    "vi": "Dự án: %1$@",
+    "ja": "プロジェクト：%1$@",
+    "zh": "项目：%1$@",
+    "zh-Hant": "專案：%1$@"
+  },
+  "projectOnProjectHint": {
+    "en": "Showing shared threads for %1$@.",
+    "vi": "Đang hiển thị các luồng dùng chung cho %1$@.",
+    "ja": "%1$@ の共有スレッドを表示しています。",
+    "zh": "正在显示 %1$@ 的共享会话。",
+    "zh-Hant": "正在顯示 %1$@ 的共享工作串。"
+  },
+  "projectNotMemberBadge": {
+    "en": "Not on this project",
+    "vi": "Không thuộc dự án này",
+    "ja": "このプロジェクトに未参加",
+    "zh": "不在此项目中",
+    "zh-Hant": "不在此專案中"
+  },
+  "projectNotMemberTitle": {
+    "en": "No Work project for you yet",
+    "vi": "Chưa có dự án Work nào cho bạn",
+    "ja": "参加中の Work プロジェクトはありません",
+    "zh": "暂无分配给你的 Work 项目",
+    "zh-Hant": "目前沒有指派給你的 Work 專案"
+  },
+  "projectNotMemberBody": {
+    "en": "You aren’t a member of the project running on this company Mac. Ask a company owner or admin to add you to the project to view its threads.",
+    "vi": "Bạn không phải thành viên của dự án đang chạy trên máy Mac công ty này. Hãy nhờ chủ sở hữu hoặc quản trị viên thêm bạn vào dự án để xem các luồng của dự án.",
+    "ja": "この会社用 Mac で実行中のプロジェクトに参加していません。スレッドを閲覧するには、会社のオーナーまたは管理者にプロジェクトへの追加を依頼してください。",
+    "zh": "你尚未加入此公司 Mac 上运行的项目。请联系公司所有者或管理员将你添加到项目中，即可查看其会话。",
+    "zh-Hant": "你尚未加入此公司 Mac 上執行的專案。請聯絡公司擁有者或管理員將你加入專案，即可檢視其工作串。"
+  },
+  "projectNotMemberAdminNote": {
+    "en": "Owners and admins also need to be added to the project before viewing its threads.",
+    "vi": "Chủ sở hữu và quản trị viên cũng cần được thêm vào dự án trước khi xem các luồng của dự án.",
+    "ja": "オーナーや管理者であっても、スレッドを閲覧するにはプロジェクトのメンバーになる必要があります。",
+    "zh": "所有者和管理员同样需要先加入该项目，才能查看其中的会话。",
+    "zh-Hant": "擁有者與管理員同樣需要先加入該專案，才能檢視其中的工作串。"
+  },
+  "projectErrorTitle": {
+    "en": "Couldn’t load project access",
+    "vi": "Không tải được quyền truy cập dự án",
+    "ja": "プロジェクトへのアクセスを確認できませんでした",
+    "zh": "无法加载项目访问权限",
+    "zh-Hant": "無法載入專案存取權限"
+  },
+  "projectErrorBody": {
+    "en": "We couldn’t verify which project you belong to right now. Check your connection and try again.",
+    "vi": "Hiện chưa xác minh được bạn thuộc dự án nào. Kiểm tra kết nối rồi thử lại.",
+    "ja": "現在、参加中のプロジェクトを確認できませんでした。接続を確認してもう一度お試しください。",
+    "zh": "暂时无法确认你所属的项目。请检查网络连接后重试。",
+    "zh-Hant": "暫時無法確認你所屬的專案。請檢查網路連線後再試一次。"
+  },
+  "hostCardSectionTitle": {
+    "en": "Company Mac",
+    "vi": "Máy Mac công ty",
+    "ja": "会社用 Mac",
+    "zh": "公司 Mac",
+    "zh-Hant": "公司 Mac"
+  },
+  "hostCardProjectLabel": {
+    "en": "Project",
+    "vi": "Dự án",
+    "ja": "プロジェクト",
+    "zh": "项目",
+    "zh-Hant": "專案"
+  },
+  "hostCardLastSeenLabel": {
+    "en": "Last seen %1$@",
+    "vi": "Hoạt động lần cuối %1$@",
+    "ja": "最終確認：%1$@",
+    "zh": "上次在线：%1$@",
+    "zh-Hant": "上次上線：%1$@"
+  },
+  "hostCardYourAccessLabel": {
+    "en": "Your access",
+    "vi": "Quyền của bạn",
+    "ja": "あなたの権限",
+    "zh": "你的权限",
+    "zh-Hant": "你的權限"
+  },
+  "hostCardAccessRead": {
+    "en": "Read only",
+    "vi": "Chỉ xem",
+    "ja": "閲覧のみ",
+    "zh": "仅查看",
+    "zh-Hant": "僅檢視"
+  },
+  "hostCardAccessReply": {
+    "en": "Read & reply",
+    "vi": "Xem & trả lời",
+    "ja": "閲覧と返信",
+    "zh": "查看和回复",
+    "zh-Hant": "檢視與回覆"
+  },
+  "hostCardAccessOwnerAdmin": {
+    "en": "Owner or admin",
+    "vi": "Chủ sở hữu hoặc quản trị viên",
+    "ja": "オーナーまたは管理者",
+    "zh": "所有者或管理员",
+    "zh-Hant": "擁有者或管理員"
+  },
+  "hostCardTeammateDisclosure": {
+    "en": "The custodian and anyone with administrator access to this Mac can read this project’s files.",
+    "vi": "Người quản lý máy và bất kỳ ai có quyền quản trị trên máy Mac này đều có thể đọc tệp của dự án này.",
+    "ja": "ホスト担当者およびこの Mac の管理者権限を持つ人は、このプロジェクトのファイルを閲覧できます。",
+    "zh": "主机负责人以及拥有此 Mac 管理员权限的人都可以读取此项目的文件。",
+    "zh-Hant": "主機負責人以及擁有此 Mac 管理員權限的人都可以讀取此專案的檔案。"
+  },
+  "hostStatusReady": {
+    "en": "Ready",
+    "vi": "Sẵn sàng",
+    "ja": "準備完了",
+    "zh": "就绪",
+    "zh-Hant": "就緒"
+  },
+  "hostCardReadyBody": {
+    "en": "Connected and ready for project members.",
+    "vi": "Đã kết nối và sẵn sàng cho thành viên dự án.",
+    "ja": "接続されており、プロジェクトメンバーが利用できます。",
+    "zh": "已连接，可供项目成员使用。",
+    "zh-Hant": "已連線，可供專案成員使用。"
+  },
+  "hostStatusSuspendedWorkOff": {
+    "en": "Paused · Work off",
+    "vi": "Tạm dừng · Work tắt",
+    "ja": "一時停止 · Work オフ",
+    "zh": "已暂停 · Work 已关闭",
+    "zh-Hant": "已暫停 · Work 已關閉"
+  },
+  "hostCardSuspendedWorkOffBody": {
+    "en": "Company Work is turned off, so this host is paused and sealed. Turning Company Work back on resumes the same workspace.",
+    "vi": "Work công ty đang tắt nên máy chủ này tạm dừng và được niêm phong. Bật lại Work công ty sẽ tiếp tục đúng không gian làm việc này.",
+    "ja": "会社用 Work がオフのため、このホストは一時停止して保護ロックされています。会社用 Work をオンに戻すと、同じワークスペースで再開されます。",
+    "zh": "公司 Work 已关闭，此主机已暂停并封存。重新开启公司 Work 后将恢复同一工作区。",
+    "zh-Hant": "公司 Work 已關閉，此主機已暫停並封存。重新開啟公司 Work 後將恢復同一個工作區。"
+  },
+  "hostStatusSuspendedNeedsAdmin": {
+    "en": "Paused · Needs owner or admin",
+    "vi": "Tạm dừng · Cần chủ sở hữu hoặc quản trị viên",
+    "ja": "一時停止 · オーナーまたは管理者が必要",
+    "zh": "已暂停 · 需要所有者或管理员",
+    "zh-Hant": "已暫停 · 需要擁有者或管理員"
+  },
+  "hostCardSuspendedNeedsAdminBody": {
+    "en": "The previous custodian is no longer active on this host, so it is paused and sealed. An owner or admin on the project can sign in on that Mac account to resume it or authorize an erase.",
+    "vi": "Người quản lý máy trước không còn hoạt động trên máy chủ này nên máy đã tạm dừng và được niêm phong. Chủ sở hữu hoặc quản trị viên trong dự án có thể đăng nhập vào tài khoản Mac đó để tiếp tục hoặc cho phép xóa dữ liệu.",
+    "ja": "以前のホスト担当者が利用できなくなったため、一時停止して保護ロックされています。プロジェクトに参加しているオーナーまたは管理者がその Mac アカウントにサインインすると、再開またはデータ消去の許可を行えます。",
+    "zh": "原主机负责人已不再活跃，因此主机已暂停并封存。项目内的所有者或管理员可登录该 Mac 账号以恢复主机或授权清除。",
+    "zh-Hant": "原主機負責人已不再活躍，因此主機已暫停並封存。專案內的擁有者或管理員可登入該 Mac 帳號以恢復主機或授權清除。"
+  },
+  "hostStatusReleased": {
+    "en": "Released · Sealed",
+    "vi": "Đã ngắt chỉ định · Đã niêm phong",
+    "ja": "解除済み · 保護ロック中",
+    "zh": "已解除 · 已封存",
+    "zh-Hant": "已解除 · 已封存"
+  },
+  "hostCardReleasedBody": {
+    "en": "This company Mac has been released and sealed. Teammates can’t access it until an owner or admin resumes this project on that Mac, or authorizes a permanent erase.",
+    "vi": "Máy Mac công ty này đã được ngắt chỉ định và niêm phong. Đồng đội sẽ không thể truy cập cho đến khi chủ sở hữu hoặc quản trị viên tiếp tục dự án này trên máy Mac đó, hoặc cho phép xóa vĩnh viễn.",
+    "ja": "この会社用 Mac は解除され、保護ロックされています。オーナーまたは管理者がその Mac でこのプロジェクトを再開するか、完全消去を許可するまでメンバーはアクセスできません。",
+    "zh": "这台公司 Mac 已解除并封存。在所有者或管理员于该 Mac 上恢复此项目或授权永久清除之前，成员无法访问。",
+    "zh-Hant": "這台公司 Mac 已解除並封存。在擁有者或管理員於該 Mac 上恢復此專案或授權永久清除之前，成員無法存取。"
+  },
+  "hostStatusEraseAuthorized": {
+    "en": "Erase authorized",
+    "vi": "Đã cho phép xóa",
+    "ja": "消去を許可済み",
+    "zh": "已授权清除",
+    "zh-Hant": "已授權清除"
+  },
+  "hostCardEraseAuthorizedBody": {
+    "en": "Permanent erase has been authorized for this company Mac, so it can’t be resumed. Waiting for an owner or admin on that Mac account to finish erasing the workspace.",
+    "vi": "Đã cho phép xóa vĩnh viễn cho máy Mac công ty này nên không thể tiếp tục lại. Đang chờ chủ sở hữu hoặc quản trị viên trên tài khoản Mac đó hoàn tất việc xóa không gian làm việc.",
+    "ja": "この会社用 Mac の完全消去が許可されているため、再開はできません。その Mac アカウントでオーナーまたは管理者がワークスペースの消去を完了するのを待っています。",
+    "zh": "已为此公司 Mac 授权永久清除，无法再恢复。正在等待所有者或管理员在该 Mac 账号上完成工作区清除。",
+    "zh-Hant": "已為此公司 Mac 授權永久清除，無法再恢復。正在等待擁有者或管理員在該 Mac 帳號上完成工作區清除。"
+  },
+  "hostStatusLost": {
+    "en": "Declared lost · Unconfirmed",
+    "vi": "Đã báo mất · Chưa xác nhận xóa",
+    "ja": "紛失として報告済み · 未確認",
+    "zh": "已声明丢失 · 未确认",
+    "zh-Hant": "已宣告遺失 · 未確認"
+  },
+  "hostCardLostBody": {
+    "en": "This company Mac was permanently retired as lost and can’t be resumed. If it ever comes back online, it stays locked until erased. You can now designate a replacement company Mac.",
+    "vi": "Máy Mac công ty này đã ngừng dùng vĩnh viễn do báo mất và không thể tiếp tục lại. Nếu máy trực tuyến trở lại, máy vẫn bị khóa cho đến khi được xóa dữ liệu. Giờ bạn có thể chỉ định máy Mac công ty thay thế.",
+    "ja": "この会社用 Mac は紛失として永久に無効化され、再開できません。再びオンラインになっても消去が完了するまでロックされたままです。代わりに新しい会社用 Mac を指定できます。",
+    "zh": "这台公司 Mac 已因丢失被永久停用，无法恢复。即使它日后重新上线，也会保持锁定直到完成清除。你现在可以为项目指定一台新的公司 Mac。",
+    "zh-Hant": "這台公司 Mac 已因遺失被永久停用，無法恢復。即使它日後重新上線，也會保持鎖定直到完成清除。你現在可以為專案指定一台新的公司 Mac。"
+  },
+  "hostStatusOffline": {
+    "en": "Offline",
+    "vi": "Ngoại tuyến",
+    "ja": "オフライン",
+    "zh": "离线",
+    "zh-Hant": "離線"
+  },
+  "hostCardOfflineLastSeen": {
+    "en": "Offline · last seen %1$@",
+    "vi": "Ngoại tuyến · lần cuối %1$@",
+    "ja": "オフライン · 最終確認 %1$@",
+    "zh": "离线 · 上次在线 %1$@",
+    "zh-Hant": "離線 · 上次上線 %1$@"
+  },
+  "hostCardOfflineBody": {
+    "en": "The company Mac isn’t connected right now. Threads stay on the company Mac and aren’t stored on this device while it’s offline.",
+    "vi": "Máy Mac công ty hiện chưa kết nối. Các luồng nằm trên máy Mac công ty và không được lưu trên thiết bị này khi máy ngoại tuyến.",
+    "ja": "会社用 Mac が現在接続されていません。スレッドは会社用 Mac にのみ保存され、オフライン中は端末に残りません。",
+    "zh": "公司 Mac 当前未连接。会话保存在公司 Mac 上，离线期间不会留存在此设备上。",
+    "zh-Hant": "公司 Mac 目前未連線。工作串儲存在公司 Mac 上，離線期間不會留存在此裝置上。"
+  },
+  "hostStatusNeedsUpdate": {
+    "en": "Needs Work update",
+    "vi": "Cần cập nhật Work",
+    "ja": "Work のアップデートが必要",
+    "zh": "需要更新 Work",
+    "zh-Hant": "需要更新 Work"
+  },
+  "hostCardNeedsUpdateBody": {
+    "en": "Atum on the company Mac needs an update before teammates can open shared threads.",
+    "vi": "Atum trên máy Mac công ty cần được cập nhật trước khi đồng đội có thể mở các luồng dùng chung.",
+    "ja": "メンバーが共有スレッドを開くには、会社用 Mac の Atum をアップデートする必要があります。",
+    "zh": "公司 Mac 上的 Atum 需要更新后，团队成员才能打开共享会话。",
+    "zh-Hant": "公司 Mac 上的 Atum 需要更新後，團隊成員才能開啟共享工作串。"
+  },
+  "hostStatusUnavailable": {
+    "en": "Unavailable",
+    "vi": "Không khả dụng",
+    "ja": "利用不可",
+    "zh": "不可用",
+    "zh-Hant": "無法使用"
+  },
+  "hostCardUnavailableBody": {
+    "en": "Couldn’t connect to the company Mac right now. Try refreshing in a moment.",
+    "vi": "Hiện chưa kết nối được với máy Mac công ty. Hãy thử làm mới sau giây lát.",
+    "ja": "現在、会社用 Mac に接続できませんでした。しばらくしてから更新してください。",
+    "zh": "暂时无法连接到公司 Mac。请稍后刷新重试。",
+    "zh-Hant": "暫時無法連線到公司 Mac。請稍後重新整理再試。"
+  },
+  "threadListTitle": {
+    "en": "Threads",
+    "vi": "Các luồng",
+    "ja": "スレッド",
+    "zh": "会话",
+    "zh-Hant": "工作串"
+  },
+  "threadListLoading": {
+    "en": "Loading threads…",
+    "vi": "Đang tải các luồng…",
+    "ja": "スレッドを読み込み中…",
+    "zh": "正在加载会话…",
+    "zh-Hant": "正在載入工作串…"
+  },
+  "threadListEmptyTitle": {
+    "en": "No threads yet",
+    "vi": "Chưa có luồng nào",
+    "ja": "スレッドはまだありません",
+    "zh": "暂无会话",
+    "zh-Hant": "目前沒有工作串"
+  },
+  "threadListEmptyBody": {
+    "en": "Coding threads started on the company Mac for this project will appear here. New threads are started on the host Mac.",
+    "vi": "Các luồng lập trình bắt đầu trên máy Mac công ty cho dự án này sẽ xuất hiện ở đây. Luồng mới được tạo trực tiếp trên máy Mac chủ.",
+    "ja": "このプロジェクト用に会社用 Mac で開始されたコーディングスレッドがここに表示されます。新しいスレッドはホスト Mac で開始します。",
+    "zh": "在公司 Mac 上为此项目启动的编程会话会显示在这里。新会话需在主机 Mac 上发起。",
+    "zh-Hant": "在公司 Mac 上為此專案啟動的程式開發工作串會顯示在這裡。新工作串需在主機 Mac 上發起。"
+  },
+  "threadListLiveBadge": {
+    "en": "Live",
+    "vi": "Trực tiếp",
+    "ja": "ライブ",
+    "zh": "实时",
+    "zh-Hant": "即時"
+  },
+  "threadListRefreshing": {
+    "en": "Updating threads…",
+    "vi": "Đang cập nhật các luồng…",
+    "ja": "スレッドを更新中…",
+    "zh": "正在更新会话…",
+    "zh-Hant": "正在更新工作串…"
+  },
+  "threadListCountOne": {
+    "en": "1 thread",
+    "vi": "1 luồng",
+    "ja": "1 件のスレッド",
+    "zh": "1 个会话",
+    "zh-Hant": "1 個工作串"
+  },
+  "threadListCountMany": {
+    "en": "%1$lld threads",
+    "vi": "%1$lld luồng",
+    "ja": "%1$lld 件のスレッド",
+    "zh": "%1$lld 个会话",
+    "zh-Hant": "%1$lld 個工作串"
+  },
+  "threadListUnavailableTitle": {
+    "en": "Threads are unavailable",
+    "vi": "Các luồng hiện không khả dụng",
+    "ja": "スレッドを利用できません",
+    "zh": "会话暂时不可用",
+    "zh-Hant": "工作串暫時無法使用"
+  },
+  "threadListUnavailableBody": {
+    "en": "Couldn’t load threads from the company Mac right now. Try refreshing in a moment.",
+    "vi": "Hiện chưa tải được các luồng từ máy Mac công ty. Hãy thử làm mới sau giây lát.",
+    "ja": "現在、会社用 Mac からスレッドを読み込めませんでした。しばらくしてから更新してください。",
+    "zh": "暂时无法从公司 Mac 加载会话。请稍后刷新重试。",
+    "zh-Hant": "暫時無法從公司 Mac 載入工作串。請稍後重新整理再試。"
+  },
+  "threadListOfflineTitle": {
+    "en": "Company Mac is offline",
+    "vi": "Máy Mac công ty đang ngoại tuyến",
+    "ja": "会社用 Mac がオフラインです",
+    "zh": "公司 Mac 已离线",
+    "zh-Hant": "公司 Mac 已離線"
+  },
+  "threadListOfflineBody": {
+    "en": "Threads aren’t shown while the company Mac is offline. They’ll appear again once it reconnects.",
+    "vi": "Các luồng không hiển thị khi máy Mac công ty đang ngoại tuyến và sẽ hiện lại ngay khi máy kết nối lại.",
+    "ja": "会社用 Mac がオフラインの間はスレッドを表示できません。再接続すると再び表示されます。",
+    "zh": "公司 Mac 离线时不显示会话。重新连接后将再次显示。",
+    "zh-Hant": "公司 Mac 離線時不顯示工作串。重新連線後將再次顯示。"
+  },
+  "threadListDeniedTitle": {
+    "en": "You can’t view these threads",
+    "vi": "Bạn không thể xem các luồng này",
+    "ja": "これらのスレッドは閲覧できません",
+    "zh": "无法查看这些会话",
+    "zh-Hant": "無法檢視這些工作串"
+  },
+  "threadListDeniedBody": {
+    "en": "Your access to this project’s threads ended or changed. Check with a company owner or admin if you still need access.",
+    "vi": "Quyền truy cập các luồng của dự án này đã kết thúc hoặc thay đổi. Hãy kiểm tra với chủ sở hữu hoặc quản trị viên nếu bạn vẫn cần truy cập.",
+    "ja": "このプロジェクトのスレッドへのアクセス権が終了または変更されました。引き続き必要な場合はオーナーまたは管理者にご確認ください。",
+    "zh": "你对此项目会话的访问权限已结束或变更。如仍需访问，请联系公司所有者或管理员。",
+    "zh-Hant": "你對此專案工作串的存取權限已結束或變更。如仍需存取，請聯絡公司擁有者或管理員。"
+  },
+  "threadDetailLoading": {
+    "en": "Loading thread…",
+    "vi": "Đang tải luồng…",
+    "ja": "スレッドを読み込み中…",
+    "zh": "正在加载会话…",
+    "zh-Hant": "正在載入工作串…"
+  },
+  "threadDetailLiveBadge": {
+    "en": "Live",
+    "vi": "Trực tiếp",
+    "ja": "ライブ",
+    "zh": "实时",
+    "zh-Hant": "即時"
+  },
+  "threadDetailRefreshing": {
+    "en": "Refreshing thread…",
+    "vi": "Đang làm mới luồng…",
+    "ja": "スレッドを更新中…",
+    "zh": "正在刷新会话…",
+    "zh-Hant": "正在重新整理工作串…"
+  },
+  "threadDetailReplacedTitle": {
+    "en": "Thread view refreshed",
+    "vi": "Đã làm mới chế độ xem luồng",
+    "ja": "スレッド表示を更新しました",
+    "zh": "会话视图已更新",
+    "zh-Hant": "工作串檢視已更新"
+  },
+  "threadDetailReplacedBody": {
+    "en": "The connection or your access updated, so this thread was reloaded from the company Mac.",
+    "vi": "Kết nối hoặc quyền truy cập của bạn vừa cập nhật nên luồng này đã được tải lại từ máy Mac công ty.",
+    "ja": "接続または権限が更新されたため、このスレッドを会社用 Mac から再読み込みしました。",
+    "zh": "连接或你的权限已更新，因此已从公司 Mac 重新加载此会话。",
+    "zh-Hant": "連線或你的權限已更新，因此已從公司 Mac 重新載入此工作串。"
+  },
+  "threadDetailPartialBanner": {
+    "en": "Showing recent activity. Some earlier items aren’t shown here.",
+    "vi": "Đang hiển thị hoạt động gần đây. Một số mục trước đó không hiển thị tại đây.",
+    "ja": "最近のアクティビティを表示しています。これ以前の項目の一部はここに表示されません。",
+    "zh": "正在显示近期动态，部分更早的记录未在此展示。",
+    "zh-Hant": "正在顯示近期動態，部分更早的紀錄未在此顯示。"
+  },
+  "threadDetailOfflineTitle": {
+    "en": "Company Mac went offline",
+    "vi": "Máy Mac công ty đã ngoại tuyến",
+    "ja": "会社用 Mac がオフラインになりました",
+    "zh": "公司 Mac 已离线",
+    "zh-Hant": "公司 Mac 已離線"
+  },
+  "threadDetailOfflineBody": {
+    "en": "Live updates paused because the company Mac disconnected. Content stays on the host Mac until it’s back online.",
+    "vi": "Cập nhật trực tiếp tạm dừng do máy Mac công ty bị ngắt kết nối. Nội dung vẫn ở trên máy Mac chủ cho đến khi máy trực tuyến trở lại.",
+    "ja": "会社用 Mac の接続が切れたため、ライブ更新が一時停止されました。再接続するまで内容はホスト Mac に留まります。",
+    "zh": "由于公司 Mac 已断开连接，实时更新已暂停。内容保留在主机 Mac 上，待其重新上线后可继续查看。",
+    "zh-Hant": "由於公司 Mac 已中斷連線，即時更新已暫停。內容保留在主機 Mac 上，待其重新上線後可繼續檢視。"
+  },
+  "threadDetailUnavailableTitle": {
+    "en": "Couldn’t load this thread",
+    "vi": "Không tải được luồng này",
+    "ja": "このスレッドを読み込めませんでした",
+    "zh": "无法加载此会话",
+    "zh-Hant": "無法載入此工作串"
+  },
+  "threadDetailUnavailableBody": {
+    "en": "The company Mac couldn’t be reached for this thread right now. Try refreshing in a moment.",
+    "vi": "Hiện chưa kết nối được tới máy Mac công ty cho luồng này. Hãy thử làm mới sau giây lát.",
+    "ja": "現在、このスレッドについて会社用 Mac に接続できませんでした。しばらくしてから更新してください。",
+    "zh": "暂时无法从公司 Mac 获取此会话。请稍后刷新重试。",
+    "zh-Hant": "暫時無法從公司 Mac 取得此工作串。請稍後重新整理再試。"
+  },
+  "threadHeaderHostOriginHint": {
+    "en": "New threads start on the company Mac.",
+    "vi": "Luồng mới được bắt đầu trên máy Mac công ty.",
+    "ja": "新しいスレッドは会社用 Mac で開始されます。",
+    "zh": "新会话在公司 Mac 上发起。",
+    "zh-Hant": "新工作串在公司 Mac 上發起。"
+  },
+  "threadStatusRunning": {
+    "en": "Running",
+    "vi": "Đang chạy",
+    "ja": "実行中",
+    "zh": "运行中",
+    "zh-Hant": "執行中"
+  },
+  "threadStatusWaiting": {
+    "en": "Waiting",
+    "vi": "Đang chờ",
+    "ja": "待機中",
+    "zh": "等待中",
+    "zh-Hant": "等待中"
+  },
+  "threadStatusCompleted": {
+    "en": "Completed",
+    "vi": "Đã xong",
+    "ja": "完了",
+    "zh": "已完成",
+    "zh-Hant": "已完成"
+  },
+  "threadStatusStopped": {
+    "en": "Stopped",
+    "vi": "Đã dừng",
+    "ja": "停止",
+    "zh": "已停止",
+    "zh-Hant": "已停止"
+  },
+  "threadStatusFailed": {
+    "en": "Failed",
+    "vi": "Thất bại",
+    "ja": "失敗",
+    "zh": "失败",
+    "zh-Hant": "失敗"
+  },
+  "threadWorkedFor": {
+    "en": "Worked for %1$@",
+    "vi": "Đã làm trong %1$@",
+    "ja": "%1$@ 作業しました",
+    "zh": "已处理 %1$@",
+    "zh-Hant": "已處理 %1$@"
+  },
+  "threadMobileViewExpiredBanner": {
+    "en": "View cleared for freshness. Refresh to reload live status from the company Mac.",
+    "vi": "Chế độ xem đã được làm trống để đảm bảo mới nhất. Làm mới để tải lại trạng thái trực tiếp từ máy Mac công ty.",
+    "ja": "最新状態を保つため表示をクリアしました。会社用 Mac からライブ状態を再読み込みするには更新してください。",
+    "zh": "为保持内容最新，已清除此视图。请刷新以从公司 Mac 重新加载实时状态。",
+    "zh-Hant": "為保持內容最新，已清除此檢視。請重新整理以從公司 Mac 重新載入即時狀態。"
+  },
+  "diffSummaryFilesOne": {
+    "en": "1 file changed",
+    "vi": "1 tệp đã thay đổi",
+    "ja": "1 件のファイルを変更",
+    "zh": "更改了 1 个文件",
+    "zh-Hant": "變更了 1 個檔案"
+  },
+  "diffSummaryFilesCount": {
+    "en": "%1$lld files changed",
+    "vi": "%1$lld tệp đã thay đổi",
+    "ja": "%1$lld 件のファイルを変更",
+    "zh": "更改了 %1$lld 个文件",
+    "zh-Hant": "變更了 %1$lld 個檔案"
+  },
+  "diffDesktopOnlyNotice": {
+    "en": "Full code diffs are available on Desktop and on the company Mac.",
+    "vi": "Bản xem thay đổi mã đầy đủ khả dụng trên Desktop và trên máy Mac công ty.",
+    "ja": "完全なコード差分は Desktop および会社用 Mac で確認できます。",
+    "zh": "完整代码差异仅在桌面端和公司 Mac 上提供。",
+    "zh-Hant": "完整程式碼差異僅在桌面版與公司 Mac 上提供。"
+  },
+  "actorYou": {
+    "en": "You",
+    "vi": "Bạn",
+    "ja": "あなた",
+    "zh": "你",
+    "zh-Hant": "你"
+  },
+  "actorSentBy": {
+    "en": "Sent by %1$@",
+    "vi": "Gửi bởi %1$@",
+    "ja": "送信者：%1$@",
+    "zh": "由 %1$@ 发送",
+    "zh-Hant": "由 %1$@ 傳送"
+  },
+  "actorRoleOwner": {
+    "en": "Owner",
+    "vi": "Chủ sở hữu",
+    "ja": "オーナー",
+    "zh": "所有者",
+    "zh-Hant": "擁有者"
+  },
+  "actorRoleAdmin": {
+    "en": "Admin",
+    "vi": "Quản trị viên",
+    "ja": "管理者",
+    "zh": "管理员",
+    "zh-Hant": "管理員"
+  },
+  "actorRoleMember": {
+    "en": "Member",
+    "vi": "Thành viên",
+    "ja": "メンバー",
+    "zh": "成员",
+    "zh-Hant": "成員"
+  },
+  "actorFormerMember": {
+    "en": "Former member",
+    "vi": "Cựu thành viên",
+    "ja": "元メンバー",
+    "zh": "前成员",
+    "zh-Hant": "前成員"
+  },
+  "actorUnknownMember": {
+    "en": "Unknown member",
+    "vi": "Thành viên chưa rõ",
+    "ja": "不明なメンバー",
+    "zh": "未知成员",
+    "zh-Hant": "未知成員"
+  },
+  "actorRosterUnavailableHint": {
+    "en": "Member names couldn’t be loaded right now.",
+    "vi": "Hiện chưa tải được tên các thành viên.",
+    "ja": "現在、メンバー名を読み込めませんでした。",
+    "zh": "暂时无法加载成员姓名。",
+    "zh-Hant": "暫時無法載入成員姓名。"
+  },
+  "requestCardTitle": {
+    "en": "Action waiting for review",
+    "vi": "Thao tác đang chờ xem xét",
+    "ja": "確認待ちの操作",
+    "zh": "等待审核的操作",
+    "zh-Hant": "等待檢視的操作"
+  },
+  "requestQuestionCardTitle": {
+    "en": "Question waiting on company Mac",
+    "vi": "Câu hỏi đang chờ trên máy Mac công ty",
+    "ja": "会社用 Mac で回答待ちの質問",
+    "zh": "等待在公司 Mac 上回答的问题",
+    "zh-Hant": "等待在公司 Mac 上回答的問題"
+  },
+  "requestDenyAction": {
+    "en": "Deny",
+    "vi": "Từ chối",
+    "ja": "拒否",
+    "zh": "拒绝",
+    "zh-Hant": "拒絕"
+  },
+  "requestDenyingAction": {
+    "en": "Denying…",
+    "vi": "Đang từ chối…",
+    "ja": "拒否しています…",
+    "zh": "正在拒绝…",
+    "zh-Hant": "正在拒絕…"
+  },
+  "requestDenyConfirmTitle": {
+    "en": "Deny this request?",
+    "vi": "Từ chối yêu cầu này?",
+    "ja": "このリクエストを拒否しますか？",
+    "zh": "拒绝此请求？",
+    "zh-Hant": "拒絕此請求？"
+  },
+  "requestDenyConfirmBody": {
+    "en": "Denying tells the session not to run this action. To approve it instead, review it directly on the company Mac.",
+    "vi": "Việc từ chối sẽ báo phiên làm việc không thực hiện thao tác này. Nếu muốn phê duyệt, hãy xem trực tiếp trên máy Mac công ty.",
+    "ja": "拒否すると、この操作を実行しないようセッションに伝えられます。承認する場合は、会社用 Mac で直接確認してください。",
+    "zh": "拒绝后，会话将不会执行此操作。如需批准，请直接在公司 Mac 上审核。",
+    "zh-Hant": "拒絕後，工作階段將不會執行此操作。如需核准，請直接在公司 Mac 上檢視。"
+  },
+  "requestDenyConfirmAction": {
+    "en": "Deny request",
+    "vi": "Từ chối yêu cầu",
+    "ja": "リクエストを拒否",
+    "zh": "拒绝请求",
+    "zh-Hant": "拒絕請求"
+  },
+  "requestReviewOnHostBadge": {
+    "en": "Review on host",
+    "vi": "Xem trên máy chủ",
+    "ja": "ホストで確認",
+    "zh": "请在主机上审核",
+    "zh-Hant": "請在主機上檢視"
+  },
+  "requestReviewOnHostNote": {
+    "en": "Approvals and forms are completed on the company Mac. You can deny this request here, or approve it on the host Mac.",
+    "vi": "Phê duyệt và biểu mẫu được thực hiện trên máy Mac công ty. Bạn có thể từ chối yêu cầu này tại đây hoặc phê duyệt trên máy Mac chủ.",
+    "ja": "承認やフォーム入力は会社用 Mac で行います。ここではこのリクエストを拒否でき、承認はホスト Mac 上で行えます。",
+    "zh": "批准和表单填写均在公司 Mac 上完成。你可以在此处拒绝此请求，或在主机 Mac 上批准。",
+    "zh-Hant": "核准與表單填寫均在公司 Mac 上完成。你可以在此處拒絕此請求，或在主機 Mac 上核准。"
+  },
+  "requestQuestionHostOnlyNote": {
+    "en": "Questions and forms are answered directly on the company Mac.",
+    "vi": "Các câu hỏi và biểu mẫu được trả lời trực tiếp trên máy Mac công ty.",
+    "ja": "質問やフォームへの回答は会社用 Mac で直接行います。",
+    "zh": "问题和表单需直接在公司 Mac 上回答。",
+    "zh-Hant": "問題與表單需直接在公司 Mac 上回答。"
+  },
+  "requestReadOnlyBadge": {
+    "en": "Read only",
+    "vi": "Chỉ xem",
+    "ja": "閲覧のみ",
+    "zh": "仅查看",
+    "zh-Hant": "僅檢視"
+  },
+  "requestReadOnlyNote": {
+    "en": "Your current access is read-only. A teammate with reply access can deny this request, or an operator can review it on the company Mac.",
+    "vi": "Quyền hiện tại của bạn là chỉ xem. Đồng đội có quyền trả lời có thể từ chối yêu cầu này, hoặc người thao tác có thể xem trên máy Mac công ty.",
+    "ja": "現在の権限は閲覧のみです。返信権限のあるメンバーがこのリクエストを拒否するか、会社用 Mac で確認できます。",
+    "zh": "你当前为仅查看权限。拥有回复权限的成员可以拒绝此请求，或由人员在公司 Mac 上处理。",
+    "zh-Hant": "你目前為僅檢視權限。擁有回覆權限的成員可以拒絕此請求，或由人員在公司 Mac 上處理。"
+  },
+  "requestStatusRecordedPending": {
+    "en": "Deny recorded · waiting for company Mac",
+    "vi": "Đã ghi nhận từ chối · đang chờ máy Mac công ty",
+    "ja": "拒否を記録しました · 会社用 Mac の応答待ち",
+    "zh": "已记录拒绝 · 等待公司 Mac 接收",
+    "zh-Hant": "已記錄拒絕 · 等待公司 Mac 接收"
+  },
+  "requestStatusDelivered": {
+    "en": "Delivered to company Mac",
+    "vi": "Đã gửi tới máy Mac công ty",
+    "ja": "会社用 Mac に送信済み",
+    "zh": "已送达公司 Mac",
+    "zh-Hant": "已送達公司 Mac"
+  },
+  "requestStatusDeliveryFailed": {
+    "en": "Couldn’t deliver your decision to the company Mac. Check host status and try again.",
+    "vi": "Không gửi được quyết định của bạn tới máy Mac công ty. Kiểm tra trạng thái máy chủ rồi thử lại.",
+    "ja": "会社用 Mac に判断を送信できませんでした。ホストの状態を確認してもう一度お試しください。",
+    "zh": "无法将你的决定送达公司 Mac。请检查主机状态后重试。",
+    "zh-Hant": "無法將你的決定送達公司 Mac。請檢查主機狀態後再試一次。"
+  },
+  "requestStatusDeniedByYou": {
+    "en": "Denied by you",
+    "vi": "Bạn đã từ chối",
+    "ja": "あなたが拒否しました",
+    "zh": "已由你拒绝",
+    "zh-Hant": "已由你拒絕"
+  },
+  "requestStatusDeniedByTeammate": {
+    "en": "Denied by %1$@",
+    "vi": "%1$@ đã từ chối",
+    "ja": "%1$@ が拒否しました",
+    "zh": "已由 %1$@ 拒绝",
+    "zh-Hant": "已由 %1$@ 拒絕"
+  },
+  "requestStatusResolvedByTeammate": {
+    "en": "Resolved by %1$@",
+    "vi": "%1$@ đã xử lý",
+    "ja": "%1$@ が対応しました",
+    "zh": "已由 %1$@ 处理",
+    "zh-Hant": "已由 %1$@ 處理"
+  },
+  "requestStatusResolvedAtHost": {
+    "en": "Resolved on the company Mac",
+    "vi": "Đã xử lý trên máy Mac công ty",
+    "ja": "会社用 Mac で対応済み",
+    "zh": "已在公司 Mac 上处理",
+    "zh-Hant": "已在公司 Mac 上處理"
+  },
+  "requestStatusResolverUnknown": {
+    "en": "Resolved (person unknown)",
+    "vi": "Đã xử lý (không rõ người thực hiện)",
+    "ja": "対応済み（対応者不明）",
+    "zh": "已处理（操作人未知）",
+    "zh-Hant": "已處理（操作人未知）"
+  },
+  "requestStatusExpired": {
+    "en": "Expired",
+    "vi": "Đã hết hạn",
+    "ja": "期限切れ",
+    "zh": "已过期",
+    "zh-Hant": "已過期"
+  },
+  "requestStatusCancelled": {
+    "en": "Cancelled",
+    "vi": "Đã hủy",
+    "ja": "キャンセル済み",
+    "zh": "已取消",
+    "zh-Hant": "已取消"
+  },
+  "requestAlreadyResolvedNotice": {
+    "en": "This request was already resolved.",
+    "vi": "Yêu cầu này đã được xử lý trước đó.",
+    "ja": "このリクエストはすでに処理されています。",
+    "zh": "此请求已被处理。",
+    "zh-Hant": "此請求已被處理。"
+  },
+  "requestOutcomeUnknownNotice": {
+    "en": "Your decision was recorded, but the final result couldn’t be confirmed. Refresh to check the latest status.",
+    "vi": "Quyết định của bạn đã được ghi nhận nhưng chưa xác nhận được kết quả cuối cùng. Hãy làm mới để kiểm tra trạng thái mới nhất.",
+    "ja": "判断は記録されましたが、最終結果を確認できませんでした。最新状態を確認するには更新してください。",
+    "zh": "你的决定已记录，但无法确认最终结果。请刷新以查看最新状态。",
+    "zh-Hant": "你的決定已記錄，但無法確認最終結果。請重新整理以檢視最新狀態。"
+  },
+  "composerPlaceholder": {
+    "en": "Reply to this thread…",
+    "vi": "Trả lời luồng này…",
+    "ja": "このスレッドに返信…",
+    "zh": "回复此会话…",
+    "zh-Hant": "回覆此工作串…"
+  },
+  "composerReadOnlyPlaceholder": {
+    "en": "You have read-only access to this project",
+    "vi": "Bạn chỉ có quyền xem dự án này",
+    "ja": "このプロジェクトは閲覧のみです",
+    "zh": "你对此项目只有查看权限",
+    "zh-Hant": "你對此專案僅有檢視權限"
+  },
+  "composerSendAction": {
+    "en": "Send",
+    "vi": "Gửi",
+    "ja": "送信",
+    "zh": "发送",
+    "zh-Hant": "傳送"
+  },
+  "composerSending": {
+    "en": "Sending…",
+    "vi": "Đang gửi…",
+    "ja": "送信中…",
+    "zh": "正在发送…",
+    "zh-Hant": "正在傳送…"
+  },
+  "composerQueueHint": {
+    "en": "If a run is active, your reply queues for the next turn without interrupting it.",
+    "vi": "Nếu đang có lượt chạy, câu trả lời của bạn sẽ xếp hàng cho lượt tiếp theo mà không làm gián đoạn.",
+    "ja": "実行中の処理がある場合、返信は中断せず次のターン用にキューへ入ります。",
+    "zh": "如果当前有运行中的任务，你的回复会排队等待下一轮处理，不会打断当前任务。",
+    "zh-Hant": "如果目前有執行中的任務，你的回覆會排隊等待下一輪處理，不會中斷目前任務。"
+  },
+  "replyStatusStarted": {
+    "en": "Reply sent · run started",
+    "vi": "Đã gửi trả lời · đã bắt đầu chạy",
+    "ja": "返信を送信しました · 実行を開始",
+    "zh": "回复已发送 · 已开始运行",
+    "zh-Hant": "回覆已傳送 · 已開始執行"
+  },
+  "replyStatusQueuedPosition": {
+    "en": "Queued · position %1$lld",
+    "vi": "Đang xếp hàng · vị trí %1$lld",
+    "ja": "キュー待ち · %1$lld 番目",
+    "zh": "已排队 · 第 %1$lld 位",
+    "zh-Hant": "已排隊 · 第 %1$lld 位"
+  },
+  "replyQueuedBadge": {
+    "en": "Queued",
+    "vi": "Đang xếp hàng",
+    "ja": "キュー待ち",
+    "zh": "排队中",
+    "zh-Hant": "排隊中"
+  },
+  "replyQueuedItemSubtitle": {
+    "en": "Waiting for the current run to finish · position %1$lld",
+    "vi": "Đang chờ lượt chạy hiện tại hoàn tất · vị trí %1$lld",
+    "ja": "現在の実行が完了するのを待っています · %1$lld 番目",
+    "zh": "等待当前运行完成 · 第 %1$lld 位",
+    "zh-Hant": "等待目前執行完成 · 第 %1$lld 位"
+  },
+  "replyErrorQueueFull": {
+    "en": "The reply queue is full (up to 8 queued replies per thread or 3 per person). Wait for a turn to finish and try again.",
+    "vi": "Hàng đợi trả lời đã đầy (tối đa 8 câu trả lời mỗi luồng hoặc 3 mỗi người). Hãy đợi một lượt chạy xong rồi thử lại.",
+    "ja": "返信キューが上限に達しています（スレッドあたり最大 8 件、1 人あたり最大 3 件）。現在のターンが終わってからもう一度お試しください。",
+    "zh": "回复队列已满（每个会话最多排队 8 条，每人最多 3 条）。请等待一轮完成后重试。",
+    "zh-Hant": "回覆佇列已滿（每個工作串最多排隊 8 則，每人最多 3 則）。請等待一輪完成後再試。"
+  },
+  "replyErrorFundingUnavailable": {
+    "en": "Couldn’t send your reply because company Work spending isn’t available right now. Ask an owner or admin to check company funding.",
+    "vi": "Không gửi được câu trả lời vì nguồn chi Work công ty hiện không khả dụng. Hãy nhờ chủ sở hữu hoặc quản trị viên kiểm tra quỹ công ty.",
+    "ja": "現在、会社用 Work の利用枠が使えないため返信を送信できませんでした。オーナーまたは管理者に会社ウォレットをご確認ください。",
+    "zh": "由于公司 Work 资金当前不可用，无法发送回复。请联系所有者或管理员检查公司资金设置。",
+    "zh-Hant": "由於公司 Work 資金目前無法使用，無法傳送回覆。請聯絡擁有者或管理員檢查公司資金設定。"
+  },
+  "replyErrorDailyLimit": {
+    "en": "Couldn’t send your reply because today’s company Work spending limit has been reached.",
+    "vi": "Không gửi được câu trả lời vì hạn mức chi tiêu hằng ngày cho Work công ty hôm nay đã hết.",
+    "ja": "本日の会社用 Work の利用上限に達したため、返信を送信できませんでした。",
+    "zh": "已达到今日公司 Work 的消费上限，无法发送回复。",
+    "zh-Hant": "已達到今日公司 Work 的消費上限，無法傳送回覆。"
+  },
+  "replyErrorPayerStopped": {
+    "en": "Couldn’t send your reply because company spending is currently paused.",
+    "vi": "Không gửi được câu trả lời vì chi tiêu công ty hiện đang tạm dừng.",
+    "ja": "会社の支払いが一時停止されているため、返信を送信できませんでした。",
+    "zh": "公司消费当前已暂停，无法发送回复。",
+    "zh-Hant": "公司消費目前已暫停，無法傳送回覆。"
+  },
+  "replyErrorAuthorityDenied": {
+    "en": "You don’t have permission to reply in this project right now.",
+    "vi": "Bạn hiện không có quyền trả lời trong dự án này.",
+    "ja": "現在このプロジェクトに返信する権限がありません。",
+    "zh": "你当前没有权限在此项目中回复。",
+    "zh-Hant": "你目前沒有權限在此專案中回覆。"
+  },
+  "replyErrorFailedTextKept": {
+    "en": "Couldn’t send your reply. Your text is still in the composer so you can try again.",
+    "vi": "Không gửi được câu trả lời. Nội dung của bạn vẫn còn trong ô soạn thảo để bạn thử gửi lại.",
+    "ja": "返信を送信できませんでした。入力した内容はそのまま残っているため、もう一度お試しください。",
+    "zh": "无法发送你的回复。输入的内容仍保留在输入框中，你可以重试。",
+    "zh-Hant": "無法傳送你的回覆。輸入的內容仍保留在輸入框中，你可以重試。"
+  },
+  "errorRateLimited": {
+    "en": "Too many attempts right now. Wait a moment and try again.",
+    "vi": "Có quá nhiều thao tác cùng lúc. Hãy đợi một lát rồi thử lại.",
+    "ja": "操作が多すぎます。少し待ってからもう一度お試しください。",
+    "zh": "操作过于频繁，请稍后再试。",
+    "zh-Hant": "操作過於頻繁，請稍後再試。"
+  },
+  "errorNetworkOffline": {
+    "en": "You’re offline. Check your internet connection and try again.",
+    "vi": "Bạn đang ngoại tuyến. Kiểm tra kết nối mạng rồi thử lại.",
+    "ja": "オフラインです。インターネット接続を確認してもう一度お試しください。",
+    "zh": "当前处于离线状态。请检查网络连接后重试。",
+    "zh-Hant": "目前處於離線狀態。請檢查網路連線後再試一次。"
+  },
+  "errorUnavailableGeneric": {
+    "en": "Company Work is temporarily unavailable. Try again in a moment.",
+    "vi": "Work công ty tạm thời không khả dụng. Hãy thử lại sau giây lát.",
+    "ja": "会社用 Work は一時的に利用できません。しばらくしてからもう一度お試しください。",
+    "zh": "公司 Work 暂时不可用，请稍后再试。",
+    "zh-Hant": "公司 Work 暫時無法使用，請稍後再試。"
+  },
+  "errorActionUnavailable": {
+    "en": "Couldn’t complete that action right now. Refresh and try again.",
+    "vi": "Hiện chưa hoàn tất được thao tác này. Hãy làm mới rồi thử lại.",
+    "ja": "現在この操作を完了できませんでした。更新してからもう一度お試しください。",
+    "zh": "暂时无法完成此操作，请刷新后重试。",
+    "zh-Hant": "暫時無法完成此操作，請重新整理後再試。"
+  }
+}

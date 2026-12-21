@@ -1,0 +1,107 @@
+{
+  "titleAll": {
+    "en": "Allow your AI plans?",
+    "vi": "Cho phép dùng các gói AI của bạn?",
+    "ja": "AI プランの利用を許可しますか？",
+    "zh": "允许使用你的 AI 套餐？",
+    "zh-Hant": "允許使用你的 AI 方案？"
+  },
+  "titleScheduled": {
+    "en": "Allow scheduled routines to use your AI plans?",
+    "vi": "Cho phép việc định kỳ dùng các gói AI của bạn?",
+    "ja": "定期タスクに AI プランの利用を許可しますか？",
+    "zh": "允许定时任务使用你的 AI 套餐？",
+    "zh-Hant": "允許排程任務使用你的 AI 方案？"
+  },
+  "titlePlanPaused": {
+    "en": "Use %1$@ with your assistants again?",
+    "vi": "Dùng lại %1$@ cho các trợ lý của bạn?",
+    "ja": "アシスタントで %1$@ をまた使いますか？",
+    "zh": "让助手重新使用 %1$@？",
+    "zh-Hant": "讓助理重新使用 %1$@？"
+  },
+  "bodyRoutine": {
+    "en": "A scheduled routine tried to use %1$@ on your Mac. Allow once so your assistants and routines work automatically across all your Macs.",
+    "vi": "Một việc định kỳ vừa thử dùng %1$@ trên máy Mac của bạn. Cho phép một lần để trợ lý và việc định kỳ tự động hoạt động trên mọi máy Mac của bạn.",
+    "ja": "定期タスクが Mac で %1$@ を使おうとしました。一度許可すれば、すべての Mac でアシスタントと定期タスクが自動的に動きます。",
+    "zh": "一个定时任务尝试在你的 Mac 上使用 %1$@。允许一次后，你的助手和定时任务会在你所有的 Mac 上自动运行。",
+    "zh-Hant": "一個排程任務嘗試在你的 Mac 上使用 %1$@。允許一次後，你的助理和排程任務會在你所有的 Mac 上自動運作。"
+  },
+  "bodyChat": {
+    "en": "Your assistant fell back from %1$@ because Mac plan access isn’t enabled yet. Allow once and it will work automatically.",
+    "vi": "Trợ lý của bạn đã trả lời bằng mô hình khác thay cho %1$@ vì quyền dùng gói trên Mac chưa được bật. Cho phép một lần và mọi thứ sẽ tự động hoạt động.",
+    "ja": "Mac のプラン利用がまだ有効になっていないため、アシスタントは %1$@ の代わりに別のモデルで答えました。一度許可すれば、自動的に動きます。",
+    "zh": "由于尚未开启 Mac 套餐访问，你的助手没有使用 %1$@，改用了其他模型。允许一次后即可自动运行。",
+    "zh-Hant": "由於尚未開啟 Mac 方案存取，你的助理沒有使用 %1$@，改用了其他模型。允許一次後即可自動運作。"
+  },
+  "allowAndContinue": {
+    "en": "Allow & Continue",
+    "vi": "Cho phép và tiếp tục",
+    "ja": "許可して続ける",
+    "zh": "允许并继续",
+    "zh-Hant": "允許並繼續"
+  },
+  "allowing": {
+    "en": "Allowing…",
+    "vi": "Đang cho phép…",
+    "ja": "許可しています…",
+    "zh": "正在允许…",
+    "zh-Hant": "正在允許…"
+  },
+  "allowed": {
+    "en": "Allowed — your assistants can use your AI plans now",
+    "vi": "Đã cho phép — trợ lý của bạn có thể dùng các gói AI ngay bây giờ",
+    "ja": "許可しました — アシスタントが AI プランを使えるようになりました",
+    "zh": "已允许 — 你的助手现在可以使用你的 AI 套餐",
+    "zh-Hant": "已允許 — 你的助理現在可以使用你的 AI 方案"
+  },
+  "allowFailed": {
+    "en": "Couldn’t reach Atum — try again",
+    "vi": "Chưa kết nối được tới Atum — hãy thử lại",
+    "ja": "Atum に接続できませんでした — もう一度お試しください",
+    "zh": "无法连接 Atum — 请重试",
+    "zh-Hant": "無法連線到 Atum — 請重試"
+  },
+  "allowOnce": {
+    "en": "Allow once",
+    "vi": "Cho phép",
+    "ja": "許可",
+    "zh": "允许",
+    "zh-Hant": "允許"
+  },
+  "allowedShort": {
+    "en": "Allowed",
+    "vi": "Đã cho phép",
+    "ja": "許可しました",
+    "zh": "已允许",
+    "zh-Hant": "已允許"
+  },
+  "settingsTitle": {
+    "en": "Let assistants use your connected AI plans",
+    "vi": "Cho phép trợ lý dùng các gói AI đã kết nối",
+    "ja": "接続済みの AI プランをアシスタントに使わせる",
+    "zh": "让助手使用你已连接的 AI 套餐",
+    "zh-Hant": "讓助理使用你已連接的 AI 方案"
+  },
+  "settingsSubtitle": {
+    "en": "Works across all your Macs and scheduled routines.",
+    "vi": "Áp dụng trên mọi máy Mac và các việc định kỳ của bạn.",
+    "ja": "すべての Mac と定期タスクで有効です。",
+    "zh": "适用于你所有的 Mac 和定时任务。",
+    "zh-Hant": "適用於你所有的 Mac 和排程任務。"
+  },
+  "settingsReadFailed": {
+    "en": "Couldn’t check AI plan settings",
+    "vi": "Chưa kiểm tra được cài đặt gói AI",
+    "ja": "AI プランの設定を確認できませんでした",
+    "zh": "无法检查 AI 套餐设置",
+    "zh-Hant": "無法檢查 AI 方案設定"
+  },
+  "resume": {
+    "en": "Resume",
+    "vi": "Dùng lại",
+    "ja": "再開",
+    "zh": "恢复",
+    "zh-Hant": "恢復"
+  }
+}

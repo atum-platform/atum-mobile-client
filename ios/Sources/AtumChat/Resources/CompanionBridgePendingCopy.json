@@ -1,0 +1,121 @@
+{
+  "sendMacLink": {
+    "en": "Send Mac link",
+    "vi": "Gửi liên kết tải Mac",
+    "ja": "Mac 用リンクを送る",
+    "zh": "发送 Mac 版链接",
+    "zh-Hant": "傳送 Mac 版連結"
+  },
+  "copyLink": {
+    "en": "Copy link",
+    "vi": "Sao chép liên kết",
+    "ja": "リンクをコピー",
+    "zh": "复制链接",
+    "zh-Hant": "複製連結"
+  },
+  "copiedToast": {
+    "en": "Mac link copied",
+    "vi": "Đã sao chép liên kết tải Mac",
+    "ja": "Mac 用リンクをコピーしました",
+    "zh": "已复制 Mac 版链接",
+    "zh-Hant": "已複製 Mac 版連結"
+  },
+  "shareSubject": {
+    "en": "Get Atum for Mac",
+    "vi": "Tải Atum cho máy Mac",
+    "ja": "Mac 版 Atum を入手",
+    "zh": "获取 Mac 版 Atum",
+    "zh-Hant": "取得 Mac 版 Atum"
+  },
+  "shareMessage": {
+    "en": "Install Atum on your Mac and sign in with the same account to link it with your iPhone.",
+    "vi": "Cài Atum trên máy Mac rồi đăng nhập cùng tài khoản để kết nối với iPhone của bạn.",
+    "ja": "Mac に Atum をインストールし、同じアカウントでサインインすると iPhone と連携できます。",
+    "zh": "在 Mac 上安装 Atum 并登录同一账号，即可与你的 iPhone 关联。",
+    "zh-Hant": "在 Mac 上安裝 Atum 並登入相同帳號，即可與你的 iPhone 連結。"
+  },
+  "a11ySendMacLinkLabel": {
+    "en": "Send Atum for Mac link",
+    "vi": "Gửi liên kết tải Atum cho máy Mac",
+    "ja": "Mac 版 Atum のリンクを送る",
+    "zh": "发送 Mac 版 Atum 链接",
+    "zh-Hant": "傳送 Mac 版 Atum 連結"
+  },
+  "a11ySendMacLinkHint": {
+    "en": "Opens the share sheet to send the download link to your Mac.",
+    "vi": "Mở bảng chia sẻ để gửi liên kết tải sang máy Mac của bạn.",
+    "ja": "共有シートを開いてダウンロードリンクを Mac に送ります。",
+    "zh": "打开共享表单，将下载链接发送到你的 Mac。",
+    "zh-Hant": "開啟分享選單，將下載連結傳送到你的 Mac。"
+  },
+  "a11yCopyLinkLabel": {
+    "en": "Copy Atum for Mac link",
+    "vi": "Sao chép liên kết tải Atum cho máy Mac",
+    "ja": "Mac 版 Atum のリンクをコピー",
+    "zh": "复制 Mac 版 Atum 链接",
+    "zh-Hant": "複製 Mac 版 Atum 連結"
+  },
+  "modelPickerTitle": {
+    "en": "Use your own AI plans with a Mac",
+    "vi": "Dùng gói AI của bạn qua máy Mac",
+    "ja": "Mac で自分の AI プランを使う",
+    "zh": "通过 Mac 使用你自己的 AI 套餐",
+    "zh-Hant": "透過 Mac 使用你自己的 AI 方案"
+  },
+  "modelPickerBody": {
+    "en": "Atum works on your iPhone right away. Install Atum on your Mac to connect Claude, ChatGPT, Antigravity, or OpenCode with your own subscriptions.",
+    "vi": "Bạn có thể dùng Atum ngay trên iPhone. Cài Atum trên máy Mac để kết nối các gói Claude, ChatGPT, Antigravity hoặc OpenCode của riêng bạn.",
+    "ja": "Atum は iPhone ですぐに使えます。Mac に Atum をインストールすると、Claude、ChatGPT、Antigravity、OpenCode の自分のサブスクリプションを接続できます。",
+    "zh": "你可以在 iPhone 上立即使用 Atum。在 Mac 上安装 Atum 后，即可连接你自己的 Claude、ChatGPT、Antigravity 或 OpenCode 订阅。",
+    "zh-Hant": "你可以在 iPhone 上立即使用 Atum。在 Mac 上安裝 Atum 後，即可連接你自己的 Claude、ChatGPT、Antigravity 或 OpenCode 訂閱。"
+  },
+  "modelPickerPlanBody": {
+    "en": "Connect %1$@ in Atum on your Mac, signed in to the same account. Once linked, its models appear here automatically.",
+    "vi": "Kết nối %1$@ trong Atum trên máy Mac bằng cùng tài khoản. Khi đã liên kết, các mô hình sẽ tự động hiện ngay tại đây.",
+    "ja": "同じアカウントでサインインした Mac の Atum で %1$@ を接続してください。連携されると、モデルがここに自動で表示されます。",
+    "zh": "请在使用同一账号登录的 Mac 版 Atum 中连接 %1$@。关联后，相应模型会自动显示在这里。",
+    "zh-Hant": "請在使用相同帳號登入的 Mac 版 Atum 中連接 %1$@。連結後，對應模型會自動顯示在這裡。"
+  },
+  "routinesTitle": {
+    "en": "Link a Mac to run routines on a schedule",
+    "vi": "Liên kết máy Mac để chạy việc định kỳ theo lịch",
+    "ja": "Mac を連携して定期タスクを実行",
+    "zh": "关联 Mac 以按计划运行定时任务",
+    "zh-Hant": "連結 Mac 以按排程執行排程任務"
+  },
+  "routinesBody": {
+    "en": "Scheduled routines run using a personal AI plan linked through your Mac. Send yourself the Mac app link to connect a plan and turn routines on.",
+    "vi": "Việc định kỳ chạy theo lịch cần một gói AI cá nhân đã kết nối qua máy Mac. Gửi liên kết tải cho Mac để kết nối gói của bạn và bật lịch chạy tự động.",
+    "ja": "定期タスクは Mac に連携された個人の AI プランで実行されます。Mac 用リンクを自分に送ってプランを接続し、定期タスクをオンにしてください。",
+    "zh": "定时任务需要使用通过 Mac 关联的个人 AI 套餐运行。把 Mac 版链接发给自己，连接套餐后即可开启定时任务。",
+    "zh-Hant": "排程任務需要使用透過 Mac 連結的個人 AI 方案執行。將 Mac 版連結傳給自己，連接方案後即可開啟排程任務。"
+  },
+  "workActionTitle": {
+    "en": "This needs Atum on your Mac",
+    "vi": "Việc này cần Atum trên máy Mac",
+    "ja": "この操作には Mac 版 Atum が必要です",
+    "zh": "此操作需要 Mac 版 Atum",
+    "zh-Hant": "此操作需要 Mac 版 Atum"
+  },
+  "workActionBody": {
+    "en": "Atom can work with files and apps on your Mac once it’s linked. Install Atum on your Mac and sign in to this account to continue.",
+    "vi": "Atom có thể làm việc với tệp và ứng dụng trên máy Mac sau khi kết nối. Cài Atum trên máy Mac rồi đăng nhập tài khoản này để tiếp tục.",
+    "ja": "Mac を連携すると、Atom が Mac 上のファイルやアプリを扱えるようになります。Mac に Atum をインストールし、このアカウントでサインインして続けてください。",
+    "zh": "关联 Mac 后，Atom 即可协助处理 Mac 上的文件和应用。在 Mac 上安装 Atum 并登录此账号以继续。",
+    "zh-Hant": "連結 Mac 後，Atom 即可協助處理 Mac 上的檔案與應用程式。在 Mac 上安裝 Atum 並登入此帳號以繼續。"
+  },
+  "firstWinTitle": {
+    "en": "Use Atum on your Mac too",
+    "vi": "Dùng thêm Atum trên máy Mac",
+    "ja": "Mac でも Atum を使う",
+    "zh": "也在 Mac 上使用 Atum",
+    "zh-Hant": "也在 Mac 上使用 Atum"
+  },
+  "firstWinBody": {
+    "en": "Link your Mac to use your own AI plans, run scheduled routines, and let Atom help with files and apps on your computer.",
+    "vi": "Kết nối máy Mac để dùng gói AI của riêng bạn, chạy việc định kỳ và để Atom hỗ trợ với tệp và ứng dụng trên máy tính.",
+    "ja": "Mac を連携すると、自分の AI プランを使ったり、定期タスクを実行したり、パソコン上のファイルやアプリを Atom に任せたりできます。",
+    "zh": "关联你的 Mac 后，你可以使用自己的 AI 套餐、运行定时任务，并让 Atom 协助处理电脑上的文件和应用。",
+    "zh-Hant": "連結你的 Mac 後，你可以使用自己的 AI 方案、執行排程任務，並讓 Atom 協助處理電腦上的檔案與應用程式。"
+  }
+}
