@@ -51,12 +51,12 @@ public enum ContactAssistantInitiatorCopy {
     public static let locales = ContactsDiscoveryReachPendingCopy.locales
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "ContactAssistantInitiatorCopy", bundle: .module
+        named: "ContactAssistantInitiatorCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 
     public static func template(_ key: Key, locale: String) -> String {
         let code = normalized(locale)
-        return tables[code]?[key] ?? tables["en"]![key]!
+        return tables[code]?[key] ?? tables["en"]?[key] ?? key.rawValue
     }
 
     public static func text(_ key: Key, locale: String, arguments: [Argument] = []) -> String {

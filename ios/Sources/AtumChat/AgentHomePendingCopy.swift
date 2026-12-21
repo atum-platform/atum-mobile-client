@@ -35,7 +35,7 @@ public enum AgentHomePendingCopy {
     }
 
     private static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "AgentHomePendingCopy", bundle: .module
+        named: "AgentHomePendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 
     public static let locales = ["en", "ja", "vi", "zh", "zh-Hant"]

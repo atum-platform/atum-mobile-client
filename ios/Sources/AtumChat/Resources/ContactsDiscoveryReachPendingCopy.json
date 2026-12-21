@@ -685,13 +685,6 @@
     "zh": "每位联系人上限不能高于每月总上限。",
     "zh-Hant": "每位聯絡人上限不能高於每月總上限。"
   },
-  "reachErrorFundingRequired": {
-    "en": "Add prepaid Protons to your wallet before letting saved contacts message your assistant.",
-    "vi": "Thêm Proton trả trước vào ví trước khi cho phép liên hệ đã lưu nhắn tin cho trợ lý.",
-    "ja": "保存済みの連絡先からのメッセージを許可する前に、ウォレットへプリペイドの Proton を追加してください。",
-    "zh": "允许已保存的联系人给助手发消息前，请先向钱包充值预付 Proton。",
-    "zh-Hant": "允許已儲存的聯絡人傳訊息給助理前，請先為錢包加值預付 Proton。"
-  },
   "reachErrorPaymentSelectionRequired": {
     "en": "Switch this assistant to prepaid Protons before turning on contact reachability.",
     "vi": "Chuyển trợ lý này sang dùng Proton trả trước trước khi bật quyền liên hệ với trợ lý.",

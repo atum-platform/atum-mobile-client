@@ -48,7 +48,7 @@ public enum AppBotNoticePendingCopy {
 
     /// `%1$@` is the app's display name, as in the export.
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "AppBotNoticePendingCopy", bundle: .module
+        named: "AppBotNoticePendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 
     /// The locked template in `locale` (any spelling; English for a locale

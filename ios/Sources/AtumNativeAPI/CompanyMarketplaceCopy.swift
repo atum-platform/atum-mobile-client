@@ -58,6 +58,6 @@ public enum CompanyMarketplaceCopy {
     }
 
     public static let tables: [Key: [String: String]] = AtumCopyTable.load(
-        named: "CompanyMarketplaceCopy", bundle: .module
+        named: "CompanyMarketplaceCopy", bundle: AtumCopyTable.nativeAPIBundle
     ).byKey()
 }

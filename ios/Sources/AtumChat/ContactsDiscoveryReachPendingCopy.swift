@@ -293,8 +293,16 @@ public enum ContactsDiscoveryReachPendingCopy {
     public static let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "ContactsDiscoveryReachPendingCopy", bundle: .module
-    ).byLocale()
+        named: "ContactsDiscoveryReachPendingCopy", bundle: AtumCopyTable.resourceBundle
+    ).byLocale(including: [
+        .reachErrorFundingRequired: [
+            "en": "Add prepaid Protons to your wallet before letting saved contacts message your assistant.",
+            "vi": "Thêm Proton trả trước vào ví trước khi cho phép liên hệ đã lưu nhắn tin cho trợ lý.",
+            "ja": "保存済みの連絡先からのメッセージを許可する前に、ウォレットへプリペイドの Proton を追加してください。",
+            "zh": "允许已保存的联系人给助手发消息前，请先向钱包充值预付 Proton。",
+            "zh-Hant": "允許已儲存的聯絡人傳訊息給助理前，請先為錢包加值預付 Proton。",
+        ],
+    ])
 
     /// The pending template in `locale` (any spelling; English for an unsupported locale).
     /// Positional tokens remain intact; see `format(_:arguments:)`.

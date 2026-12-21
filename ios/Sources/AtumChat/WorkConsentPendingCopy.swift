@@ -83,7 +83,7 @@ public enum WorkConsentPendingCopy {
     }
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "WorkConsentPendingCopy", bundle: .module
+        named: "WorkConsentPendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 }
 

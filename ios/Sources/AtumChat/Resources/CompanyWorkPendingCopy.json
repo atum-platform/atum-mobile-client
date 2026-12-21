@@ -545,20 +545,6 @@
     "zh": "正在显示近期动态，部分更早的记录未在此展示。",
     "zh-Hant": "正在顯示近期動態，部分更早的紀錄未在此顯示。"
   },
-  "threadDetailWithdrawnTitle": {
-    "en": "Thread is no longer available",
-    "vi": "Luồng không còn khả dụng",
-    "ja": "このスレッドは利用できなくなりました",
-    "zh": "会话已不可用",
-    "zh-Hant": "工作串已無法使用"
-  },
-  "threadDetailWithdrawnBody": {
-    "en": "This thread was hidden, closed, or your access changed, so its contents were cleared from this screen.",
-    "vi": "Luồng này đã bị ẩn, đóng lại hoặc quyền truy cập của bạn đã thay đổi nên nội dung đã được xóa khỏi màn hình này.",
-    "ja": "このスレッドは非表示または終了になったか、アクセス権が変更されたため、画面から内容を消去しました。",
-    "zh": "此会话已被隐藏、关闭，或你的访问权限已变更，因此已清除当前屏幕中的内容。",
-    "zh-Hant": "此工作串已被隱藏、關閉，或你的存取權限已變更，因此已清除目前畫面中的內容。"
-  },
   "threadDetailOfflineTitle": {
     "en": "Company Mac went offline",
     "vi": "Máy Mac công ty đã ngoại tuyến",
@@ -950,20 +936,6 @@
     "ja": "現在の実行が完了するのを待っています · %1$lld 番目",
     "zh": "等待当前运行完成 · 第 %1$lld 位",
     "zh-Hant": "等待目前執行完成 · 第 %1$lld 位"
-  },
-  "replyStatusWithdrawnTitle": {
-    "en": "Withdrawn before start",
-    "vi": "Đã rút lại trước khi chạy",
-    "ja": "開始前に取り消されました",
-    "zh": "启动前已撤回",
-    "zh-Hant": "啟動前已撤回"
-  },
-  "replyStatusWithdrawnBody": {
-    "en": "This queued reply was cancelled before it started because access, funding, or host status changed.",
-    "vi": "Câu trả lời xếp hàng này đã bị hủy trước khi chạy do quyền truy cập, nguồn chi hoặc trạng thái máy chủ thay đổi.",
-    "ja": "権限、残高・上限、またはホストの状態が変わったため、このキュー待ちの返信は開始前に取り消されました。",
-    "zh": "由于权限、资金或主机状态发生变化，这条排队中的回复在启动前已被取消。",
-    "zh-Hant": "由於權限、資金或主機狀態發生變化，這則排隊中的回覆在啟動前已被取消。"
   },
   "replyErrorQueueFull": {
     "en": "The reply queue is full (up to 8 queued replies per thread or 3 per person). Wait for a turn to finish and try again.",

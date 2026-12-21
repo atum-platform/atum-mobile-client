@@ -158,7 +158,7 @@ public enum ChatMemoryPendingCopy {
     public static let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "ChatMemoryPendingCopy", bundle: .module
+        named: "ChatMemoryPendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 
     /// The pending value in `locale` (any spelling; English for a locale

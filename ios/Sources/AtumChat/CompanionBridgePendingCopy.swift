@@ -61,6 +61,6 @@ public enum CompanionBridgePendingCopy {
     }
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "CompanionBridgePendingCopy", bundle: .module
+        named: "CompanionBridgePendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 }

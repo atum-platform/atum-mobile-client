@@ -53,6 +53,6 @@ public enum CompanyWorkspaceThemeCopy {
     }
 
     public static let tables: [Key: [String: String]] = AtumCopyTable.load(
-        named: "CompanyWorkspaceThemeCopy", bundle: .module
+        named: "CompanyWorkspaceThemeCopy", bundle: AtumCopyTable.nativeAPIBundle
     ).byKey()
 }

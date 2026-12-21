@@ -73,6 +73,10 @@ final class AtumCopyTableTests: XCTestCase {
     }
 
     func testMissingOrMalformedResourceDegradesGracefully() {
+        let absent = AtumCopyTable.findBundle("DoesNotExistAtAll")
+        XCTAssertNil(absent)
+        XCTAssertTrue(AtumCopyTable.load(named: "WorkPendingCopy", bundle: absent).entries.isEmpty)
+
         let missing = AtumCopyTable.load(named: "DoesNotExistAtAll", bundle: AtumCopyTable.resourceBundle)
         XCTAssertTrue(missing.entries.isEmpty)
         XCTAssertEqual(missing.text("any.key", locale: "en"), "any.key")
@@ -84,7 +88,10 @@ final class AtumCopyTableTests: XCTestCase {
 
     func testBundledAtumChatTablesAreSendableAndThreadSafeUnderConcurrentReads() async {
         let table = AtumCopyTable.load(named: "WorkPendingCopy", bundle: AtumCopyTable.resourceBundle)
-        XCTAssertEqual(table.entries.count, WorkPendingCopy.Key.allCases.count)
+        XCTAssertNotNil(table.entries[WorkPendingCopy.Key.groupNeedsYou.rawValue])
+        for locale in WorkPendingCopy.locales {
+            XCTAssertEqual(WorkPendingCopy.tables[locale]?.count, WorkPendingCopy.Key.allCases.count)
+        }
 
         let results = await withTaskGroup(of: String.self, returning: [String].self) { group in
             for locale in ["en", "vi", "ja", "zh-Hans", "zh_TW", "fr"] {

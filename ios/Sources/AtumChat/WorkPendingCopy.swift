@@ -330,6 +330,21 @@ public enum WorkPendingCopy {
     }
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "WorkPendingCopy", bundle: .module
-    ).byLocale()
+        named: "WorkPendingCopy", bundle: AtumCopyTable.resourceBundle
+    ).byLocale(including: [
+        .detailWithdrawnTitle: [
+            "en": "Thread no longer available",
+            "vi": "Luồng này không còn khả dụng",
+            "ja": "このスレッドは表示できません",
+            "zh": "此会话已不可用",
+            "zh-Hant": "此工作串已無法使用",
+        ],
+        .detailWithdrawnBody: [
+            "en": "This thread was hidden, moved, or turned off for iPhone on your Mac.",
+            "vi": "Luồng này đã bị ẩn, di chuyển hoặc tắt chia sẻ với iPhone trên máy Mac.",
+            "ja": "このスレッドは Mac 上で非表示・移動されたか、iPhone への共有がオフになりました。",
+            "zh": "此会话已在 Mac 上被隐藏、移动，或关闭了对 iPhone 的共享。",
+            "zh-Hant": "此工作串已在 Mac 上被隱藏、移動，或關閉了對 iPhone 的分享。",
+        ],
+    ])
 }

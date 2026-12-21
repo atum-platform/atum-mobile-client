@@ -106,8 +106,16 @@ public enum AppleSourcesPendingCopy {
     public static let sourceToken = "%1$@"
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "AppleSourcesPendingCopy", bundle: .module
-    ).byLocale()
+        named: "AppleSourcesPendingCopy", bundle: AtumCopyTable.resourceBundle
+    ).byLocale(including: [
+        .consentWithdraw: [
+            "en": "Turn this off anytime in Settings › Connections. You can also manage access in iOS Settings.",
+            "vi": "Tắt bất cứ lúc nào trong Cài đặt › Kết nối. Bạn cũng có thể quản lý quyền truy cập trong Cài đặt iOS.",
+            "ja": "設定 › 接続からいつでもオフにできます。iOS の設定でもアクセスを管理できます。",
+            "zh": "随时可在“设置 › 连接”中关闭，也可以在 iOS 设置中管理访问权限。",
+            "zh-Hant": "隨時可在「設定 › 連接」中關閉，也可以在 iOS 設定中管理存取權限。",
+        ],
+    ])
 
     /// Section A: the three iOS permission purpose strings
     /// (`src.matrix.mobile-copy.mobilePhoneCopy.{calendarsFullAccessUsage,

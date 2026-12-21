@@ -36,7 +36,7 @@ public enum AIConsentPendingCopy {
     public static let locales = ["en", "ja", "vi", "zh", "zh-Hant"]
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "AIConsentPendingCopy", bundle: .module
+        named: "AIConsentPendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 
     /// The pending value in `locale` (English for a locale without a table).

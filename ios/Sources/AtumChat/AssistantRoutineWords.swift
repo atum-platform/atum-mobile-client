@@ -35,7 +35,7 @@ public enum AssistantRoutinePolishCopy {
     public static let locales = ["en", "ja", "vi", "zh", "zh-Hant"]
 
     private static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "AssistantRoutinePolishCopy", bundle: .module
+        named: "AssistantRoutinePolishCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 
     /// The pending value in `locale` (English for a locale without a table),

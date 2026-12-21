@@ -76,6 +76,6 @@ public enum PhoneApprovalPendingCopy {
     ]
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "PhoneApprovalPendingCopy", bundle: .module
+        named: "PhoneApprovalPendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 }

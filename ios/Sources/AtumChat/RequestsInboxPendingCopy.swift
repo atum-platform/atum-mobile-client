@@ -50,6 +50,6 @@ public enum RequestsInboxPendingCopy {
     }
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "RequestsInboxPendingCopy", bundle: .module
+        named: "RequestsInboxPendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 }

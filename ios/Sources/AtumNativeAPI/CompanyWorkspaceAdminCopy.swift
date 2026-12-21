@@ -39,6 +39,6 @@ public enum CompanyWorkspaceAdminCopy {
     }
 
     public static let tables: [Key: [String: String]] = AtumCopyTable.load(
-        named: "CompanyWorkspaceAdminCopy", bundle: .module
+        named: "CompanyWorkspaceAdminCopy", bundle: AtumCopyTable.nativeAPIBundle
     ).byKey()
 }

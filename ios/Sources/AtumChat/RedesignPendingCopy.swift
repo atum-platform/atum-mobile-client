@@ -125,6 +125,6 @@ public enum RedesignPendingCopy {
     }
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "RedesignPendingCopy", bundle: .module
+        named: "RedesignPendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 }

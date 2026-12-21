@@ -83,7 +83,7 @@ public enum DriveCreatePendingCopy {
     }
 
     private static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "DriveCreatePendingCopy", bundle: .module
+        named: "DriveCreatePendingCopy", bundle: AtumCopyTable.nativeAPIBundle
     ).byLocale()
 
     /// Resolves `key` for `locale`, checking `exportLookup` first and falling
@@ -100,7 +100,7 @@ public enum DriveCreatePendingCopy {
             rawTemplate = exported
         } else {
             let resolvedLocale = normalizeLocale(locale)
-            rawTemplate = tables[resolvedLocale]?[key] ?? tables["en"]![key]!
+            rawTemplate = tables[resolvedLocale]?[key] ?? tables["en"]?[key] ?? key.rawValue
         }
         let normalized = rawTemplate.precomposedStringWithCanonicalMapping
         guard !replacements.isEmpty else { return normalized }
@@ -143,7 +143,7 @@ public enum DriveCreatePendingCopy {
     /// Raw NFC-normalized fallback template for `key` in `locale` without interpolation.
     public static func fallbackTemplate(_ key: Key, locale: String) -> String {
         let resolvedLocale = normalizeLocale(locale)
-        return (tables[resolvedLocale]?[key] ?? tables["en"]![key]!).precomposedStringWithCanonicalMapping
+        return (tables[resolvedLocale]?[key] ?? tables["en"]?[key] ?? key.rawValue).precomposedStringWithCanonicalMapping
     }
 
     /// Single-pass `{placeholder}` interpolation so replacement values are never re-scanned.

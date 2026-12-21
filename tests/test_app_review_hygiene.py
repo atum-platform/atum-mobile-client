@@ -428,6 +428,16 @@ class AppReviewBundleVerifierSelfTests(unittest.TestCase):
     def setUpClass(cls):
         cls.verifier = load_bundle_verifier()
 
+    def test_spm_copy_bundles_add_no_app_review_hits(self):
+        with tempfile.TemporaryDirectory(prefix="app-review-copy-") as tmp:
+            app = Path(tmp) / "AtumMobile.app"
+            for bundle, _ in self.verifier.OUR_EXECUTABLE_BUNDLES:
+                for target in ("AtumChat", "AtumNativeAPI"):
+                    resources = ROOT / "ios/Sources" / target / "Resources"
+                    self.assertTrue(any(resources.glob("*.json")))
+                    shutil.copytree(resources, Path(tmp) / bundle / f"AtumDesign_{target}.bundle")
+            self.assertEqual(self.verifier.scan(app), ([], {"ours": {}, "frameworks": {}}))
+
     @unittest.skipUnless(shutil.which("plutil"), "plutil requires macOS")
     def test_utf16_openstep_strings_file_is_scanned_and_corrupt_fails_closed(self):
         with tempfile.TemporaryDirectory(prefix="app-review-strings-") as tmp:

@@ -160,13 +160,6 @@
     "zh": "仅在你打开这台 iPhone 上的 Atum 并提问时使用，绝不用于定时任务。",
     "zh-Hant": "僅在你開啟這台 iPhone 上的 Atum 並提問時使用，絕不用於排程任務。"
   },
-  "consent.withdraw": {
-    "en": "Turn this off anytime in Settings › Connections. You can also manage access in iOS Settings.",
-    "vi": "Tắt bất cứ lúc nào trong Cài đặt › Kết nối. Bạn cũng có thể quản lý quyền truy cập trong Cài đặt iOS.",
-    "ja": "設定 › 接続からいつでもオフにできます。iOS の設定でもアクセスを管理できます。",
-    "zh": "随时可在“设置 › 连接”中关闭，也可以在 iOS 设置中管理访问权限。",
-    "zh-Hant": "隨時可在「設定 › 連接」中關閉，也可以在 iOS 設定中管理存取權限。"
-  },
   "consent.allow": {
     "en": "Allow",
     "vi": "Cho phép",
