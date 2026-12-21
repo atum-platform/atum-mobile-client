@@ -22,13 +22,13 @@ public struct MatrixStoreDirectory: Sendable {
         throw MatrixCustodyFailure.storageUnavailable
         #endif
     }
-    init(root: URL) {
+    package init(root: URL) {
         self.root = root
         validatesPlatformProtection = true
     }
     #if DEBUG
     /// Unsigned simulator fixtures still exercise the real directory moves.
-    init(testRoot: URL) {
+    package init(testRoot: URL) {
         root = testRoot
         validatesPlatformProtection = false
     }
@@ -95,7 +95,7 @@ public struct MatrixStoreDirectory: Sendable {
         } catch { throw MatrixCustodyFailure.recoveryRequired }
     }
 
-    func quarantineForSignOut(generation: UUID, transactionID: UUID) throws {
+    package func quarantineForSignOut(generation: UUID, transactionID: UUID) throws {
         do {
             let active = location(generation)
             let target = signOutLocation(transactionID)
@@ -119,7 +119,7 @@ public struct MatrixStoreDirectory: Sendable {
         catch { throw MatrixCustodyFailure.storageUnavailable }
     }
 
-    func restoreAfterFailedSignOut(generation: UUID, transactionID: UUID) throws {
+    package func restoreAfterFailedSignOut(generation: UUID, transactionID: UUID) throws {
         do {
             let active = location(generation)
             let source = signOutLocation(transactionID)
@@ -138,7 +138,7 @@ public struct MatrixStoreDirectory: Sendable {
         catch { throw MatrixCustodyFailure.storageUnavailable }
     }
 
-    func purgeSignOutQuarantine(transactionID: UUID) throws {
+    package func purgeSignOutQuarantine(transactionID: UUID) throws {
         do {
             let target = signOutLocation(transactionID)
             guard FileManager.default.fileExists(atPath: target.path) else { return }
@@ -149,7 +149,7 @@ public struct MatrixStoreDirectory: Sendable {
         } catch { throw MatrixCustodyFailure.storageUnavailable }
     }
 
-    func hasActiveStore(generation: UUID) -> Bool {
+    package func hasActiveStore(generation: UUID) -> Bool {
         FileManager.default.fileExists(atPath: location(generation).path)
     }
 

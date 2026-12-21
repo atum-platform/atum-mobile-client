@@ -1,6 +1,6 @@
 import XCTest
 import UserNotifications
-import AtumChat
+import AtumExtensionCore
 import MatrixRustSDK
 
 final class NotificationServiceTests: XCTestCase {

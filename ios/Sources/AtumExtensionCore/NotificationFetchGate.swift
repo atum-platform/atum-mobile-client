@@ -14,8 +14,8 @@ public actor NotificationFetchGate {
 
     public init(maxWaiters: Int = 4) { self.maxWaiters = maxWaiters }
 
-    var waitingCount: Int { waiters.count }
-    var isBusy: Bool { busy }
+    package var waitingCount: Int { waiters.count }
+    package var isBusy: Bool { busy }
 
     public func run<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
         try await acquire()

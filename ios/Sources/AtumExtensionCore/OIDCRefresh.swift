@@ -10,7 +10,7 @@ public struct MatrixBearerRejection: Sendable {
         digest = SHA256.hash(data: Data(accessToken.utf8))
     }
 
-    func matches(_ accessToken: String) -> Bool {
+    package func matches(_ accessToken: String) -> Bool {
         digest == Self(accessToken: accessToken).digest
     }
 }
@@ -47,7 +47,7 @@ public struct OIDCRefreshFailure: Error, Equatable, Sendable {
     public let oauthCode: OAuthCode?
     public let retryAfterSeconds: Int?
 
-    init(_ dispatch: Dispatch, stage: Stage = .token, status: Int? = nil,
+    package init(_ dispatch: Dispatch, stage: Stage = .token, status: Int? = nil,
          oauthCode: OAuthCode? = nil, retryAfterSeconds: Int? = nil) {
         self.dispatch = dispatch
         self.stage = stage
@@ -57,7 +57,7 @@ public struct OIDCRefreshFailure: Error, Equatable, Sendable {
     }
 
     public var refusesGrant: Bool { stage == .token && status == 400 && oauthCode == .invalidGrant }
-    var canRecoverLostResponse: Bool {
+    package var canRecoverLostResponse: Bool {
         stage == .jwks || dispatch == .uncertain || (status.map { (400...599).contains($0) } == true && !refusesGrant)
     }
 }
@@ -110,8 +110,22 @@ public struct OIDCStoredGrant: Codable, Sendable, Equatable, CustomStringConvert
     public let attempt: UUID?
     /// Present only when a lost MAS response can be recovered. Older spending
     /// records and a proven refusal have no replay authority.
-    var retryAt: Date? = nil
-    var canResumeRefresh: Bool { phase == .ready || retryAt != nil }
+    package var retryAt: Date? = nil
+    package var canResumeRefresh: Bool { phase == .ready || retryAt != nil }
+    package init(generation: UUID, issuer: String, clientID: String, subject: String,
+                 accessToken: String, refreshToken: String, expiresAt: Date,
+                 phase: Phase, attempt: UUID?, retryAt: Date? = nil) {
+        self.generation = generation
+        self.issuer = issuer
+        self.clientID = clientID
+        self.subject = subject
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.expiresAt = expiresAt
+        self.phase = phase
+        self.attempt = attempt
+        self.retryAt = retryAt
+    }
     public var description: String { "OIDCStoredGrant(<secrets redacted>)" }
     public var debugDescription: String { description }
 }
@@ -177,32 +191,12 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
         initialResponse = grant.response
     }
 
-    public convenience init(resuming resume: OIDCDomainResume) throws {
-        try self.init(store: resume.store, metadata: resume.metadata, record: resume.record, expectedScope: "openid")
-    }
-
-    init(store: any OIDCGrantStore, metadata: MASMetadata, record: OIDCStoredGrant, expectedScope: String) throws {
+    package init(store: any OIDCGrantStore, metadata: MASMetadata, record: OIDCStoredGrant, expectedScope: String) throws {
         guard try store.load() == record, record.canResumeRefresh else {
             throw OIDCGrantFailure.reauthenticationRequired
         }
         self.store = store; self.metadata = metadata; generation = record.generation
         clientID = record.clientID; subject = record.subject; self.expectedScope = expectedScope
-        initialResponse = nil
-    }
-
-    public init(resuming resume: OIDCDriveResume) throws {
-        guard let record = try resume.store.load(), record == resume.record,
-              record.phase == .ready, record.clientID == MASPublicClients.drive,
-              record.issuer == resume.metadata.issuer,
-              record.subject == resume.account.subject else {
-            throw OIDCGrantFailure.reauthenticationRequired
-        }
-        store = resume.store
-        metadata = resume.metadata
-        generation = record.generation
-        clientID = record.clientID
-        subject = record.subject
-        expectedScope = "openid"
         initialResponse = nil
     }
 
@@ -231,7 +225,7 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
         catch { throw OIDCGrantFailure.storageUnavailable }
     }
 
-    func initialRecord(now: Date) throws -> OIDCStoredGrant {
+    package func initialRecord(now: Date) throws -> OIDCStoredGrant {
         guard let response = initialResponse, let refreshToken = response.refreshToken else {
             throw OIDCGrantFailure.invalidIdentity
         }
@@ -350,7 +344,7 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
         return updated.accessToken
     }
 
-    static func request(metadata: MASMetadata, clientID: String, token: String) -> URLRequest {
+    package static func request(metadata: MASMetadata, clientID: String, token: String) -> URLRequest {
         var request = URLRequest(url: metadata.tokenEndpoint)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")

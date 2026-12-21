@@ -9,10 +9,10 @@ public enum MatrixCustodyFailure: Error, Equatable {
 /// verified grant response, so callers cannot substitute a different token pair.
 public struct MatrixAuthenticatedDevice: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public static let homeserver = "https://chat.atumplatform.com/"
-    static let whoamiURL = URL(string: homeserver + "_matrix/client/v3/account/whoami")!
-    let grant: OIDCVerifiedGrant
+    package static let whoamiURL = URL(string: homeserver + "_matrix/client/v3/account/whoami")!
+    package let grant: OIDCVerifiedGrant
     public let userID, deviceID: String
-    static func delivered(_ data: Data, grant: OIDCVerifiedGrant, requested: String) throws -> Self {
+    package static func delivered(_ data: Data, grant: OIDCVerifiedGrant, requested: String) throws -> Self {
         do {
             let payload = try NativeAPI.decode(Whoami.self, from: data)
             guard payload.device == requested, grant.requestedDeviceID == requested else { throw OIDCFailure.deviceMismatch }
@@ -20,7 +20,7 @@ public struct MatrixAuthenticatedDevice: Sendable, CustomStringConvertible, Cust
         } catch let error as OIDCFailure { throw error }
         catch { throw MatrixCustodyFailure.invalidIdentity }
     }
-    static func verifySDKWhoami(_ data: Data, session: MatrixStoredSession) throws {
+    package static func verifySDKWhoami(_ data: Data, session: MatrixStoredSession) throws {
         let payload = try NativeAPI.decode(Whoami.self, from: data)
         guard payload.user == session.userID, payload.device == session.deviceID else {
             throw MatrixSDKBindingFailure.mismatch
@@ -48,6 +48,16 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     public let userID, deviceID, homeserver, clientID: String
     public let accessToken, refreshToken: String
     public let expiresAt: Date
+    package init(userID: String, deviceID: String, homeserver: String, clientID: String,
+                 accessToken: String, refreshToken: String, expiresAt: Date) {
+        self.userID = userID
+        self.deviceID = deviceID
+        self.homeserver = homeserver
+        self.clientID = clientID
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.expiresAt = expiresAt
+    }
     public var description: String { "MatrixStoredSession(<secrets and identity redacted>)" }
     public var debugDescription: String { description }
 }
@@ -67,7 +77,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     public convenience init(generation: UUID, clients: MASPublicClients, metadata: MASMetadata) {
         self.init(generation: generation, clients: clients, metadata: metadata, operations: SystemOIDCKeychain())
     }
-    init(generation: UUID, clients: MASPublicClients, metadata: MASMetadata, operations: any OIDCKeychainOperations, refreshLockURL: URL? = nil) {
+    package init(generation: UUID, clients: MASPublicClients, metadata: MASMetadata, operations: any OIDCKeychainOperations, refreshLockURL: URL? = nil) {
         self.refreshLockURL = refreshLockURL
         self.generation = generation; self.clients = clients; self.metadata = metadata; self.operations = operations
     }
@@ -345,7 +355,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         return envelope.session.clientID == MASProduction.combinedMatrixClientID
     }
 
-    func acquireLocalTeardownLease() throws -> MatrixRefreshLease {
+    package func acquireLocalTeardownLease() throws -> MatrixRefreshLease {
         try MatrixRefreshLease.acquire(at: refreshLockURL)
     }
 
@@ -355,7 +365,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         _ = try localTeardownTicket(matching: ticket, marker: marker)
     }
 
-    func localTeardownTicket(matching ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker) throws -> MatrixCustodyTicket {
+    package func localTeardownTicket(matching ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker) throws -> MatrixCustodyTicket {
         let previous = ticket.envelope
         guard let installation = try marker.load(), installation.id == previous.installationID,
               installation.generation == generation, let current = try load(),
@@ -370,7 +380,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
 
     /// Extension authority is restricted to this exact shared Matrix envelope.
     /// No private installation marker or domain/recovery Keychain group is read.
-    func resumeGrantForNotificationRefresh(ticket: MatrixCustodyTicket) throws -> OIDCMatrixResume {
+    package func resumeGrantForNotificationRefresh(ticket: MatrixCustodyTicket) throws -> OIDCMatrixResume {
         let lease = try MatrixRefreshLease.acquire(at: refreshLockURL)
         defer { withExtendedLifetime(lease) {} }
         guard let envelope = try load(), envelope == ticket.envelope,
@@ -540,13 +550,13 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
 /// Not Decodable. A ready ticket proves local Keychain provenance only; the
 /// actual SDK must compare its device keys before any encrypted operation.
 public struct MatrixCustodyTicket: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    let envelope: MatrixCustodyRecord.Envelope
+    package let envelope: MatrixCustodyRecord.Envelope
     public var session: MatrixStoredSession { envelope.session }
     public var passphrase: String { envelope.passphrase }
     public var generation: UUID { envelope.generation }
     public var isPrepared: Bool { envelope.phase == .prepared }
     public var usesCombinedGrant: Bool { session.clientID == MASProduction.combinedMatrixClientID }
-    init(envelope: MatrixCustodyRecord.Envelope) { self.envelope = envelope }
+    package init(envelope: MatrixCustodyRecord.Envelope) { self.envelope = envelope }
     /// Public device keys from this exact ready envelope, before SDK activation.
     /// Prepared first-creation tickets cannot authorize existing-only restore.
     public func requiredDeviceKeys() throws -> (curve25519: String, ed25519: String) {
@@ -565,11 +575,11 @@ public struct MatrixCustodyTicket: Sendable, CustomStringConvertible, CustomDebu
 /// Opaque authority for rotating only the existing Matrix grant.
 /// It cannot create or switch the local Matrix identity or SDK store.
 @MainActor public struct OIDCMatrixResume: CustomStringConvertible, CustomDebugStringConvertible {
-    let store: any OIDCGrantStore
-    let metadata: MASMetadata
-    let record: OIDCStoredGrant
-    let expectedScope: String
-    let cancelOnCallerCancellation: Bool
+    package let store: any OIDCGrantStore
+    package let metadata: MASMetadata
+    package let record: OIDCStoredGrant
+    package let expectedScope: String
+    package let cancelOnCallerCancellation: Bool
     fileprivate init(store: any OIDCGrantStore, metadata: MASMetadata,
                      record: OIDCStoredGrant, expectedScope: String, cancelOnCallerCancellation: Bool = false) {
         self.store = store; self.metadata = metadata; self.record = record

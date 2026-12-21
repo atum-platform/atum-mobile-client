@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import AtumChat
 
 /// The App Group files behind communication notifications:
 /// - `rooms.json`, the app's `NotificationRoomDirectory`;
@@ -16,7 +15,7 @@ public struct NotificationSharedStore: Sendable {
     public static let maximumAvatarFiles = 160
     public static let maximumAvatarBytes = 4 * 1_024 * 1_024
     public static let maximumImageBytes = 512 * 1_024
-    static let maximumDirectoryBytes = 512 * 1_024
+    package static let maximumDirectoryBytes = 512 * 1_024
 
     private let root: URL
 
@@ -124,7 +123,7 @@ public struct NotificationSharedStore: Sendable {
     }
 
     /// Oldest first until both the count and the byte caps hold.
-    func evictAvatars() {
+    package func evictAvatars() {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         guard let files = try? FileManager.default.contentsOfDirectory(at: avatarsFolder, includingPropertiesForKeys: keys)
         else { return }

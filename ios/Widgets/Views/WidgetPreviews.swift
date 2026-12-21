@@ -1,5 +1,5 @@
 #if DEBUG
-import AtumNativeAPI
+import AtumExtensionCore
 import SwiftUI
 import WidgetKit
 

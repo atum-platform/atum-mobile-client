@@ -8,10 +8,10 @@ import Foundation
 /// 20-second delivery deadline, which still cancels the whole fetch.
 public enum MatrixNotificationSession {
     /// The whole custody read and any refresh (`bounded`'s default).
-    static let defaultBound: Double = 10
+    package static let defaultBound: Double = 10
     /// No refresh spend is journaled after this much of the bound has gone,
     /// leaving at least four seconds for POST, JWKS and the durable save.
-    static let latestSpendStartDelay: Duration = .seconds(6)
+    package static let latestSpendStartDelay: Duration = .seconds(6)
 
     @MainActor public static func current() async throws -> MatrixCustodyTicket {
         let latestSpendStart = ContinuousClock.now.advanced(by: latestSpendStartDelay)
@@ -53,7 +53,7 @@ public enum MatrixNotificationSession {
         }
     }
 
-    @MainActor static func bounded<T: Sendable>(seconds: Double = defaultBound,
+    @MainActor package static func bounded<T: Sendable>(seconds: Double = defaultBound,
         operation: @escaping @MainActor @Sendable () async throws -> T) async throws -> T {
         let work = Task { try await operation() }
         let deadline = Task {

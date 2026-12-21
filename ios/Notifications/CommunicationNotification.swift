@@ -9,8 +9,7 @@ import Intents
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
-import AtumChat
-import AtumNativeAPI
+import AtumExtensionCore
 
 /// The plan and its loaded image, resolved inside the fetch while the SDK
 /// client is alive. Plain values only: it crosses tasks.

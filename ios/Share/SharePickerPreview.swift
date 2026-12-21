@@ -1,5 +1,5 @@
 import AVFoundation
-import AtumNativeAPI
+import AtumExtensionCore
 import ImageIO
 import SwiftUI
 import UIKit

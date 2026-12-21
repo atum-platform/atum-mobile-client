@@ -5,6 +5,7 @@ let package = Package(
     name: "AtumDesign",
     platforms: [.macOS(.v13), .iOS("26.0")],
     products: [.library(name: "AtumDesign", targets: ["AtumDesign"]),
+               .library(name: "AtumExtensionCore", targets: ["AtumExtensionCore"]),
                .library(name: "AtumNativeAPI", targets: ["AtumNativeAPI"]),
                .library(name: "AtumRichText", targets: ["AtumRichText"]),
                .library(name: "AtumDrive", targets: ["AtumDrive"]),
@@ -19,19 +20,22 @@ let package = Package(
         .package(url: "https://github.com/scinfu/SwiftSoup.git", exact: "2.14.4")
     ],
     targets: [
-        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Widgets", "WidgetsTests", "Sources/AtumPrototype", "Sources/AtumNativeAPI", "Sources/AtumRichText", "Sources/AtumDrive", "Sources/AtumChat", "Sources/AtumVoiceNote", "Sources/AtumVoiceNoteOpus", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
+        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Widgets", "WidgetsTests", "Sources/AtumPrototype", "Sources/AtumExtensionCore", "Sources/AtumNativeAPI", "Sources/AtumRichText", "Sources/AtumDrive", "Sources/AtumChat", "Sources/AtumVoiceNote", "Sources/AtumVoiceNoteOpus", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
                 sources: ["Sources/AtumDesign"], resources: [.copy("Vendor/AtumDesign")]),
+        // Minimal shared core for iOS extensions (NSE, Share, Widgets):
+        // Apple system frameworks only, zero third-party deps, zero resource bundles.
+        .target(name: "AtumExtensionCore", path: "Sources/AtumExtensionCore"),
         .target(name: "AtumPrototype", dependencies: ["AtumDesign", "AtumNativeAPI"], path: "Sources/AtumPrototype", resources: [.copy("Fixtures")]),
-        .target(name: "AtumNativeAPI", dependencies: ["AtumChat"], path: "Sources/AtumNativeAPI",
+        .target(name: "AtumNativeAPI", dependencies: ["AtumExtensionCore", "AtumChat"], path: "Sources/AtumNativeAPI",
                 resources: [.process("Resources")]),
         // Matrix HTML → the chat's native blocks. App-only: the extensions
-        // link AtumNativeAPI and never carry the HTML parser.
+        // link AtumExtensionCore and never carry the HTML parser or app copy bundles.
         .target(name: "AtumRichText", dependencies: ["AtumNativeAPI", .product(name: "SwiftSoup", package: "SwiftSoup")],
                 path: "Sources/AtumRichText"),
         .target(name: "AtumDrive", dependencies: ["AtumNativeAPI"],
                 path: "Sources/AtumDrive", resources: [.copy("Resources/DriveStageACopy.json")]),
         // Pure chat core of the revamp (plan §2.2): no SDK, no SwiftUI, no UIKit.
-        .target(name: "AtumChat", path: "Sources/AtumChat",
+        .target(name: "AtumChat", dependencies: ["AtumExtensionCore"], path: "Sources/AtumChat",
                 resources: [.process("Resources")]),
         .target(name: "AtumVoiceNoteOpus", dependencies: [
             .product(name: "YbridOpus", package: "opus-swift"),
@@ -40,8 +44,8 @@ let package = Package(
         .target(name: "AtumVoiceNote", dependencies: ["AtumChat", "AtumVoiceNoteOpus",
             .product(name: "SwiftOGG", package: "swift-ogg")]),
         .target(name: "AtumTelemetry", path: "Sources/AtumTelemetry"),
-        .testTarget(name: "AtumDesignTests", dependencies: ["AtumDesign", "AtumPrototype", "AtumNativeAPI", "AtumChat"], path: "Tests",
-                    exclude: ["AtumChat", "AtumDrive", "AtumRichText", "AtumTelemetry", "AtumVoiceNote"],
+        .testTarget(name: "AtumDesignTests", dependencies: ["AtumDesign", "AtumPrototype", "AtumExtensionCore", "AtumNativeAPI", "AtumChat"], path: "Tests",
+                    exclude: ["AtumChat", "AtumDrive", "AtumExtensionCore", "AtumRichText", "AtumTelemetry", "AtumVoiceNote"],
                     resources: [.copy("Fixtures/phone-enrollment"), .copy("Fixtures/model-choice-v1.3"),
                                 .copy("Fixtures/agent-home-v2.5"),
                                 .copy("Fixtures/live-platform-2026-10-28"),
@@ -69,7 +73,8 @@ let package = Package(
                                 .copy("Fixtures/company-board-v1.1"),
                                 .copy("Fixtures/voice-transcript-v1"),
                                 .copy("Fixtures/calls-v1")]),
-        .testTarget(name: "AtumChatTests", dependencies: ["AtumChat"], path: "Tests/AtumChat",
+        .testTarget(name: "AtumExtensionCoreTests", dependencies: ["AtumExtensionCore"], path: "Tests/AtumExtensionCore"),
+        .testTarget(name: "AtumChatTests", dependencies: ["AtumChat", "AtumExtensionCore"], path: "Tests/AtumChat",
                     resources: [.copy("Fixtures")]),
         .testTarget(name: "AtumVoiceNoteTests", dependencies: ["AtumVoiceNote", "AtumChat"], path: "Tests/AtumVoiceNote"),
         .testTarget(name: "AtumDriveTests", dependencies: ["AtumDrive", "AtumNativeAPI"],

@@ -328,3 +328,33 @@ public struct OIDCRevocationGrant: Codable, Equatable, Sendable, CustomStringCon
         }
     }
 }
+
+extension MASHTTP {
+    @MainActor func exchange(_ callback: OIDCAcceptedCallback, metadata: MASMetadata,
+                             onIssued: ((OIDCRevocationGrant) -> Void)?) async throws -> MASCodeDelivery {
+        try await exchangeCore(callback, metadata: metadata) { response in
+            onIssued?(OIDCRevocationGrant(issuer: metadata.issuer, clientID: callback.flow.clientID,
+                                         refreshToken: response.refreshToken, accessToken: response.accessToken))
+        }
+    }
+
+    func revoke(_ grant: OIDCRevocationGrant, metadata: MASMetadata) async throws {
+        var failure: (any Error)?
+        for kind in RevocationKind.allCases {
+            guard let token = kind == .refresh ? grant.refreshToken : grant.accessToken else { continue }
+            do { try await revoke(token, kind: kind, grant: grant, metadata: metadata) }
+            catch { failure = error }
+        }
+        if let failure { throw failure }
+    }
+
+    func revoke(_ token: String, kind: RevocationKind, grant: OIDCRevocationGrant, metadata: MASMetadata) async throws {
+        try grant.validate()
+        guard grant.issuer == metadata.issuer,
+              grant.sdkRevocationEndpoint.map({ $0.absoluteString == metadata.revocationEndpoint.absoluteString }) ?? true else {
+            throw MASHTTPFailure.invalidRequest
+        }
+        let request = Self.revocationRequest(token, hint: kind.rawValue, clientID: grant.clientID, metadata: metadata)
+        _ = try await sendAcknowledgement(request)
+    }
+}

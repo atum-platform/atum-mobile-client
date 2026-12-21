@@ -1,4 +1,3 @@
-import AtumChat
 import CryptoKit
 import Foundation
 
@@ -120,11 +119,11 @@ public enum WidgetSnapshot {
             .replacingOccurrences(of: "=", with: "")
     }
 
-    static func isGeneration(_ generation: String) -> Bool {
+    package static func isGeneration(_ generation: String) -> Bool {
         generation.utf8.count == 64 && generation.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    static func boundedName(_ name: String) -> String {
+    package static func boundedName(_ name: String) -> String {
         let whitespace = CharacterSet.whitespacesAndNewlines
         return String(name.trimmingCharacters(in: whitespace).prefix(64)).trimmingCharacters(in: whitespace)
     }

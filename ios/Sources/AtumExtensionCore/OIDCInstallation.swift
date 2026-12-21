@@ -4,7 +4,7 @@ import Foundation
 /// The explicit sign-in/recovery coordinator owns initial creation.
 public struct OIDCInstallation: Sendable, Equatable {
     public let id, generation: UUID
-    init(id: UUID, generation: UUID) { self.id = id; self.generation = generation }
+    package init(id: UUID, generation: UUID) { self.id = id; self.generation = generation }
 }
 
 @MainActor public final class OIDCInstallationMarker {
@@ -14,13 +14,13 @@ public struct OIDCInstallation: Sendable, Equatable {
     public convenience init() {
         self.init(directory: URL.applicationSupportDirectory.appendingPathComponent("AtumIdentity", isDirectory: true))
     }
-    init(directory: URL) {
+    package init(directory: URL) {
         self.directory = directory
         validatesPlatformProtection = true
     }
     #if DEBUG
     /// Device protection attributes are unsupported in unsigned simulator tests.
-    init(testDirectory: URL) {
+    package init(testDirectory: URL) {
         directory = testDirectory
         validatesPlatformProtection = false
     }
@@ -112,7 +112,7 @@ public struct OIDCInstallation: Sendable, Equatable {
         } catch { throw OIDCGrantFailure.storageUnavailable }
     }
 
-    func quarantineForSignOut(_ installation: OIDCInstallation, transactionID: UUID) throws {
+    package func quarantineForSignOut(_ installation: OIDCInstallation, transactionID: UUID) throws {
         do {
             let target = signOutFile(transactionID)
             if !FileManager.default.fileExists(atPath: file.path),
@@ -134,7 +134,7 @@ public struct OIDCInstallation: Sendable, Equatable {
         } catch { throw OIDCGrantFailure.storageUnavailable }
     }
 
-    func restoreAfterFailedSignOut(_ installation: OIDCInstallation, transactionID: UUID) throws {
+    package func restoreAfterFailedSignOut(_ installation: OIDCInstallation, transactionID: UUID) throws {
         do {
             let source = signOutFile(transactionID)
             if FileManager.default.fileExists(atPath: file.path),
@@ -149,7 +149,7 @@ public struct OIDCInstallation: Sendable, Equatable {
         } catch { throw OIDCGrantFailure.storageUnavailable }
     }
 
-    func purgeSignOutQuarantine(transactionID: UUID) throws {
+    package func purgeSignOutQuarantine(transactionID: UUID) throws {
         do {
             let target = signOutFile(transactionID)
             guard FileManager.default.fileExists(atPath: target.path) else { return }
@@ -164,7 +164,7 @@ public struct OIDCInstallation: Sendable, Equatable {
         FileManager.default.fileExists(atPath: file.path)
     }
 
-    func canReplaySignOut(_ installation: OIDCInstallation, transactionID: UUID) throws -> Bool {
+    package func canReplaySignOut(_ installation: OIDCInstallation, transactionID: UUID) throws -> Bool {
         if let active = try load() { return active == installation }
         return FileManager.default.fileExists(atPath: signOutFile(transactionID).path)
     }

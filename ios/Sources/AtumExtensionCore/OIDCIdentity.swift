@@ -6,7 +6,7 @@ import Security
 /// This is deliberately not Decodable: fixture facts cannot create authority.
 public struct VerifiedOIDCIdentity: Sendable, Equatable {
     public let issuer, subject, audience: String
-    let isAuthorizationCode: Bool
+    package let isAuthorizationCode: Bool
     fileprivate init(issuer: String, subject: String, audience: String, isAuthorizationCode: Bool) {
         self.issuer = issuer; self.subject = subject; self.audience = audience
         self.isAuthorizationCode = isAuthorizationCode
@@ -15,7 +15,7 @@ public struct VerifiedOIDCIdentity: Sendable, Equatable {
 
 /// A verified combined identity bound to the bearer from the same SDK reply.
 public struct VerifiedCombinedSDKIdentity: Sendable, CustomDebugStringConvertible {
-    let identity: VerifiedOIDCIdentity
+    package let identity: VerifiedOIDCIdentity
     private let bearerDigest: SHA256.Digest
 
     fileprivate init(identity: VerifiedOIDCIdentity, accessToken: String) {
@@ -23,7 +23,7 @@ public struct VerifiedCombinedSDKIdentity: Sendable, CustomDebugStringConvertibl
         bearerDigest = SHA256.hash(data: Data(accessToken.utf8))
     }
 
-    func matches(accessToken: String) -> Bool {
+    package func matches(accessToken: String) -> Bool {
         SHA256.hash(data: Data(accessToken.utf8)) == bearerDigest
     }
 
@@ -36,7 +36,7 @@ public struct OIDCVerifiedGrant: Sendable, CustomStringConvertible, CustomDebugS
     public let identity: VerifiedOIDCIdentity
     public let response: OIDCTokenResponse
     public let refreshToken: String
-    let requestedDeviceID: String?
+    package let requestedDeviceID: String?
     fileprivate init(identity: VerifiedOIDCIdentity, response: OIDCTokenResponse, refreshToken: String, requestedDeviceID: String?) {
         self.identity = identity; self.response = response; self.refreshToken = refreshToken; self.requestedDeviceID = requestedDeviceID
     }
@@ -59,7 +59,7 @@ public enum OIDCVerifier {
                    subject: nil, metadata: metadata, now: now, accessToken: accessToken, authorizationCode: authorizationCode)
     }
 
-    static func verifyCombined(_ token: String, jwks: Data, expectedNonce: String, authorizationCode: String,
+    package static func verifyCombined(_ token: String, jwks: Data, expectedNonce: String, authorizationCode: String,
                                accessToken: String, metadata: MASMetadata, now: Date) throws -> VerifiedCombinedSDKIdentity {
         guard MASProduction.isCombinedAuthorizationSecret(expectedNonce),
               !authorizationCode.isEmpty, !accessToken.isEmpty else { throw OIDCFailure.invalidClaims }
@@ -71,7 +71,7 @@ public enum OIDCVerifier {
     }
     /// Refresh never establishes an initial account binding. A nonce-bearing
     /// refresh ID token is refused: flow nonces are never persisted on disk.
-    static func verifyRefresh(_ token: String, jwks: Data, issuer: String, audience: String, subject: String,
+    package static func verifyRefresh(_ token: String, jwks: Data, issuer: String, audience: String, subject: String,
                               metadata: MASMetadata, now: Date, accessToken: String) throws {
         _ = try verify(token, jwks: jwks, issuer: issuer, audience: audience, nonce: nil, subject: subject,
                        metadata: metadata, now: now, accessToken: accessToken, authorizationCode: nil)
@@ -220,5 +220,12 @@ public struct OIDCMe: Decodable, Sendable, Equatable {
 public struct OIDCAccountBinding: Sendable, Equatable {
     public let issuer, subject: String
     public let principal: NativeID
-    let matrixClientID, domainClientID: String
+    package let matrixClientID, domainClientID: String
+    package init(issuer: String, subject: String, principal: NativeID, matrixClientID: String, domainClientID: String) {
+        self.issuer = issuer
+        self.subject = subject
+        self.principal = principal
+        self.matrixClientID = matrixClientID
+        self.domainClientID = domainClientID
+    }
 }

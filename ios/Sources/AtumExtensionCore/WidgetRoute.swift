@@ -33,7 +33,7 @@ public enum WidgetRoute: Equatable, Sendable {
         }
     }
 
-    static func isRoomKey(_ key: String) -> Bool {
+    package static func isRoomKey(_ key: String) -> Bool {
         key.utf8.count == 43 && key.utf8.allSatisfy { byte in
             switch byte {
             case 45, 48...57, 65...90, 95, 97...122: return true

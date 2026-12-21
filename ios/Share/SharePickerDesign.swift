@@ -1,5 +1,4 @@
-import AtumChat
-import AtumNativeAPI
+import AtumExtensionCore
 import Foundation
 import SwiftUI
 

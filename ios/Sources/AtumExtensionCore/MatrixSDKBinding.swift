@@ -8,7 +8,7 @@ public enum MatrixSDKBindingFailure: Error, Equatable {
 /// The static-client OAuth session returned by the SDK. A session alone is
 /// insufficient to establish the MAS subject or the access token's expiry.
 public struct MatrixSDKGrant: Sendable, CustomDebugStringConvertible {
-    let accessToken, refreshToken, userID, deviceID, homeserver, clientID: String
+    package let accessToken, refreshToken, userID, deviceID, homeserver, clientID: String
 
     public init(accessToken: String, refreshToken: String, userID: String, deviceID: String,
                 homeserver: String, clientID: String) {
@@ -25,9 +25,9 @@ public struct MatrixSDKGrant: Sendable, CustomDebugStringConvertible {
 
 /// The required native-auth HTTP v1 binding facts. Only the pinned transport
 /// and custody path can turn these facts into an admitted session.
-struct MatrixSDKBinding: Decodable {
-    let issuer, subject, clientID, deviceID: String
-    let expiresAt, notBefore: Int64
+package struct MatrixSDKBinding: Decodable {
+    package let issuer, subject, clientID, deviceID: String
+    package let expiresAt, notBefore: Int64
 
     private static let fields: Set<String> = [
         "issuer", "subject", "clientId", "deviceId", "expiresAt", "notBefore", "scopeFamily"
@@ -36,7 +36,7 @@ struct MatrixSDKBinding: Decodable {
     // duplicate members, so check the keys that can contribute binding facts.
     private static let tokens = try! NSRegularExpression(pattern: #""(?:[^"\\]|\\.)*"([ \t\r\n]*:)?|[{}\[\]]"#)
 
-    init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let c = try decoder.openFields()
         issuer = try c.string("issuer", minimum: 9, maximum: 2048)
         subject = try c.string("subject", minimum: 1, maximum: 1024)
@@ -49,7 +49,7 @@ struct MatrixSDKBinding: Decodable {
         }
     }
 
-    static func decode(_ data: Data) throws -> Self {
+    package static func decode(_ data: Data) throws -> Self {
         do {
             guard data.count <= 8192, let json = String(data: data, encoding: .utf8),
                   hasUniqueFields(fields, in: json) else {
@@ -78,7 +78,7 @@ struct MatrixSDKBinding: Decodable {
         return true
     }
 
-    func expiry(issuer: String, subject: String, clientID: String, deviceID: String, now: Date) throws -> Date {
+    package func expiry(issuer: String, subject: String, clientID: String, deviceID: String, now: Date) throws -> Date {
         let epoch = now.timeIntervalSince1970
         guard self.issuer == issuer, self.subject.utf8.elementsEqual(subject.utf8), self.clientID == clientID,
               self.deviceID == deviceID, Double(expiresAt) > epoch, Double(notBefore) <= epoch + 5 else {
@@ -87,7 +87,7 @@ struct MatrixSDKBinding: Decodable {
         return Date(timeIntervalSince1970: Double(expiresAt))
     }
 
-    static func refusal(status: Int, body: Data?) -> MatrixSDKBindingFailure {
+    package static func refusal(status: Int, body: Data?) -> MatrixSDKBindingFailure {
         guard [400, 401, 403, 404, 503].contains(status), let body, body.count <= 128,
               let json = String(data: body, encoding: .utf8),
               hasUniqueFields(["error"], in: json),

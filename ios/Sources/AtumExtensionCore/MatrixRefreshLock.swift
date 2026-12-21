@@ -13,7 +13,7 @@ public final class MatrixRefreshLease {
     private init(descriptor: Int32) { self.descriptor = descriptor }
     deinit { flock(descriptor, LOCK_UN); close(descriptor) }
 
-    static func acquire(at lockURL: URL? = nil) throws -> MatrixRefreshLease {
+    package static func acquire(at lockURL: URL? = nil) throws -> MatrixRefreshLease {
         let url: URL
         if let lockURL { url = lockURL }
         else {

@@ -2,8 +2,7 @@
 // Copyright 2023 New Vector Ltd. Modifications Copyright 2026 Anka Ventures Vietnam Company Limited.
 // Licensed under the Apache License, Version 2.0; see Vendor/Notices/ElementX-NSE.md.
 import Foundation
-import AtumNativeAPI
-import AtumChat
+import AtumExtensionCore
 import MatrixRustSDK
 
 /// One SDK client at a time inside the extension's small memory budget.

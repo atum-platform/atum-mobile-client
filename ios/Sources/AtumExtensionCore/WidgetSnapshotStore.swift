@@ -1,4 +1,3 @@
-import AtumChat
 import Darwin
 import Foundation
 import ImageIO

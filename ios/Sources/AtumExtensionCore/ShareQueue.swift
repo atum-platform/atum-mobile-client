@@ -201,7 +201,7 @@ public struct ShareQueue: Sendable {
             }.sorted { $0.createdAt < $1.createdAt }
         }
     }
-    func save(_ job: ShareJob) throws {
+    package func save(_ job: ShareJob) throws {
         try locked {
             try requireAccount(job.account)
             let previous = try decode(ShareJob.self, at: manifest(job.id))
