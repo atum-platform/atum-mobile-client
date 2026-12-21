@@ -260,26 +260,26 @@ extension LiveMatrixSession {
     func companyNotificationsJSON(limit: Int = CompanyActivityFeed.maximum) async throws -> Data {
         try runtime.requireCurrent()
         let session = try runtime.client.session()
-        guard var components = URLComponents(string: session.homeserverUrl), components.scheme == "https",
-              components.host?.isEmpty == false else { throw CompanySpaceMatrixFailure.invalid }
-        components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path)
-            + "/_matrix/client/v3/notifications"
-        components.queryItems = [URLQueryItem(name: "limit", value: String(max(1, min(limit, 200))))]
-        guard let url = components.url else { throw CompanySpaceMatrixFailure.invalid }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.httpMethod = "GET"
-        request.httpShouldHandleCookies = false
-        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        let transport = URLSession(configuration: configuration, delegate: CompanySpaceNoRedirect(),
-                                   delegateQueue: nil)
-        defer { transport.finishTasksAndInvalidate() }
-        let (data, response) = try await transport.data(for: request)
+        let response: MatrixHomeserverHTTP.Response
+        do {
+            response = try await MatrixHomeserverHTTP.send(
+                homeserver: session.homeserverUrl,
+                percentEncodedPath: "/_matrix/client/v3/notifications",
+                accessToken: session.accessToken,
+                queryItems: [URLQueryItem(name: "limit", value: String(max(1, min(limit, 200))))],
+                acceptedStatuses: [200]
+            )
+        } catch MatrixHomeserverHTTP.Error.invalidEndpoint,
+                MatrixHomeserverHTTP.Error.invalidPath,
+                MatrixHomeserverHTTP.Error.invalidToken {
+            throw CompanySpaceMatrixFailure.invalid
+        } catch MatrixHomeserverHTTP.Error.unexpectedStatus,
+                MatrixHomeserverHTTP.Error.redirectRefused,
+                MatrixHomeserverHTTP.Error.responseTooLarge {
+            throw CompanySpaceMatrixFailure.refused
+        }
         try runtime.requireCurrent()
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw CompanySpaceMatrixFailure.refused }
-        return data
+        return response.body
     }
 
     /// Where Home search's `POST /_matrix/client/v3/search` goes: the
@@ -288,11 +288,15 @@ extension LiveMatrixSession {
     func companySearchEndpoint() throws -> CompanySearchEndpoint {
         try runtime.requireCurrent()
         let session = try runtime.client.session()
-        guard var components = URLComponents(string: session.homeserverUrl), components.scheme == "https",
-              components.host?.isEmpty == false else { throw CompanySpaceMatrixFailure.invalid }
-        components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path)
-            + "/_matrix/client/v3/search"
-        guard let url = components.url else { throw CompanySpaceMatrixFailure.invalid }
+        let url: URL
+        do {
+            url = try MatrixHomeserverHTTP.url(
+                homeserver: session.homeserverUrl,
+                percentEncodedPath: "/_matrix/client/v3/search"
+            )
+        } catch {
+            throw CompanySpaceMatrixFailure.invalid
+        }
         let runtime = runtime
         return CompanySearchEndpoint(url: url, bearer: session.accessToken,
                                      stillCurrent: { try runtime.requireCurrent() })
@@ -361,46 +365,34 @@ extension LiveMatrixSession {
     }
 }
 
-/// Home search's one transport: a single ephemeral URL session (no cookies,
-/// no cache, redirects refused) for every request; the bearer travels per
-/// request and the session is checked again when the answer lands.
+/// Home search's one transport: shares `MatrixHomeserverHTTP`'s pooled ephemeral
+/// URL session (no cookies, no cache, redirects refused) for every request; the
+/// bearer travels per request and the session is checked again when the answer lands.
 @MainActor
 final class LiveCompanySearchTransport: CompanySearchTransport {
-    private let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        configuration.httpShouldSetCookies = false
-        return URLSession(configuration: configuration, delegate: CompanySpaceNoRedirect(), delegateQueue: nil)
-    }()
-
     func search(body: Data, endpoint: CompanySearchEndpoint, nextBatch: String?) async throws -> Data {
-        var url = endpoint.url
-        if let nextBatch {
-            guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-                throw CompanySpaceMatrixFailure.refused
+        let url: URL
+        do {
+            if let nextBatch {
+                url = try MatrixHomeserverHTTP.appendingQueryItems(
+                    [URLQueryItem(name: "next_batch", value: nextBatch)],
+                    to: endpoint.url
+                )
+            } else {
+                url = endpoint.url
             }
-            components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "next_batch", value: nextBatch)]
-            // Matrix tokens are opaque. Keep '+' from becoming a form-encoded space.
-            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-            guard let pageURL = components.url else { throw CompanySpaceMatrixFailure.refused }
-            url = pageURL
+            let request = try MatrixHomeserverHTTP.makeRequest(
+                url: url,
+                method: "POST",
+                accessToken: endpoint.bearer,
+                body: body,
+                contentType: "application/json"
+            )
+            let response = try await MatrixHomeserverHTTP.send(request, acceptedStatuses: [200])
+            try endpoint.stillCurrent()
+            return response.body
+        } catch is MatrixHomeserverHTTP.Error {
+            throw CompanySpaceMatrixFailure.refused
         }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.httpMethod = "POST"
-        request.httpShouldHandleCookies = false
-        request.setValue("Bearer " + endpoint.bearer, forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
-        let (data, response) = try await session.data(for: request)
-        try endpoint.stillCurrent()
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw CompanySpaceMatrixFailure.refused }
-        return data
     }
-}
-
-private final class CompanySpaceNoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async
-        -> URLRequest? { nil }
 }

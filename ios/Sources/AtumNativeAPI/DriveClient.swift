@@ -174,6 +174,7 @@ public extension DriveWriting {
     private let settlementPollAttempts: Int
     private let settlementPollDelayNanoseconds: UInt64
     private var cachedCapabilityDocument: DriveWriteCapabilityDocument?
+    private let refreshCoordinator = AtumSingleFlightBearerRefresh()
 
     public init(serverURL: URL, refresh: OIDCGrantRefresh,
                 exchange: @escaping OIDCGrantRefresh.Exchange) throws {
@@ -292,7 +293,9 @@ public extension DriveWriting {
         let response = try await downloadAttempt(item, to: destination, token: token, progress: progress)
         if response.status == 401 {
             try? FileManager.default.removeItem(at: destination)
-            let refreshed = try await bearer(rejecting: MatrixBearerRejection(accessToken: token))
+            let refreshed = try await refreshCoordinator.refresh(rejecting: token) { [self] rejected in
+                try await self.bearer(rejecting: rejected)
+            }
             let second = try await downloadAttempt(item, to: destination, token: refreshed, progress: progress)
             if second.status == 401 { onRepeatedRejection(refreshed) }
             try validateDownload(second, item: item, destination: destination)
@@ -386,17 +389,42 @@ public extension DriveWriting {
     }
 
     private func json(_ url: URL) async throws -> Data {
-        let token = try await bearer()
-        let first = try await response(url, token: token, maximumBodyBytes: 4_500_000)
-        if first.status == 401 {
-            let refreshed = try await bearer(rejecting: MatrixBearerRejection(accessToken: token))
-            let second = try await response(url, token: refreshed, maximumBodyBytes: 4_500_000)
-            if second.status == 401 { onRepeatedRejection(refreshed) }
-            guard (200...299).contains(second.status) else { throw failure(second) }
-            return second.body
+        let reply = try await sendRead(url: url, maximumBodyBytes: 4_500_000)
+        guard (200...299).contains(reply.status) else { throw failure(reply) }
+        return reply.body
+    }
+
+    private func sendRead(url: URL, maximumBodyBytes: Int) async throws -> AtumHTTPResponse {
+        guard allowedReadURL(url) else { throw DriveFailure.invalidRequest }
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: 30,
+            resourceTimeout: 300,
+            maximumBodyBytes: maximumBodyBytes,
+            protocolClasses: protocolClasses
+        )
+        do {
+            return try await AtumHTTPTransport.sendAuthorized(
+                policy: policy,
+                singleFlight: refreshCoordinator,
+                authorize: { [self] rejected in try await self.bearer(rejecting: rejected) },
+                onRepeatedUnauthorized: onRepeatedRejection
+            ) { token in
+                guard Self.isBearer(token) else { throw DriveFailure.invalidRequest }
+                var request = URLRequest(url: url)
+                request.httpMethod = "GET"
+                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+                request.setValue("application/json", forHTTPHeaderField: "Accept")
+                request.httpShouldHandleCookies = false
+                request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                return request
+            }
+        } catch let failure as DriveFailure {
+            throw failure
+        } catch let error as AtumHTTPTransportError {
+            throw mapReadTransportError(error)
+        } catch {
+            throw mapReadTransportError(AtumHTTPTransport.mapTransportError(error))
         }
-        guard (200...299).contains(first.status) else { throw failure(first) }
-        return first.body
     }
 
     private func bearer(rejecting rejected: MatrixBearerRejection? = nil) async throws -> String {
@@ -406,33 +434,10 @@ public extension DriveWriting {
         catch { throw usesAccountGrant ? DriveFailure.serviceUnavailable(retryAfter: nil) : DriveFailure.reauthenticationRequired }
     }
 
-    private func response(_ url: URL, token: String,
-                          maximumBodyBytes: Int) async throws -> DriveHTTPResponse {
-        guard allowedReadURL(url), Self.isBearer(token) else {
-            throw DriveFailure.invalidRequest
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpShouldHandleCookies = false
-        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let operation = DriveDataOperation(
-            request: request,
-            protocolClasses: protocolClasses,
-            maximumBodyBytes: maximumBodyBytes
-        )
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { operation.start($0) }
-        } onCancel: {
-            operation.cancel()
-        }
-    }
-
     private func downloadAttempt(_ item: DriveItem, to destination: URL,
                                  token: String,
                                  progress: @escaping @Sendable (Int64, Int64) -> Void)
-        async throws -> DriveHTTPResponse {
+        async throws -> AtumHTTPResponse {
         guard Self.isBearer(token), let webDavURL = item.webDavURL, allowedReadURL(webDavURL) else {
             throw DriveFailure.invalidRequest
         }
@@ -443,21 +448,58 @@ public extension DriveWriting {
         request.setValue(item.etag, forHTTPHeaderField: "If-Match")
         request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let operation = DriveDownloadOperation(
-            request: request,
-            destination: destination,
-            protocolClasses: protocolClasses,
-            maximumBodyBytes: item.size,
-            progress: progress
+        let sink = DriveFileDownloadSink(destination: destination, maximumBodyBytes: item.size, progress: progress)
+        try? FileManager.default.removeItem(at: destination)
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: 30,
+            resourceTimeout: 300,
+            maximumBodyBytes: 0,
+            protocolClasses: protocolClasses
         )
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { operation.start($0) }
-        } onCancel: {
-            operation.cancel()
+        do {
+            return try await AtumHTTPTransport.stream(
+                request,
+                policy: policy,
+                onResponse: { status, _ in try sink.prepareForResponse(status: status) },
+                onChunk: { chunk in try sink.consume(chunk) },
+                onComplete: { try sink.complete() },
+                onFailure: { sink.fail() }
+            )
+        } catch let failure as DriveFailure {
+            throw failure
+        } catch let error as AtumHTTPTransportError {
+            throw mapReadTransportError(error)
+        } catch {
+            throw mapReadTransportError(AtumHTTPTransport.mapTransportError(error))
         }
     }
 
-    private func validateDownload(_ response: DriveHTTPResponse, item: DriveItem,
+    private func mapReadTransportError(_ error: AtumHTTPTransportError) -> DriveFailure {
+        switch error {
+        case .cancelled, .dispatchBlocked:
+            return .cancelled
+        case .offline:
+            return .offline
+        case .timedOut:
+            return .timedOut
+        case .secureConnectionFailed:
+            return .secureConnectionFailed
+        case .redirectRefused:
+            return .redirectRefused
+        case .responseTooLarge:
+            return .responseTooLarge
+        case .invalidRequest:
+            return .invalidRequest
+        case .invalidResponse:
+            return .invalidResponse
+        case .authenticationRefused:
+            return .invalidRequest
+        case .transportUnavailable:
+            return .serviceUnavailable(retryAfter: nil)
+        }
+    }
+
+    private func validateDownload(_ response: AtumHTTPResponse, item: DriveItem,
                                   destination: URL) throws {
         guard (200...299).contains(response.status) else {
             try? FileManager.default.removeItem(at: destination)
@@ -465,14 +507,14 @@ public extension DriveWriting {
         }
         let values = try destination.resourceValues(forKeys: [.fileSizeKey])
         guard Int64(values.fileSize ?? -1) == item.size,
-              Self.header("etag", in: response.headers) == item.etag else {
+              response.header("etag") == item.etag else {
             try? FileManager.default.removeItem(at: destination)
             throw DriveFailure.invalidResponse
         }
     }
 
-    private func failure(_ response: DriveHTTPResponse) -> DriveFailure {
-        let raw = Self.header("x-atum-drive-denial", in: response.headers)
+    private func failure(_ response: AtumHTTPResponse) -> DriveFailure {
+        let raw = response.header("x-atum-drive-denial")
         let reason = raw.flatMap(DriveDenialReason.init(rawValue:)) ?? .unknown
         switch response.status {
         case 400 where reason == .invalidPath:
@@ -486,13 +528,13 @@ public extension DriveWriting {
         case 409, 412:
             return .changed
         case 429:
-            return .rateLimited(retryAfter: Self.retryAfter(response.headers))
+            return .rateLimited(retryAfter: response.retryAfter())
         case 507:
             return .serverQuota
         case 503 where reason == .provisioning:
-            return .provisioning(retryAfter: Self.retryAfter(response.headers))
+            return .provisioning(retryAfter: response.retryAfter())
         case 503:
-            return .serviceUnavailable(retryAfter: Self.retryAfter(response.headers))
+            return .serviceUnavailable(retryAfter: response.retryAfter())
         default:
             return .invalidResponse
         }
@@ -555,10 +597,7 @@ public extension DriveWriting {
     }
 
     private static func isBearer(_ value: String) -> Bool {
-        !value.isEmpty && value.utf8.count <= 8_192 && !value.unicodeScalars.contains {
-            CharacterSet.whitespacesAndNewlines.contains($0)
-                || CharacterSet.controlCharacters.contains($0)
-        }
+        AtumHTTPTransport.isValidBearerToken(value)
     }
 
     private static func header(_ name: String, in headers: [String: String]) -> String? {
@@ -604,13 +643,7 @@ public extension DriveWriting {
     public func fetchWriteCapability() async -> DriveWriteCapability {
         do {
             let url = try endpoint(path: Self.writeCapabilityPath)
-            let token = try await bearer()
-            var reply = try await response(url, token: token, maximumBodyBytes: 65_536)
-            if reply.status == 401 {
-                let refreshed = try await bearer(rejecting: MatrixBearerRejection(accessToken: token))
-                reply = try await response(url, token: refreshed, maximumBodyBytes: 65_536)
-                if reply.status == 401 { onRepeatedRejection(refreshed) }
-            }
+            let reply = try await sendRead(url: url, maximumBodyBytes: 65_536)
             guard reply.status == 200 else {
                 cachedCapabilityDocument = nil
                 return .disabled
@@ -1266,26 +1299,36 @@ public extension DriveWriting {
     private func sendWrite(
         isCurrent: @escaping NativeDispatchGate = { true },
         _ buildRequest: (String) throws -> URLRequest
-    ) async throws -> DriveHTTPResponse {
-        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
-        let token = try await writeBearer()
-        guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
-        let firstRequest = try buildRequest(token)
-        try assertNoForbiddenWriteHeaders(firstRequest)
-        let first = try await performWriteOperation(firstRequest)
-        if first.status == 401 {
-            guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
-            let refreshed = try await writeBearer(rejecting: MatrixBearerRejection(accessToken: token))
-            guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
-            let secondRequest = try buildRequest(refreshed)
-            try assertNoForbiddenWriteHeaders(secondRequest)
-            let second = try await performWriteOperation(secondRequest)
-            if second.status == 401, isCurrent() {
-                onRepeatedRejection(refreshed)
+    ) async throws -> AtumHTTPResponse {
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: 30,
+            resourceTimeout: 300,
+            maximumBodyBytes: 1_048_576,
+            protocolClasses: protocolClasses
+        )
+        do {
+            return try await AtumHTTPTransport.sendAuthorized(
+                policy: policy,
+                isCurrent: isCurrent,
+                singleFlight: refreshCoordinator,
+                authorize: { [self] rejected in try await self.writeBearer(rejecting: rejected) },
+                onRepeatedUnauthorized: onRepeatedRejection
+            ) { token in
+                let request = try buildRequest(token)
+                try assertNoForbiddenWriteHeaders(request)
+                return request
             }
-            return second
+        } catch let failure as DriveWriteFailure {
+            throw failure
+        } catch let failure as DriveFailure {
+            throw mapTransportFailure(failure)
+        } catch let error as AtumHTTPTransportError {
+            throw mapTransportFailure(mapReadTransportError(error))
+        } catch is CancellationError {
+            throw DriveWriteFailure.cancelled
+        } catch {
+            throw DriveWriteFailure.serviceUnavailable(retryAfter: nil)
         }
-        return first
     }
 
     private func writeBearer(rejecting rejected: MatrixBearerRejection? = nil) async throws -> String {
@@ -1300,27 +1343,6 @@ public extension DriveWriting {
             throw DriveWriteFailure.cancelled
         } catch {
             throw DriveWriteFailure.unauthenticated
-        }
-    }
-
-    private func performWriteOperation(_ request: URLRequest) async throws -> DriveHTTPResponse {
-        let operation = DriveDataOperation(
-            request: request,
-            protocolClasses: protocolClasses,
-            maximumBodyBytes: 1_048_576
-        )
-        do {
-            return try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { operation.start($0) }
-            } onCancel: {
-                operation.cancel()
-            }
-        } catch let failure as DriveFailure {
-            throw mapTransportFailure(failure)
-        } catch is CancellationError {
-            throw DriveWriteFailure.cancelled
-        } catch {
-            throw DriveWriteFailure.serviceUnavailable(retryAfter: nil)
         }
     }
 
@@ -1544,7 +1566,7 @@ public extension DriveWriting {
         }
     }
 
-    private func writeFailure(_ response: DriveHTTPResponse, operationContext: Bool) -> DriveWriteFailure {
+    private func writeFailure(_ response: AtumHTTPResponse, operationContext: Bool) -> DriveWriteFailure {
         if response.status == 401 {
             return .unauthenticated
         }
@@ -1698,189 +1720,9 @@ private struct GraphItem: Decodable {
     }
 }
 
-private struct DriveHTTPResponse: Sendable {
-    let status: Int
-    let headers: [String: String]
-    let body: Data
-}
-
-private class DriveOperation: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    let lock = NSLock()
-    let request: URLRequest
-    let protocolClasses: [URLProtocol.Type]?
-    var session: URLSession?
-    var task: URLSessionTask?
-    var continuation: CheckedContinuation<DriveHTTPResponse, any Error>?
-    var status: Int?
-    var headers = [String: String]()
-    var accepted = false
-    var finished = false
-
-    init(request: URLRequest, protocolClasses: [URLProtocol.Type]?) {
-        self.request = request
-        self.protocolClasses = protocolClasses
-    }
-
-    func start(_ continuation: CheckedContinuation<DriveHTTPResponse, any Error>) {
-        let newTask: URLSessionTask? = lock.withLock {
-            guard !finished else { return nil }
-            self.continuation = continuation
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.httpCookieStorage = nil
-            configuration.httpShouldSetCookies = false
-            configuration.urlCredentialStorage = nil
-            configuration.urlCache = nil
-            configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            configuration.timeoutIntervalForRequest = 30
-            configuration.timeoutIntervalForResource = 300
-            configuration.waitsForConnectivity = false
-            if let protocolClasses { configuration.protocolClasses = protocolClasses }
-            let queue = OperationQueue()
-            queue.maxConcurrentOperationCount = 1
-            let session = URLSession(configuration: configuration, delegate: self,
-                                     delegateQueue: queue)
-            self.session = session
-            let task = session.dataTask(with: request)
-            self.task = task
-            return task
-        }
-        guard let newTask else {
-            continuation.resume(throwing: DriveFailure.cancelled)
-            return
-        }
-        newTask.resume()
-    }
-
-    func cancel() { finish(.failure(DriveFailure.cancelled)) }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-        finish(.failure(DriveFailure.redirectRefused))
-    }
-
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        completionHandler(.performDefaultHandling, nil)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
-                    didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let http = response as? HTTPURLResponse,
-              http.url == request.url else {
-            completionHandler(.cancel)
-            finish(.failure(DriveFailure.invalidResponse))
-            return
-        }
-        do {
-            try prepareForResponse(status: http.statusCode)
-        } catch {
-            completionHandler(.cancel)
-            finish(.failure(error))
-            return
-        }
-        lock.withLock {
-            status = http.statusCode
-            headers = http.allHeaderFields.reduce(into: [:]) { result, entry in
-                guard let key = entry.key as? String else { return }
-                result[key] = String(describing: entry.value)
-            }
-            accepted = true
-        }
-        completionHandler(.allow)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
-                    didReceive data: Data) {
-        consume(data)
-    }
-
-    func consume(_ data: Data) {}
-    func prepareForResponse(status: Int) throws {}
-
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    didCompleteWithError error: (any Error)?) {
-        if let error {
-            finish(.failure(Self.transportFailure(error)))
-        } else {
-            complete()
-        }
-    }
-
-    private static func transportFailure(_ error: any Error) -> DriveFailure {
-        let code = (error as? URLError)?.code
-            ?? URLError.Code(rawValue: (error as NSError).code)
-        switch code {
-        case .cancelled: return .cancelled
-        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
-            return .offline
-        case .timedOut: return .timedOut
-        case .secureConnectionFailed, .serverCertificateHasBadDate,
-             .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
-             .serverCertificateNotYetValid, .clientCertificateRejected,
-             .clientCertificateRequired:
-            return .secureConnectionFailed
-        default:
-            return .serviceUnavailable(retryAfter: nil)
-        }
-    }
-
-    func complete() {
-        let response: DriveHTTPResponse? = lock.withLock {
-            guard accepted, let status else { return nil }
-            return DriveHTTPResponse(status: status, headers: headers, body: Data())
-        }
-        finish(response.map(Result.success) ?? .failure(DriveFailure.invalidResponse))
-    }
-
-    func finish(_ result: Result<DriveHTTPResponse, any Error>) {
-        let state: (CheckedContinuation<DriveHTTPResponse, any Error>?, URLSessionTask?, URLSession?) = lock.withLock {
-            guard !finished else { return (nil, nil, nil) }
-            finished = true
-            let value = (continuation, task, session)
-            continuation = nil
-            task = nil
-            session = nil
-            return value
-        }
-        state.1?.cancel()
-        state.2?.invalidateAndCancel()
-        state.0?.resume(with: result)
-    }
-}
-
-private final class DriveDataOperation: DriveOperation, @unchecked Sendable {
-    private let maximumBodyBytes: Int
-    private var bytes = Data()
-
-    init(request: URLRequest, protocolClasses: [URLProtocol.Type]?, maximumBodyBytes: Int) {
-        self.maximumBodyBytes = maximumBodyBytes
-        super.init(request: request, protocolClasses: protocolClasses)
-    }
-
-    override func consume(_ data: Data) {
-        let tooLarge = lock.withLock { () -> Bool in
-            guard !finished else { return false }
-            guard bytes.count <= maximumBodyBytes - data.count else { return true }
-            bytes.append(data)
-            return false
-        }
-        if tooLarge { finish(.failure(DriveFailure.responseTooLarge)) }
-    }
-
-    override func complete() {
-        let response: DriveHTTPResponse? = lock.withLock {
-            guard accepted, let status else { return nil }
-            return DriveHTTPResponse(status: status, headers: headers, body: bytes)
-        }
-        finish(response.map(Result.success) ?? .failure(DriveFailure.invalidResponse))
-    }
-}
-
-private final class DriveDownloadOperation: DriveOperation, @unchecked Sendable {
+/// Streams a Drive file download directly to its staging file with backup
+/// exclusion, file protection, bounded byte cap, and failure cleanup.
+private final class DriveFileDownloadSink: @unchecked Sendable {
     private let destination: URL
     private let maximumBodyBytes: Int64
     private let progress: @Sendable (Int64, Int64) -> Void
@@ -1889,21 +1731,13 @@ private final class DriveDownloadOperation: DriveOperation, @unchecked Sendable 
     private var handle: FileHandle?
     private var streamsBody = false
 
-    init(request: URLRequest, destination: URL, protocolClasses: [URLProtocol.Type]?,
-         maximumBodyBytes: Int64,
-         progress: @escaping @Sendable (Int64, Int64) -> Void) {
+    init(destination: URL, maximumBodyBytes: Int64, progress: @escaping @Sendable (Int64, Int64) -> Void) {
         self.destination = destination
         self.maximumBodyBytes = maximumBodyBytes
         self.progress = progress
-        super.init(request: request, protocolClasses: protocolClasses)
     }
 
-    override func start(_ continuation: CheckedContinuation<DriveHTTPResponse, any Error>) {
-        try? FileManager.default.removeItem(at: destination)
-        super.start(continuation)
-    }
-
-    override func prepareForResponse(status: Int) throws {
+    func prepareForResponse(status: Int) throws {
         guard (200...299).contains(status) else {
             try? FileManager.default.removeItem(at: destination)
             fileLock.withLock { streamsBody = false }
@@ -1936,39 +1770,35 @@ private final class DriveDownloadOperation: DriveOperation, @unchecked Sendable 
         }
     }
 
-    override func consume(_ data: Data) {
-        do {
-            guard fileLock.withLock({ streamsBody }) else { return }
-            let completed: Int64 = try fileLock.withLock {
-                guard streamsBody, let handle,
-                      written <= maximumBodyBytes - Int64(data.count) else {
-                    throw DriveFailure.responseTooLarge
-                }
-                try handle.write(contentsOf: data)
-                written += Int64(data.count)
-                return written
+    func consume(_ data: Data) throws {
+        guard fileLock.withLock({ streamsBody }) else { return }
+        let completed: Int64 = try fileLock.withLock {
+            guard streamsBody, let handle,
+                  written <= maximumBodyBytes - Int64(data.count) else {
+                throw DriveFailure.responseTooLarge
             }
-            progress(completed, maximumBodyBytes)
-        } catch let failure as DriveFailure {
-            finish(.failure(failure))
-        } catch {
-            finish(.failure(DriveFailure.storageUnavailable))
+            do {
+                try handle.write(contentsOf: data)
+            } catch {
+                throw DriveFailure.storageUnavailable
+            }
+            written += Int64(data.count)
+            return written
         }
+        progress(completed, maximumBodyBytes)
     }
 
-    override func complete() {
+    func complete() throws {
         do {
             try closeHandle()
-            super.complete()
         } catch {
-            finish(.failure(DriveFailure.storageUnavailable))
+            throw DriveFailure.storageUnavailable
         }
     }
 
-    override func finish(_ result: Result<DriveHTTPResponse, any Error>) {
+    func fail() {
         try? closeHandle()
-        if case .failure = result { try? FileManager.default.removeItem(at: destination) }
-        super.finish(result)
+        try? FileManager.default.removeItem(at: destination)
     }
 
     private func closeHandle() throws {

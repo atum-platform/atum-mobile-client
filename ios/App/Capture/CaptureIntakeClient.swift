@@ -248,48 +248,33 @@ final class CaptureIntakeClient {
     }
 
     nonisolated private static func isBearer(_ value: String) -> Bool {
-        !value.isEmpty && value.utf8.count <= 16_384 && value.utf8.allSatisfy { (33...126).contains($0) }
+        AtumHTTPTransport.isValidBearerToken(value, maxUTF8Bytes: 16_384, asciiOnly: true)
     }
 
     static func perform(_ request: URLRequest,
                         resourceTimeout: TimeInterval = 15,
                         onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) async throws -> (Data, Int) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForResource = resourceTimeout
-        let delegate = CaptureNoRedirect(onProgress: onProgress)
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw NativeDomainClientFailure.invalidResponse }
-        guard !(300..<400).contains(http.statusCode) else { throw NativeDomainClientFailure.redirectRefused }
-        let limit = 4 * 1024 * 1024
-        guard response.expectedContentLength <= limit else { throw NativeDomainClientFailure.responseTooLarge }
-        var data = Data()
-        for try await byte in bytes {
-            guard data.count < limit else { throw NativeDomainClientFailure.responseTooLarge }
-            data.append(byte)
+        let requestTimeout = request.timeoutInterval > 0 ? request.timeoutInterval : 15
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: requestTimeout,
+            resourceTimeout: resourceTimeout,
+            maximumBodyBytes: 4 * 1024 * 1024,
+            onSendProgress: onProgress
+        )
+        do {
+            let response = try await AtumHTTPTransport.send(request, policy: policy)
+            return (response.body, response.status)
+        } catch let error as AtumHTTPTransportError {
+            switch error {
+            case .redirectRefused: throw NativeDomainClientFailure.redirectRefused
+            case .responseTooLarge: throw NativeDomainClientFailure.responseTooLarge
+            case .invalidResponse: throw NativeDomainClientFailure.invalidResponse
+            case .invalidRequest: throw NativeDomainClientFailure.invalidRequest
+            case .authenticationRefused: throw NativeDomainClientFailure.authenticationRefused
+            case .cancelled, .dispatchBlocked: throw CancellationError()
+            case .offline, .timedOut, .secureConnectionFailed, .transportUnavailable:
+                throw NativeDomainClientFailure.transportUnavailable
+            }
         }
-        return (data, http.statusCode)
-    }
-}
-
-final class CaptureNoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    private let onProgress: (@Sendable (Int64, Int64) -> Void)?
-
-    init(onProgress: (@Sendable (Int64, Int64) -> Void)? = nil) {
-        self.onProgress = onProgress
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
-                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        onProgress?(totalBytesSent, totalBytesExpectedToSend)
     }
 }

@@ -30,36 +30,22 @@ public protocol CompanyWorkPlatformTransport: Sendable {
 }
 
 /// Ephemeral URLSession transport with zero disk cache, zero cookies, and strict redirect refusal.
-public final class URLSessionCompanyWorkHTTPTransport: NSObject, CompanyWorkHTTPTransport, URLSessionTaskDelegate, @unchecked Sendable {
+public final class URLSessionCompanyWorkHTTPTransport: CompanyWorkHTTPTransport, @unchecked Sendable {
     private let session: URLSession
 
     public init(timeoutInterval: TimeInterval = 30) {
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.timeoutIntervalForRequest = timeoutInterval
-        config.timeoutIntervalForResource = timeoutInterval * 2
-        self.session = URLSession(configuration: config, delegate: nil, delegateQueue: nil)
-        super.init()
+        self.session = AtumHTTPTransport.sharedSession(
+            requestTimeout: timeoutInterval,
+            resourceTimeout: timeoutInterval * 2
+        )
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request, delegate: self)
+        let (data, response) = try await session.data(for: request, delegate: AtumNoRedirectDelegate.shared)
         guard let http = response as? HTTPURLResponse else {
             throw CompanyWorkClientError.unavailable
         }
         return (data, http)
-    }
-
-    public func urlSession(_ session: URLSession,
-                           task: URLSessionTask,
-                           willPerformHTTPRedirection response: HTTPURLResponse,
-                           newRequest request: URLRequest,
-                           completionHandler: @escaping (URLRequest?) -> Void) {
-        // Refuse all HTTP redirects to prevent credential/assertion leakage.
-        completionHandler(nil)
     }
 }
 

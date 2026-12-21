@@ -149,20 +149,17 @@ extension LiveMatrixSession {
         try Task.checkCancellation()
         try runtime.requireCurrent()
         let session = try runtime.client.session()
-        guard var url = URLComponents(string: session.homeserverUrl), url.scheme == "https",
-              url.host?.isEmpty == false, url.user == nil, url.password == nil, url.fragment == nil, url.query == nil
-        else { throw CaptureRoomFailure.unavailable }
-        let base = url.percentEncodedPath.hasSuffix("/") ? String(url.percentEncodedPath.dropLast()) : url.percentEncodedPath
-        url.percentEncodedPath = base + path
-        if !query.isEmpty {
-            url.queryItems = query
-            url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        do {
+            return try MatrixHomeserverHTTP.makeRequest(
+                homeserver: session.homeserverUrl,
+                percentEncodedPath: path,
+                accessToken: session.accessToken,
+                queryItems: query,
+                timeout: timeout
+            )
+        } catch {
+            throw CaptureRoomFailure.unavailable
         }
-        guard let target = url.url else { throw CaptureRoomFailure.unavailable }
-        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
-        request.httpShouldHandleCookies = false
-        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
-        return request
     }
 }
 

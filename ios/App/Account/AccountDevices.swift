@@ -1,3 +1,4 @@
+import AtumNativeAPI
 import Foundation
 import MatrixRustSDK
 
@@ -138,25 +139,25 @@ extension LiveMatrixSession {
     func ownDevicesJSON() async throws -> Data {
         try runtime.requireCurrent()
         let session = try runtime.client.session()
-        guard var components = URLComponents(string: session.homeserverUrl), components.scheme == "https",
-              components.host?.isEmpty == false else { throw AccountDevicesFailure.invalid }
-        components.path = (components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path)
-            + "/_matrix/client/v3/devices"
-        guard let url = components.url else { throw AccountDevicesFailure.invalid }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.httpMethod = "GET"
-        request.httpShouldHandleCookies = false
-        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        let transport = URLSession(configuration: configuration, delegate: AccountDevicesNoRedirect(),
-                                   delegateQueue: nil)
-        defer { transport.finishTasksAndInvalidate() }
-        let (data, response) = try await transport.data(for: request)
+        let response: MatrixHomeserverHTTP.Response
+        do {
+            response = try await MatrixHomeserverHTTP.send(
+                homeserver: session.homeserverUrl,
+                percentEncodedPath: "/_matrix/client/v3/devices",
+                accessToken: session.accessToken,
+                acceptedStatuses: [200]
+            )
+        } catch MatrixHomeserverHTTP.Error.invalidEndpoint,
+                MatrixHomeserverHTTP.Error.invalidPath,
+                MatrixHomeserverHTTP.Error.invalidToken {
+            throw AccountDevicesFailure.invalid
+        } catch MatrixHomeserverHTTP.Error.unexpectedStatus,
+                MatrixHomeserverHTTP.Error.redirectRefused,
+                MatrixHomeserverHTTP.Error.responseTooLarge {
+            throw AccountDevicesFailure.refused
+        }
         try runtime.requireCurrent()
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw AccountDevicesFailure.refused }
-        return data
+        return response.body
     }
 
     /// This session's own device ID, to leave this phone out of the list.
@@ -173,12 +174,6 @@ extension LiveMatrixSession {
         try runtime.requireCurrent()
         return AccountDeviceSignOut.validatedURL(raw, deviceID: deviceID)
     }
-}
-
-private final class AccountDevicesNoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async
-        -> URLRequest? { nil }
 }
 
 extension LiveAppModel {
