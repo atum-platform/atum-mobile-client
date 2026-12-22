@@ -313,6 +313,16 @@ final class LiveConversationStore: ConversationStore {
     /// A mirror set with the snapshot (`refreshRowMirrors()`), so the chat
     /// screen never re-renders for a streaming token that keeps it.
     private(set) var hasCompletedFirstAssistantReply = false
+    /// Bot API 1.3 starter chips: positive evidence that the timeline is
+    /// attached, loaded back to the start of history, has no pending sends,
+    /// and contains no messages written by me. Stored mirror updated on change
+    /// so `AppBotChatChipsStrip` never subscribes to `snapshot`.
+    private(set) var confirmedZeroOwnMessages = false
+    /// Bot API 1.3: the newest loaded row from the confirmed bot; stored mirror
+    /// updated on change so chips lifecycle never subscribes to `snapshot`.
+    private(set) var latestChatChipsBotRowID: String?
+    @ObservationIgnored private var snapshotHasOwnMessage = false
+    @ObservationIgnored private var cachedChatChipsBotUserID: String?
     /// The owner's activity switch (§9.1); changes while the chat is open.
     private(set) var shareActivity: Bool
 
@@ -553,8 +563,9 @@ final class LiveConversationStore: ConversationStore {
     }
 
     /// The mirrors derived from the rows (`transcript`, the empty state, the
-    /// working agent, the first finished reply), each written only when its
-    /// value changes. Runs when the snapshot or the room's agents change.
+    /// working agent, the first finished reply, app-bot chips facts), each
+    /// written only when its value changes. Runs when the snapshot or the
+    /// room's agents change.
     private func refreshRowMirrors() {
         refreshTranscript()
         refreshEmptyChat()
@@ -567,6 +578,25 @@ final class LiveConversationStore: ConversationStore {
             && FirstWinCompanionBridgePolicy.hasCompletedFirstReply(snapshot.rows.lazy.map(\.item),
                                                                     agent: agentUserIDs.first)
         if completed != hasCompletedFirstAssistantReply { hasCompletedFirstAssistantReply = completed }
+        snapshotHasOwnMessage = snapshot.rows.contains { $0.item.isOwn }
+        refreshChatChipsMirrors(forceRowScan: true)
+    }
+
+    /// Updates `confirmedZeroOwnMessages` and `latestChatChipsBotRowID` only
+    /// when their values change, keeping `ChatComposer` and chips lifecycle
+    /// isolated from per-token `snapshot` mutations.
+    private func refreshChatChipsMirrors(forceRowScan: Bool = false) {
+        let zeroOwn = !isClosed && core.isAttached && core.reachedTimelineStart
+            && core.pendingSends.isEmpty && !snapshotHasOwnMessage
+        if zeroOwn != confirmedZeroOwnMessages { confirmedZeroOwnMessages = zeroOwn }
+        let bot = isClosed ? nil : confirmedOneToOneBotUserID
+        if forceRowScan || bot != cachedChatChipsBotUserID {
+            cachedChatChipsBotUserID = bot
+            let botRowID = bot.flatMap { botID in
+                snapshot.rows.last { !$0.item.isOwn && $0.item.sender == botID }?.id
+            }
+            if botRowID != latestChatChipsBotRowID { latestChatChipsBotRowID = botRowID }
+        }
     }
 
     private func refreshTranscript() {
@@ -793,8 +823,10 @@ final class LiveConversationStore: ConversationStore {
         let changedSenders = mapperInfo.mappingAgentUserIDs.symmetricDifference(updated.mappingAgentUserIDs)
             .union(mapperInfo.catalogBotUserIDs.symmetricDifference(updated.catalogBotUserIDs))
         let relevantSenders = updated.confirmedMemberUserIDs?.union(mappedSenderIDs)
+        let effectiveUpdatedEncryption = updated.roomIsEncrypted
+            ?? (room != nil && roomIsEncrypted == false ? false : nil)
         let mappingChanged = mapperInfo.mappingContext != updated.mappingContext
-            || (mapperInfo.roomIsEncrypted == false) != (updated.roomIsEncrypted == false)
+            || (mapperInfo.roomIsEncrypted == false) != (effectiveUpdatedEncryption == false)
             || (mapperInfo.languageCode != updated.languageCode
                 && updated.context.kind == .appBot)
             || (relevantSenders.map { !$0.isDisjoint(with: changedSenders) } ?? !changedSenders.isEmpty)
@@ -808,11 +840,15 @@ final class LiveConversationStore: ConversationStore {
         // chips strip and its cache must not wait for a reattach.
         if updated.roomIsEncrypted == true, roomIsEncrypted != true { roomIsEncrypted = true }
         info = updated
+        if effectiveUpdatedEncryption == false, info.roomIsEncrypted == nil {
+            info.roomIsEncrypted = false
+        }
         if scopeChanged || mappingChanged { refreshAwaitingAnswer() }
         if scopeChanged || mappingChanged { contextRevision &+= 1 }
         if let makeTyping { self.makeTyping = makeTyping }
         // The bot reply row depends on the room's confirmed members.
         if botReplyRowID(in: transcript.contentRows) != transcript.botReplyRowID { refreshTranscript() }
+        refreshChatChipsMirrors()
         if !mappingChanged {
             if scopeChanged {
                 core.updateCompanyTurnScope(updated.context.companyTurnScope)
@@ -1058,22 +1094,6 @@ final class LiveConversationStore: ConversationStore {
         chatChipsSignalHandle = nil
         chatChipsSignalTask?.cancel()
         chatChipsSignalTask = nil
-    }
-
-    /// Bot API 1.3 starter chips: positive evidence that the timeline is
-    /// attached, loaded back to the start of history, has no pending sends,
-    /// and contains no messages written by me.
-    var confirmedZeroOwnMessages: Bool {
-        guard !isClosed, core.isAttached, core.reachedTimelineStart,
-              core.pendingSends.isEmpty else { return false }
-        return !snapshot.rows.contains { $0.item.isOwn }
-    }
-
-    /// Bot API 1.3: the newest loaded row from the confirmed bot; a change
-    /// asks for one coalesced chips read.
-    var latestChatChipsBotRowID: String? {
-        guard let bot = chatChipsBotUserID else { return nil }
-        return snapshot.rows.last { !$0.item.isOwn && $0.item.sender == bot }?.id
     }
 
     func botReplyRowID(in rows: [ChatRow]) -> String? {
@@ -1327,6 +1347,25 @@ final class LiveConversationStore: ConversationStore {
         turnStop.announce = announce
     }
 
+    /// Resolves the room's initial encryption state before attaching the first
+    /// `Timeline`. Seeds from the live SDK's cached state, then the session's
+    /// known `ConversationRoomInfo.roomIsEncrypted`; for app-bot rooms where
+    /// both are still unknown (`nil`), awaits the SDK's local encryption check
+    /// up front so plain app-bot rooms never mount encrypted-stripped and
+    /// double-attach. Strictly fail-closed: encrypted (`true`) and unknown
+    /// (`nil`) never grant plain-room privileges.
+    static func resolveInitialEncryption(
+        kind: RoomKind,
+        cachedEncryption: Bool?,
+        infoEncryption: Bool?,
+        loadLatestEncryption: () async -> Bool?
+    ) async -> Bool? {
+        if let cachedEncryption { return cachedEncryption }
+        if let infoEncryption { return infoEncryption }
+        guard kind == .appBot else { return nil }
+        return await loadLatestEncryption()
+    }
+
     /// Opens the room's timeline on the current session. Called on open and
     /// after every session renewal; a previous timeline is closed first.
     func attach(room: Room, isCurrent: @escaping @MainActor () -> Bool = { true }) async {
@@ -1340,9 +1379,18 @@ final class LiveConversationStore: ConversationStore {
         // Before the timeline (and before the chips read can land), so a
         // chips signal sent while the chat opens is never missed.
         observeChatChipsSignals(in: room, generation: generation)
-        mapperInfo = info
-        let isEncrypted = TimelineController.cachedEncryption(of: room)
+        let isEncrypted = await Self.resolveInitialEncryption(
+            kind: info.context.kind,
+            cachedEncryption: TimelineController.cachedEncryption(of: room),
+            infoEncryption: info.roomIsEncrypted,
+            loadLatestEncryption: { await TimelineController.encryption(of: room) }
+        )
+        guard generation == self.generation, !isClosed, !Task.isCancelled, isCurrent(),
+              room.membership() == .joined else { return }
         roomIsEncrypted = isEncrypted
+        if info.roomIsEncrypted == nil, let isEncrypted { info.roomIsEncrypted = isEncrypted }
+        mapperInfo = info
+        mapperInfo.roomIsEncrypted = isEncrypted
         // Keep SDK profile labels as fallbacks in the buffer. Account names
         // are applied by the existing controller to every projection.
         let mapperRoom = ItemMapperRoom(roomID: roomID, context: info.context, isEncrypted: isEncrypted,
@@ -2099,6 +2147,7 @@ final class LiveConversationStore: ConversationStore {
             pagination = core.pagination
             refreshEmptyChat()
         }
+        refreshChatChipsMirrors()
         // The draft's mirrors follow the draft and an edit opening or closing
         // (the mention query depends on it).
         var draftInputsChanged = false

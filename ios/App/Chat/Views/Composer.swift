@@ -112,7 +112,6 @@ struct ChatComposer: View {
             }
             composerSurface
         }
-        .modifier(AppBotChatChipsLifecycle(context: appBotChatChips, store: store))
         // Polish P3 (audit issue 2): the lines above the pill (a refusal, the
         // stop notice, the @ picker) come and go with a quick
         // fade instead of popping.
@@ -120,14 +119,10 @@ struct ChatComposer: View {
         .padding(.horizontal, design.kit.space(.s3))
         .padding(.top, 6)
         .padding(.bottom, design.kit.space(.s2))
-        // B3: the composer growing (a new line, a chip, a notice line)
-        // keeps the newest row visible while following. Handed over after
-        // the layout pass: the store reads and writes its observed follow
-        // state in `handle(_:)`, and doing that inside layout makes UIKit's
-        // observation tracking lay the screen out again.
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { old, new in
-            if new > old + 0.5 { Task { @MainActor in store.handle(.composerGrew) } }
-        }
+        // Bottom-bar height changes (multi-line typing, chips, notices) adjust
+        // the ScrollView's `.safeAreaBar(edge: .bottom)` `insetBottom` and are
+        // re-pinned once in `TranscriptView.geometryChanged`, avoiding a second
+        // delayed `composerGrew` scroll bounce.
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             store.handle(.keyboardWillShow)
         }
@@ -1581,7 +1576,7 @@ struct ComposerMentionPicker: View {
                         HStack(spacing: 10) {
                             if bot.agentUserID == candidate.userID {
                                 CompanyBotFace(identity: bot, name: candidate.name, size: 28,
-                                               loadMatrixThumbnail: loadMatrixThumbnail)
+                                               loadMatrixThumbnail: loadMatrixThumbnail?.load)
                             } else {
                                 Image(design.symbol("UserCircle"))
                                     .font(.title3)

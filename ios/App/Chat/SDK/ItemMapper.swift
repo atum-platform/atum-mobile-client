@@ -50,10 +50,57 @@ struct MappedItem: Sendable {
     let sendFailureClass: String?
 }
 
+/// Bounded per-timeline memoization for `botAPI` and `appBotMeta` parses so
+/// read-receipt, reaction, and local send-state `.set` diffs skip redundant
+/// UniFFI `latestJson()` crossings and JSON decoding.
+struct ItemMapperBotParseCache {
+    struct Key: Hashable, Sendable {
+        let uniqueID: String
+        let body: String
+        let isEdited: Bool
+        let roomIsEncrypted: Bool?
+    }
+
+    struct Value: Equatable, Sendable {
+        var botAPI: BotAPIMessage?
+        var appBotMeta: String?
+    }
+
+    let capacity: Int
+    private var entries = [Key: Value]()
+    private var insertionOrder = [Key]()
+
+    init(capacity: Int = 256) {
+        self.capacity = max(1, capacity)
+    }
+
+    var count: Int { entries.count }
+
+    mutating func clear() {
+        entries.removeAll(keepingCapacity: false)
+        insertionOrder.removeAll(keepingCapacity: false)
+    }
+
+    mutating func value(for key: Key, resolve: () -> Value) -> Value {
+        if let cached = entries[key] {
+            return cached
+        }
+        let resolved = resolve()
+        if insertionOrder.count >= capacity {
+            let evicted = insertionOrder.removeFirst()
+            entries.removeValue(forKey: evicted)
+        }
+        insertionOrder.append(key)
+        entries[key] = resolved
+        return resolved
+    }
+}
+
 final class ItemMapper {
     private let room: ItemMapperRoom
     private let calendar: Calendar
     private var identities: DisplayIdentityTable
+    private var botParseCache = ItemMapperBotParseCache()
 
     /// `aliases`: the previous timeline's (`DisplayIdentityTable`), so a
     /// timeline rebuilt on a token renewal keeps every row's ID.
@@ -67,7 +114,10 @@ final class ItemMapper {
     var aliases: [String: String] { identities.aliases }
 
     /// Before mapping a `reset` or `clear` batch.
-    func beginReset() { identities.beginReset() }
+    func beginReset() {
+        identities.beginReset()
+        botParseCache.clear()
+    }
 
     /// After every batch.
     func finishBatch() { identities.finishBatch() }
@@ -95,10 +145,22 @@ final class ItemMapper {
         let content = Self.content(event.content)
         let relations = ChatItem.relations(event.content)
         let hiddenPlaintext = isHiddenPlaintext(event, content: content)
-        let latestJSON = event.lazyProvider.latestJson()
         let original = event.lazyProvider.debugInfo().originalJson
-        let originalJSON = content.isEdited ? original : latestJSON ?? original
-        let voiceTranscriptJSON = VoiceTranscriptContract.sidecarJSON(original: original, latest: latestJSON)
+        var resolvedLatestJSON: String?? = nil
+        func latestJSON() -> String? {
+            if let cached = resolvedLatestJSON { return cached }
+            let value = event.lazyProvider.latestJson()
+            resolvedLatestJSON = .some(value)
+            return value
+        }
+        // An unedited remote event's latest JSON is identical to `original`;
+        // skipping `latestJson()` avoids an unnecessary UniFFI crossing on
+        // receipt/reaction `.set` diffs.
+        let effectiveLatestForSidecars: String? = (event.isRemote && !content.isEdited && original != nil)
+            ? original : latestJSON()
+        let originalJSON = content.isEdited ? original : (effectiveLatestForSidecars ?? original)
+        let voiceTranscriptJSON = VoiceTranscriptContract.sidecarJSON(original: original,
+                                                                      latest: effectiveLatestForSidecars)
         let hiddenVoiceTranscript = voiceTranscriptJSON != nil
         let hiddenWorkProtocol = WorkProtocolFilter.isHiddenLearningEvent(json: originalJSON)
         let hiddenFirstRunGreeting = event.isOwn
@@ -132,9 +194,11 @@ final class ItemMapper {
         let mayCarryMarkers = !event.isOwn
             && (room.context.companyTurnScope != nil || room.context.transientAgentUserIDs.contains(sender))
         let markers = mayCarryMarkers && (kind == .notice || kind == .message)
-            ? AtumTurnMarkers.parse(json: content.isEdited ? event.lazyProvider.latestJson() : originalJSON,
+            ? AtumTurnMarkers.parse(json: content.isEdited ? latestJSON() : originalJSON,
                                     originalJSON: content.isEdited ? originalJSON : nil)
             : AtumTurnMarkers()
+        let botMetadata = botMetadata(event, uniqueID: uniqueID, content: content, kind: kind,
+                                      latestJSON: latestJSON)
         var item = ChatItem(
             // §2.3 rule 2, the one place a row's ID is chosen; the rule is
             // `DisplayIdentityTable` (AtumChat, tested).
@@ -158,13 +222,13 @@ final class ItemMapper {
             receiptUserIDs: ChatItem.receiptUserIDs(event.readReceipts),
             resultFor: ChatItem.resultFor(kind: kind, sender: sender, replyTo: relations.replyTo,
                                           agentUserIDs: room.context.agentUserIDs),
-            appBotMeta: appBotMeta(event, kind: kind),
-            botAPI: botAPIMessage(event, kind: kind),
+            appBotMeta: botMetadata.appBotMeta,
+            botAPI: botMetadata.botAPI,
             senderAvatarURI: ChatItem.senderAvatarURI(event.senderProfile),
             privateCosGreeting: kind != .message ? nil
                 : privateCosGreeting(event.content, body: content.body, sender: sender),
             redactedAsEndedTurn: kind == .placeholder(.redacted) && ClearedWorkingLine.matches(
-                json: event.lazyProvider.debugInfo().originalJson, originalSender: sender)
+                json: original, originalSender: sender)
         )
         markers.apply(to: &item)
         // Matrix HTML for people and agents (desktop's rule): only a text,
@@ -211,7 +275,7 @@ final class ItemMapper {
                 item.threadSummary = threadSummary(message.threadSummary)
             } else {
                 item.isLegacyThreadResult = AtumTurnMarkers.isLegacyThreadResult(
-                    json: originalJSON ?? event.lazyProvider.latestJson())
+                    json: originalJSON ?? latestJSON())
             }
         }
         ChatActionEventFacts.apply(from: event, to: &item, plainRoom: room.isEncrypted == false)
@@ -390,14 +454,39 @@ final class ItemMapper {
         return !MobilePlaintextEventPolicy.shows(roomEncrypted: room.isEncrypted, sentInClear: sentInClear)
     }
 
-    /// `appBotMeta` (§2.3 rule 6, S5's parser input): the latest JSON of a
-    /// notice from a catalog bot in a plain bot room, edits included
-    /// (`LazyTimelineItemProvider.latestJson()`). Stored raw; never parsed
-    /// here. Everything else carries none.
-    private func appBotMeta(_ event: EventTimelineItem, kind: ChatItem.Kind) -> String? {
-        guard room.isEncrypted == false, kind == .notice,
-              room.catalogBotUserIDs.contains(event.sender) else { return nil }
-        return event.lazyProvider.latestJson()
+    /// Memoized `appBotMeta` + `botAPI` decode for a catalog bot's plain-room
+    /// messages and notices. Fail-closed on encrypted or unknown rooms;
+    /// read-receipt, reaction, and local send-state `.set` diffs hit the
+    /// bounded cache without crossing UniFFI `latestJson()` or re-decoding JSON.
+    private func botMetadata(_ event: EventTimelineItem, uniqueID: String,
+                             content: RowContent, kind: ChatItem.Kind,
+                             latestJSON: () -> String?) -> ItemMapperBotParseCache.Value {
+        guard room.isEncrypted == false,
+              room.catalogBotUserIDs.contains(event.sender) else {
+            return .init(botAPI: nil, appBotMeta: nil)
+        }
+        switch kind {
+        case .notice, .message, .image: break
+        default: return .init(botAPI: nil, appBotMeta: nil)
+        }
+        let key = ItemMapperBotParseCache.Key(
+            uniqueID: uniqueID,
+            body: content.body,
+            isEdited: content.isEdited,
+            roomIsEncrypted: room.isEncrypted
+        )
+        return botParseCache.value(for: key) {
+            guard let raw = latestJSON() else { return .init(botAPI: nil, appBotMeta: nil) }
+            if case .notice = kind {
+                return .init(botAPI: nil, appBotMeta: raw)
+            }
+            let parsed = BotAPIMessage.parse(
+                latestJSON: raw,
+                authorization: .init(expectedCatalogBotUserID: event.sender,
+                                     itemSender: event.sender, roomIsEncrypted: false)
+            )
+            return .init(botAPI: parsed, appBotMeta: nil)
+        }
     }
 
     /// The Chief of Staff greeting's links (desktop `privateCosGreetingLinks`):
@@ -426,25 +515,6 @@ final class ItemMapper {
         }
         guard let formatted, case .html = formatted.format, !formatted.body.isEmpty else { return nil }
         return formatted.body
-    }
-
-    /// Transport mode never reaches this projection. Every formatted Bot API
-    /// body/photo stands on its own latest event envelope from the exact
-    /// catalog bot in a plain room; malformed metadata leaves the ordinary
-    /// Matrix message intact.
-    private func botAPIMessage(_ event: EventTimelineItem, kind: ChatItem.Kind) -> BotAPIMessage? {
-        guard room.isEncrypted == false,
-              room.catalogBotUserIDs.contains(event.sender) else { return nil }
-        switch kind {
-        case .message, .image: break
-        default: return nil
-        }
-        guard let latestJSON = event.lazyProvider.latestJson() else { return nil }
-        return BotAPIMessage.parse(
-            latestJSON: latestJSON,
-            authorization: .init(expectedCatalogBotUserID: event.sender,
-                                 itemSender: event.sender, roomIsEncrypted: false)
-        )
     }
 
     private static func isTokenParked(_ state: EventSendState?) -> Bool {

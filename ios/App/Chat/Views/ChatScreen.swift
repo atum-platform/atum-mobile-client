@@ -133,6 +133,10 @@ struct ChatScreen: View {
     /// Its DM's header, greeting and panel show the bot's profile; its rows'
     /// face and name open it. Ignored under `neutralRoomFace`.
     var companyBot: CompanyBotChatContext? = nil
+    /// Stable reference-boxed thumbnail loader (preferred over raw closure
+    /// `loadMatrixThumbnail` so `LiveChatHost` re-renders never defeat row
+    /// `.equatable()`).
+    var thumbnailLoader: ChatThumbnailLoader? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -149,7 +153,10 @@ struct ChatScreen: View {
     @State private var presenter = MessageActionsPresenter()
     @State private var appBotPresenter = AppBotPresenter()
     @State private var mediaPresenter = ChatMediaPresenter()
-    @State private var appBotNoticeDisplays = [String: AppBotNoticeDisplay]()
+    /// Stable reference boxes so row environment values compare by identity
+    /// and never defeat `ChatRowView.equatable()` across parent re-renders.
+    @State private var fallbackThumbnailLoader = ChatThumbnailLoader { _, _ in nil }
+    @State private var companyBotOpenAction = CompanyBotOpenAction()
     @Namespace private var mediaNamespace
     @State private var infoPresented = false
     @State private var pendingPanelOnboarding: (@MainActor () -> Void)?
@@ -212,19 +219,47 @@ struct ChatScreen: View {
         // W4-AH2: on a ground the chat column (not the bar) takes its tone.
         let look = lookContext?.shown(LookAppearance(scheme))
         let columnScheme = look?.ground.map { $0.tone.colorScheme } ?? scheme
+        let resolvedThumbnailLoader = resolveThumbnailLoader()
+        let _ = syncCompanyBotOpenAction()
         let canvas = chatCanvas(theme: theme, actions: actions, covered: covered, members: members,
-                                header: header, roomFace: roomFace, look: look, columnScheme: columnScheme)
-        let withSheets = chatSheets(canvas, actions: actions)
+                                header: header, roomFace: roomFace, look: look, columnScheme: columnScheme,
+                                thumbnailLoader: resolvedThumbnailLoader)
+        let withSheets = chatSheets(canvas, actions: actions, thumbnailLoad: resolvedThumbnailLoader?.load)
         let withWatchers = chatEventWatchers(withSheets, covered: covered)
         chatPresentationCovers(withWatchers, theme: theme)
+    }
+
+    private func resolveThumbnailLoader() -> ChatThumbnailLoader? {
+        if let thumbnailLoader { return thumbnailLoader }
+        guard let loadMatrixThumbnail else { return nil }
+        fallbackThumbnailLoader.load = loadMatrixThumbnail
+        return fallbackThumbnailLoader
+    }
+
+    private func syncCompanyBotOpenAction() {
+        let hasBot = botContext != nil
+        let isBotDM = botDM != nil
+        let hasInfo = info != nil
+        let presentInfo = $infoPresented
+        let presentProfile = $botProfilePresented
+        companyBotOpenAction.handler = {
+            guard hasBot else { return }
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            if isBotDM, hasInfo {
+                presentInfo.wrappedValue = true
+            } else {
+                presentProfile.wrappedValue = true
+            }
+        }
     }
 
     private func chatCanvas(theme: ChatTheme, actions: ChatActions, covered: Bool,
                             members: [String: ChatInfoMember], header: ChatHeaderIdentity?,
                             roomFace: ChatFace, look: ResolvedConversationLook?,
-                            columnScheme: ColorScheme) -> some View {
+                            columnScheme: ColorScheme,
+                            thumbnailLoader: ChatThumbnailLoader?) -> some View {
         TranscriptView(store: store, chrome: chrome, covered: covered, search: search,
-                       availability: transcriptAvailability)
+                       availability: transcriptAvailability, appBotCatalog: appBotCatalog)
             .modifier(ChatLookScope(look: look))
             .overlay {
                 Group {
@@ -243,7 +278,7 @@ struct ChatScreen: View {
                         CompanyChannelIntro(design: design, roomID: store.roomID, company: company,
                                             actions: infoActions.companyChannel)
                     } else if EmptyChatPolicy.content(for: store.kind) == .assistantGreeting {
-                        EmptyChatGreeting(face: greetingFace(roomFace),
+                        EmptyChatGreeting(face: greetingFace(roomFace, thumbnailLoad: thumbnailLoader?.load),
                                           onPickStarter: conversationChat?.banner == nil && aiConsentGate == nil
                                               ? { store.pickStarter($0) } : nil)
                     } else {
@@ -297,7 +332,7 @@ struct ChatScreen: View {
             // (transcript or composer) go to the tray, by the `+`'s rules.
             .modifier(mediaDropTarget(covered: covered, scheme: columnScheme))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { chatToolbar(header: header) }
+            .toolbar { chatToolbar(header: header, thumbnailLoad: thumbnailLoader?.load) }
             .toolbarVisibility(.hidden, for: .tabBar)
             // A company channel or conversation is Team Space: its faces are squircles (owner, 2026-12-01).
             .environment(\.atumAvatarSurface,
@@ -310,11 +345,10 @@ struct ChatScreen: View {
             .environment(\.chatRoomAvatar, avatar)
             .environment(\.chatRoomFace, roomFace)
             .environment(\.chatMembers, members)
-            .environment(\.chatLoadMatrixThumbnail, loadMatrixThumbnail)
+            .environment(\.chatLoadMatrixThumbnail, thumbnailLoader)
             .environment(\.appBotPresentation, appBot)
             .environment(\.appBotPresenter, appBotPresenter)
             .environment(\.appBotChatChips, appBotChatChips)
-            .environment(\.appBotNoticeDisplays, appBotNoticeDisplays)
             .environment(\.chatMediaAccess, mediaAccess)
             .environment(\.chatAttachmentCapability, attachmentCapability)
             .environment(\.chatMediaPresenter, mediaPresenter)
@@ -327,11 +361,12 @@ struct ChatScreen: View {
                          || thread?.flatRuns == true)
             .environment(\.chatNeutralPeerFace, neutralRoomFace)
             .environment(\.chatCompanyBot, botContext.map { context in
-                CompanyBotChatRows(context: context, open: { openBotProfile() })
+                CompanyBotChatRows(context: context, openAction: companyBotOpenAction)
             })
     }
 
-    @ToolbarContentBuilder private func chatToolbar(header: ChatHeaderIdentity?) -> some ToolbarContent {
+    @ToolbarContentBuilder private func chatToolbar(header: ChatHeaderIdentity?,
+                                                    thumbnailLoad: ((String, Int) async -> Data?)?) -> some ToolbarContent {
         ToolbarItem(placement: .principal) {
             if let thread {
                 ChatThreadTitle(design: design, chrome: thread)
@@ -344,7 +379,7 @@ struct ChatScreen: View {
                 // face keeps its photo while the info replaces the
                 // seed (no blip, R16 lane C).
                 ChatTitleCapsule(header: header, design: design,
-                                 loadMatrixThumbnail: loadMatrixThumbnail,
+                                 loadMatrixThumbnail: thumbnailLoad,
                                  onOpen: info == nil ? nil : { openPanel() },
                                  companyBot: botDM)
             } else {
@@ -437,7 +472,7 @@ struct ChatScreen: View {
         if let info, let company = info.company {
             ToolbarItem(placement: .topBarTrailing) {
                 CompanyChannelMembersCapsule(design: design, company: company,
-                                             loadMatrixThumbnail: loadMatrixThumbnail) {
+                                             loadMatrixThumbnail: thumbnailLoad) {
                     openPanel()
                 }
             }
@@ -446,14 +481,15 @@ struct ChatScreen: View {
                                    setPinned: infoActions.setPinned, setMuted: infoActions.setMuted,
                                    openThreads: openThreads.map { open in { () -> Void in open(nil) } },
                                    admission: infoActions.companyChannel?.admission,
-                                   loadMatrixThumbnail: loadMatrixThumbnail) {
+                                   loadMatrixThumbnail: thumbnailLoad) {
                     openPanel()
                 }
             }
         }
     }
 
-    private func chatSheets<Content: View>(_ content: Content, actions: ChatActions) -> some View {
+    private func chatSheets<Content: View>(_ content: Content, actions: ChatActions,
+                                           thumbnailLoad: ((String, Int) async -> Data?)?) -> some View {
         content
             // W4-AG2: Watch on the working line, and the agent's Screen.
             .modifier(AgentScreenHost(entry: agentScreen, design: design, name: info?.title ?? store.title,
@@ -502,7 +538,7 @@ struct ChatScreen: View {
                 if let info {
                     ChatPanelHost(design: design, info: neutralRoomFace ? info.withNeutralFace : info,
                                   actions: panelActions,
-                                  loadMatrixThumbnail: loadMatrixThumbnail,
+                                  loadMatrixThumbnail: thumbnailLoad,
                                   deskChat: panelActions.agentDesk == nil ? nil
                                       : AgentDeskChat(rows: store.snapshot.rows, media: mediaAccess),
                                   companyBot: botDM) {
@@ -538,7 +574,7 @@ struct ChatScreen: View {
             }) {
                 if let botContext {
                     CompanyBotProfileSheet(design: design, context: botContext, store: botContext.store,
-                                           loadMatrixThumbnail: loadMatrixThumbnail, message: {
+                                           loadMatrixThumbnail: thumbnailLoad, message: {
                         pendingBotMessage = botContext.scope
                         botProfilePresented = false
                     }) {
@@ -576,12 +612,10 @@ struct ChatScreen: View {
                 guard appBotComposerReadKey?.startsRead == true else { return }
                 await loadAppBotComposerActions?()
             }
-            // The rows' watchers live in invisible leaves, so a streaming
-            // token never re-runs this body: the app-bot notices only where a
-            // catalog app can post them, and search's rows on a new timeline.
+            // Invisible leaf watchers outside `ChatScreen.body` and `ChatComposer`
+            // so streaming tokens/receipts never re-run the screen or composer.
             .background {
-                ChatRowWatchers(store: store, catalog: appBotCatalog, appBotNoticeDisplays: $appBotNoticeDisplays,
-                                search: search)
+                ChatRowWatchers(store: store, appBotChatChips: appBotChatChips, search: search)
             }
     }
 
@@ -925,11 +959,12 @@ struct ChatScreen: View {
     /// The assistant's face for its empty chat (desktop `--atum-avatar-lg`):
     /// the title capsule's own face, so Atum's logo, a photo or a mark
     /// look the same in both places.
-    @ViewBuilder private func greetingFace(_ roomFace: ChatFace) -> some View {
+    @ViewBuilder private func greetingFace(_ roomFace: ChatFace,
+                                           thumbnailLoad: ((String, Int) async -> Data?)?) -> some View {
         if let botDM {
-            CompanyBotLiveFace(context: botDM, store: botDM.store, size: 64, loadMatrixThumbnail: loadMatrixThumbnail)
+            CompanyBotLiveFace(context: botDM, store: botDM.store, size: 64, loadMatrixThumbnail: thumbnailLoad)
         } else if let info, !neutralRoomFace {
-            ChatInfoAvatar(info: info, size: 64, loadMatrixThumbnail: loadMatrixThumbnail)
+            ChatInfoAvatar(info: info, size: 64, loadMatrixThumbnail: thumbnailLoad)
         } else {
             ChatFaceView(face: roomFace, size: 64)
         }
@@ -1270,55 +1305,23 @@ private struct ChatMemoryComposerBannerHost: View {
     }
 }
 
-/// The chat screen's watchers of the rows, out of its body (one concrete
-/// view, so the screen's long modifier chain stays quick to type-check).
+/// The chat screen's watchers of the rows, out of its body and out of
+/// `ChatComposer` (one concrete view, so the screen's long modifier chain stays
+/// quick to type-check).
 private struct ChatRowWatchers: View {
     let store: LiveConversationStore
-    let catalog: AppBotCatalogPresentation
-    @Binding var appBotNoticeDisplays: [String: AppBotNoticeDisplay]
+    let appBotChatChips: AppBotChatChipsContext?
     let search: ChatSearchSession
 
     var body: some View {
         ZStack {
-            if !catalog.appsByBotUserID.isEmpty {
-                AppBotNoticeWatcher(store: store, catalog: catalog, displays: $appBotNoticeDisplays)
+            if let appBotChatChips {
+                AppBotChatChipsLifecycleHost(context: appBotChatChips, store: store)
             }
             ChatSearchRowsWatcher(store: store, search: search)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-}
-
-/// Projects the app-bot notices' displays (`AppBotNoticeProjection`) off the
-/// main actor, as an invisible leaf so the chat screen never tracks the rows.
-/// Only the rows the projection can use key its task (a catalog app's notices
-/// with app-bot metadata; the projection ignores every other row), so a
-/// streaming answer or a typing row never restarts it. Mounted only while the
-/// catalog has apps; leaving clears what it showed.
-private struct AppBotNoticeWatcher: View {
-    let store: LiveConversationStore
-    let catalog: AppBotCatalogPresentation
-    @Binding var displays: [String: AppBotNoticeDisplay]
-
-    var body: some View {
-        let input = AppBotNoticeProjectionInput(
-            rows: store.snapshot.rows.filter { row in
-                guard case .notice = row.item.kind, row.item.appBotMeta != nil else { return false }
-                return catalog.appsByBotUserID[row.item.sender] != nil
-            },
-            catalog: catalog, roomID: store.roomID, roomIsEncrypted: store.roomIsEncrypted)
-        Color.clear
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .task(id: input) {
-                let projected = await Task.detached(priority: .userInitiated) {
-                    AppBotNoticeProjection.displays(input)
-                }.value
-                guard !Task.isCancelled, projected != displays else { return }
-                displays = projected
-            }
-            .onDisappear { if !displays.isEmpty { displays = [:] } }
     }
 }
 

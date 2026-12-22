@@ -34,6 +34,9 @@ struct TranscriptView: View {
     var search: ChatSearchSession? = nil
     /// R16 lane C: lane A's word that this room has no local timeline.
     var availability: ChatTranscriptAvailability = .automatic
+    /// Catalog snapshot for synchronous, deterministic per-row app-bot notice
+    /// projection (replaces `AppBotNoticeWatcher` + global environment map).
+    var appBotCatalog = AppBotCatalogPresentation.empty
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
@@ -53,6 +56,8 @@ struct TranscriptView: View {
     @State private var rowRelay = ChatRowInteractionsRelay()
     /// Per-frame bookkeeping the body never reads (not observed).
     @State private var scratch = TranscriptScratch()
+    /// Synchronous memoized cache for per-row app-bot notice displays.
+    @State private var appBotNoticeCache = AppBotNoticeProjectionCache()
     @State private var tuning = TranscriptTuning.current
     @State private var routedHighlightRowID: String?
     @State private var routeFocusFailed = 0
@@ -112,22 +117,28 @@ struct TranscriptView: View {
         let following = viewport.followState == .following
         // Messages the agent may still be writing never fold (`MessageFold`).
         let growing = derived.growingIDs
-        let scroll = scrollBody(derived.contentRows, following: following, growing: growing)
+        let appBotNotices = appBotNoticeCache.displays(rows: derived.contentRows, catalog: appBotCatalog,
+                                                       roomID: store.roomID, roomIsEncrypted: store.roomIsEncrypted)
+        let scroll = scrollBody(derived.contentRows, following: following, growing: growing,
+                                botReplyRowID: derived.botReplyRowID, appBotNotices: appBotNotices)
             .overlay(alignment: .top) { loadingEarlierOverlay(derived.loadingEarlier && nearTop) }
         let observed = observingChanges(scroll, derived: derived)
         withRowInteractions(observed)
             .environment(\.chatSeenSlotRowID, derived.seenSlot(flat: flatRuns))
-            .environment(\.chatBotReplyRowID, derived.botReplyRowID)
     }
 
     // The transcript's modifier chain is split into three functions so each
     // type-checks quickly; one expression timed out on the hosted runners.
-    private func transcriptRow(_ row: ChatRow, growing: Set<String>) -> some View {
+    private func transcriptRow(_ row: ChatRow, growing: Set<String>,
+                               botReplyRowID: String?,
+                               appBotNotices: [String: AppBotNoticeDisplay]) -> some View {
         let highlight: Color = routedHighlightRowID == row.id
             ? (theme?.color("ink", scheme).opacity(0.12) ?? .clear) : .clear
         return ChatRowView(row: row, kind: store.kind, roomTitle: store.title,
                            parsed: store.parsed(for: row),
-                           searchHighlight: search?.highlights[row.id], isGrowing: growing.contains(row.id))
+                           searchHighlight: search?.highlights[row.id], isGrowing: growing.contains(row.id),
+                           isBotReplyActive: botReplyRowID == row.id,
+                           appBotNotice: appBotNotices[row.id])
             .equatable()
             .background(RoundedRectangle(cornerRadius: 8).fill(highlight))
             // Each row's top in the content (it changes only when
@@ -156,7 +167,9 @@ struct TranscriptView: View {
         }
     }
 
-    private func scrollBody(_ rows: [ChatRow], following: Bool, growing: Set<String>) -> some View {
+    private func scrollBody(_ rows: [ChatRow], following: Bool, growing: Set<String>,
+                            botReplyRowID: String?,
+                            appBotNotices: [String: AppBotNoticeDisplay]) -> some View {
         ScrollView {
             // An eager stack: every loaded row is laid out. A lazy stack
             // estimates rows it has not laid out, and with rows as different
@@ -165,7 +178,8 @@ struct TranscriptView: View {
             // main thread (G-scroll record).
             VStack(spacing: 0) {
                 ForEach(rows) { row in
-                    transcriptRow(row, growing: growing)
+                    transcriptRow(row, growing: growing, botReplyRowID: botReplyRowID,
+                                  appBotNotices: appBotNotices)
                 }
             }
             .scrollTargetLayout()
@@ -378,6 +392,7 @@ struct TranscriptView: View {
         if old.viewportHeight > 0, abs(new.insetBottom - old.insetBottom) > 0.5, store.follow.isFollowing,
            scratch.motion != .user, new.distanceFromBottom > TranscriptRows.pinnedTolerance {
             scratch.pendingHold = nil
+            noteLoop(.scrollCommand)
             viewport.scroll.command { $0.scrollTo(edge: .bottom) }
             #if DEBUG
             ChatBlipProbe.record("scroll-applied reason=inset")

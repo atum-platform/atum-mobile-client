@@ -168,7 +168,7 @@ struct ChatFaceView: View {
     var body: some View {
         AtumSourcedAvatar(kind: face.kind, name: face.name, mark: face.avatar?.agentMark, size: size,
                           source: face.source, identity: face.identity,
-                          loadMatrixThumbnail: loadMatrixThumbnail)
+                          loadMatrixThumbnail: loadMatrixThumbnail?.load)
     }
 }
 

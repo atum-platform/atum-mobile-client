@@ -23,6 +23,12 @@ struct ChatRowView: View, Equatable {
     var searchHighlight: ChatSearchHighlight? = nil
     /// The agent may still be writing this message: it never folds.
     var isGrowing = false
+    /// Per-row Bot API reply-button activity (replaces global environment
+    /// invalidation so only previous & new latest bot rows re-render).
+    var isBotReplyActive = false
+    /// Deterministic per-notice app-bot display (replaces `AppBotNoticeWatcher`
+    /// and global `.environment(\.appBotNoticeDisplays)`).
+    var appBotNotice: AppBotNoticeDisplay? = nil
 
     private var parsedBody: AttributedString? { parsed?.attributed }
 
@@ -41,9 +47,10 @@ struct ChatRowView: View, Equatable {
         switch row.item.kind {
         case .message, .image, .file, .placeholder:
             MessageBubbleRow(row: row, kind: kind, roomTitle: roomTitle, parsed: parsed,
-                             searchHighlight: searchHighlight, isGrowing: isGrowing)
+                             searchHighlight: searchHighlight, isGrowing: isGrowing,
+                             isBotReplyActive: isBotReplyActive)
         case .notice:
-            NoticeRow(row: row, kind: kind, parsedBody: parsedBody)
+            NoticeRow(row: row, kind: kind, parsedBody: parsedBody, appBotNotice: appBotNotice)
                 .chatRowMenu(row, kind: kind, roomTitle: roomTitle, parsedBody: parsedBody)
         case let .dayDivider(day):
             DayDividerRow(day: day)

@@ -1,11 +1,69 @@
 import AtumChat
 import SwiftUI
 
-extension EnvironmentValues {
-    /// The one row whose Bot API reply buttons send
-    /// (`BotAPIRichMessage.replyRowID`): the newest bot message in an app's
-    /// one-to-one chat. Older replies draw disabled.
-    @Entry var chatBotReplyRowID: String? = nil
+/// Deterministic, collision-safe identifiers for Bot API rich cards, keyboards,
+/// buttons, and fields so SwiftUI diffs items by semantic identity instead of
+/// unstable array offsets.
+enum BotAPIRichStableID {
+    struct Entry<Value>: Identifiable {
+        let id: String
+        let index: Int
+        let value: Value
+    }
+
+    static func cards(_ cards: [BotAPIRichMessage.Card], rowID: String) -> [Entry<BotAPIRichMessage.Card>] {
+        var counts = [String: Int]()
+        return cards.enumerated().map { index, card in
+            let base: String = if let declared = card.id, !declared.isEmpty {
+                "id:\(declared)"
+            } else {
+                "card:\(card.title)|\(card.eyebrow ?? "")|\(card.subtitle ?? "")"
+            }
+            let seen = counts[base, default: 0]
+            counts[base] = seen + 1
+            return Entry(id: "\(rowID)|\(base)#\(seen)", index: index, value: card)
+        }
+    }
+
+    static func buttons(_ buttons: [BotAPIRichMessage.VisibleButton],
+                        scope: String) -> [Entry<BotAPIRichMessage.VisibleButton>] {
+        var counts = [String: Int]()
+        return buttons.enumerated().map { index, visible in
+            let base = buttonKey(visible.button)
+            let seen = counts[base, default: 0]
+            counts[base] = seen + 1
+            return Entry(id: "\(scope)|\(base)#\(seen)", index: index, value: visible)
+        }
+    }
+
+    static func keyboardRows(_ rows: [[BotAPIRichMessage.VisibleButton]],
+                             rowID: String) -> [Entry<[BotAPIRichMessage.VisibleButton]>] {
+        var counts = [String: Int]()
+        return rows.enumerated().map { index, buttons in
+            let base = buttons.map { buttonKey($0.button) }.joined(separator: ",")
+            let seen = counts[base, default: 0]
+            counts[base] = seen + 1
+            return Entry(id: "\(rowID)|row:\(base)#\(seen)", index: index, value: buttons)
+        }
+    }
+
+    static func fields(_ fields: [BotAPIRichMessage.Field], scope: String) -> [Entry<BotAPIRichMessage.Field>] {
+        var counts = [String: Int]()
+        return fields.enumerated().map { index, field in
+            let base = "\(field.label)=\(field.value)"
+            let seen = counts[base, default: 0]
+            counts[base] = seen + 1
+            return Entry(id: "\(scope)|field:\(base)#\(seen)", index: index, value: field)
+        }
+    }
+
+    private static func buttonKey(_ button: BotAPIRichMessage.Button) -> String {
+        switch button {
+        case let .url(label, url): "url:\(label):\(url.absoluteString)"
+        case let .route(label, target): "route:\(label):\(target.routeID):\(target.startParam ?? "")"
+        case let .reply(label, text): "reply:\(label):\(text)"
+        }
+    }
 }
 
 /// The facts a rich Bot API message's buttons and cards are judged against,
@@ -18,7 +76,7 @@ struct BotAPIRichTaps {
     let row: ChatRow
     let kind: RoomKind
     let app: AppBotPresentation?
-    var replyRowID: String?
+    var isReplyActive = false
     var actions = ChatActions.none
     var presenter: AppBotPresenter?
 
@@ -34,7 +92,7 @@ struct BotAPIRichTaps {
     var context: BotAPIRichMessage.DisplayContext {
         let app = senderApp
         return .init(purchaseRouteID: app?.purchaseRouteID,
-                     acceptsReplies: app != nil && replyRowID == row.id,
+                     acceptsReplies: app != nil && isReplyActive,
                      knowsApp: app != nil)
     }
 
@@ -77,13 +135,13 @@ struct BotAPIRichKeyboard: View {
     let row: ChatRow
     let kind: RoomKind
     let rows: [[BotAPIRichMessage.VisibleButton]]
+    var isReplyActive = false
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.chatActions) private var actions
     @Environment(\.appBotPresentation) private var app
     @Environment(\.appBotPresenter) private var presenter
-    @Environment(\.chatBotReplyRowID) private var replyRowID
 
     var body: some View {
         if let theme {
@@ -92,20 +150,22 @@ struct BotAPIRichKeyboard: View {
     }
 
     private func keyboard(_ kit: AtumKit) -> some View {
-        let taps = BotAPIRichTaps(row: row, kind: kind, app: app, replyRowID: replyRowID,
+        let taps = BotAPIRichTaps(row: row, kind: kind, app: app, isReplyActive: isReplyActive,
                                   actions: actions, presenter: presenter)
         let context = taps.context
+        let identifiedRows = BotAPIRichStableID.keyboardRows(rows, rowID: row.id)
         return VStack(spacing: kit.space(.s2)) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, buttons in
+            ForEach(identifiedRows) { rowEntry in
                 HStack(spacing: kit.space(.s2)) {
-                    ForEach(Array(buttons.enumerated()), id: \.offset) { buttonIndex, visible in
-                        // Re-judged with the live reply row, so an older
+                    ForEach(BotAPIRichStableID.buttons(rowEntry.value, scope: rowEntry.id)) { buttonEntry in
+                        let visible = buttonEntry.value
+                        // Re-judged with the per-row reply flag, so an older
                         // message's replies turn off as a newer one lands.
                         let enabled = BotAPIRichMessage.availability(of: visible.button, in: context) == .enabled
                         BotAPIRichButton(button: visible.button, enabled: enabled, compact: false) {
                             taps.perform(visible.button)
                         }
-                        .accessibilityIdentifier("bot-api.button.\(row.id).\(rowIndex).\(buttonIndex)")
+                        .accessibilityIdentifier("bot-api.button.\(row.id).\(rowEntry.index).\(buttonEntry.index)")
                     }
                 }
             }
@@ -151,13 +211,13 @@ private struct BotAPIRichButton: View {
 struct BotAPIRichCardsAttachment: View {
     let row: ChatRow
     let kind: RoomKind
+    var isReplyActive = false
     var leading: CGFloat = 0
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.chatActions) private var actions
     @Environment(\.appBotPresentation) private var app
     @Environment(\.appBotPresenter) private var presenter
-    @Environment(\.chatBotReplyRowID) private var replyRowID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     static let cardWidth: CGFloat = 264
@@ -166,16 +226,17 @@ struct BotAPIRichCardsAttachment: View {
     var body: some View {
         if let theme, let rich = row.item.botAPI?.rich, !rich.cards.isEmpty, !row.item.isOwn,
            !row.item.isRedacted {
-            let taps = BotAPIRichTaps(row: row, kind: kind, app: app, replyRowID: replyRowID,
+            let taps = BotAPIRichTaps(row: row, kind: kind, app: app, isReplyActive: isReplyActive,
                                       actions: actions, presenter: presenter)
             let accent = taps.senderApp?.brandAccentColor
+            let identifiedCards = BotAPIRichStableID.cards(rich.cards, rowID: row.id)
             Group {
                 if rich.layout == .carousel, rich.cards.count > 1, !dynamicTypeSize.isAccessibilitySize {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: theme.design.kit.space(.s2)) {
-                            ForEach(Array(rich.cards.enumerated()), id: \.offset) { index, card in
-                                BotAPIRichCardView(card: card, index: index, rowID: row.id, taps: taps,
-                                                   accent: accent, design: theme.design)
+                            ForEach(identifiedCards) { entry in
+                                BotAPIRichCardView(card: entry.value, cardKey: entry.id, index: entry.index,
+                                                   rowID: row.id, taps: taps, accent: accent, design: theme.design)
                                     .frame(width: Self.cardWidth)
                             }
                         }
@@ -186,9 +247,9 @@ struct BotAPIRichCardsAttachment: View {
                     .scrollClipDisabled()
                 } else {
                     VStack(alignment: .leading, spacing: theme.design.kit.space(.s2)) {
-                        ForEach(Array(rich.cards.enumerated()), id: \.offset) { index, card in
-                            BotAPIRichCardView(card: card, index: index, rowID: row.id, taps: taps,
-                                               accent: accent, design: theme.design)
+                        ForEach(identifiedCards) { entry in
+                            BotAPIRichCardView(card: entry.value, cardKey: entry.id, index: entry.index,
+                                               rowID: row.id, taps: taps, accent: accent, design: theme.design)
                         }
                     }
                     .frame(maxWidth: Self.stackWidth, alignment: .leading)
@@ -204,6 +265,7 @@ struct BotAPIRichCardsAttachment: View {
 
 private struct BotAPIRichCardView: View {
     let card: BotAPIRichMessage.Card
+    let cardKey: String
     let index: Int
     let rowID: String
     let taps: BotAPIRichTaps
@@ -236,12 +298,13 @@ private struct BotAPIRichCardView: View {
             }
             if !buttons.isEmpty {
                 VStack(spacing: kit.space(.s2)) {
-                    ForEach(Array(buttons.enumerated()), id: \.offset) { buttonIndex, visible in
+                    ForEach(BotAPIRichStableID.buttons(buttons, scope: cardKey)) { buttonEntry in
+                        let visible = buttonEntry.value
                         let enabled = BotAPIRichMessage.availability(of: visible.button, in: context) == .enabled
                         BotAPIRichButton(button: visible.button, enabled: enabled, compact: false) {
                             taps.perform(visible.button)
                         }
-                        .accessibilityIdentifier("bot-api.card.\(rowID).\(index).button.\(buttonIndex)")
+                        .accessibilityIdentifier("bot-api.card.\(rowID).\(index).button.\(buttonEntry.index)")
                     }
                 }
                 .tint(design.color("actionStrong", scheme: scheme))
@@ -285,8 +348,8 @@ private struct BotAPIRichCardView: View {
             }
             if !card.fields.isEmpty {
                 VStack(alignment: .leading, spacing: kit.space(.s1)) {
-                    ForEach(Array(card.fields.enumerated()), id: \.offset) { _, field in
-                        fieldRow(field)
+                    ForEach(BotAPIRichStableID.fields(card.fields, scope: cardKey)) { fieldEntry in
+                        fieldRow(fieldEntry.value)
                     }
                 }
                 .padding(.top, kit.space(.s1))

@@ -16,6 +16,43 @@ struct AppBotNoticeProjectionInput: Equatable, Sendable {
     let roomIsEncrypted: Bool?
 }
 
+/// Synchronous per-transcript cache for `AppBotNoticeProjection.displays(_:)`.
+/// Filters strictly to catalog-bot notice rows carrying `appBotMeta`, memoizing
+/// the projected map by input equality so streaming tokens, receipts, and
+/// non-notice rows skip re-parsing and notice action buttons paint cleanly on
+/// the first frame with zero post-render `Task.detached` pop-in.
+@MainActor
+final class AppBotNoticeProjectionCache {
+    private var lastInput: AppBotNoticeProjectionInput?
+    private var lastDisplays = [String: AppBotNoticeDisplay]()
+
+    func displays(rows: [ChatRow], catalog: AppBotCatalogPresentation,
+                  roomID: String, roomIsEncrypted: Bool?) -> [String: AppBotNoticeDisplay] {
+        guard !catalog.appsByBotUserID.isEmpty else {
+            lastInput = nil
+            if !lastDisplays.isEmpty { lastDisplays = [:] }
+            return [:]
+        }
+        let noticeRows = rows.filter { row in
+            guard case .notice = row.item.kind, row.item.appBotMeta != nil else { return false }
+            return catalog.appsByBotUserID[row.item.sender] != nil
+        }
+        guard !noticeRows.isEmpty else {
+            lastInput = nil
+            if !lastDisplays.isEmpty { lastDisplays = [:] }
+            return [:]
+        }
+        let input = AppBotNoticeProjectionInput(
+            rows: noticeRows, catalog: catalog, roomID: roomID, roomIsEncrypted: roomIsEncrypted
+        )
+        if input == lastInput { return lastDisplays }
+        let projected = AppBotNoticeProjection.displays(input)
+        lastInput = input
+        lastDisplays = projected
+        return projected
+    }
+}
+
 enum AppBotNoticeProjection {
     /// Parse and project outside the main actor. Input rows are immutable
     /// values, so a later snapshot simply replaces this result by row ID.

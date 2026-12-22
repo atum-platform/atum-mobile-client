@@ -241,8 +241,38 @@ final class AppBotPresenter {
     }
 }
 
+/// Per-`(accountGeneration, slug)` cache of canonical `appBotStatus.roomID`
+/// values so repeated Bot API 1.3 chips fetches avoid a serial
+/// `GET /apps/{slug}/bot/status` round-trip before every `GET /bot/chips`.
+/// Invalidated on account change, catalog refresh, room-list membership or
+/// encryption changes, pointer updates, mismatch, or downstream error.
+struct AppBotCanonicalRoomCache: Equatable, Sendable {
+    struct Key: Hashable, Sendable {
+        let accountGeneration: UInt64
+        let slug: String
+    }
+
+    private var roomIDByKey = [Key: String]()
+
+    func roomID(accountGeneration: UInt64, slug: String) -> String? {
+        roomIDByKey[Key(accountGeneration: accountGeneration, slug: slug)]
+    }
+
+    mutating func store(_ roomID: String, accountGeneration: UInt64, slug: String) {
+        guard !roomID.isEmpty else { return }
+        roomIDByKey[Key(accountGeneration: accountGeneration, slug: slug)] = roomID
+    }
+
+    mutating func invalidate(accountGeneration: UInt64, slug: String) {
+        roomIDByKey.removeValue(forKey: Key(accountGeneration: accountGeneration, slug: slug))
+    }
+
+    mutating func invalidateAll() {
+        roomIDByKey.removeAll()
+    }
+}
+
 extension EnvironmentValues {
     @Entry var appBotPresentation: AppBotPresentation?
     @Entry var appBotPresenter: AppBotPresenter?
-    @Entry var appBotNoticeDisplays: [String: AppBotNoticeDisplay] = [:]
 }

@@ -152,7 +152,7 @@ struct MessageOverlayRequest: Identifiable {
     /// Matrix thumbnail loader. The sheet is presented outside the chat's
     /// environment, so the row hands both over when it opens the menu.
     var face: ChatFace? = nil
-    var loadMatrixThumbnail: ((String, Int) async -> Data?)? = nil
+    var loadMatrixThumbnail: ChatThumbnailLoader? = nil
     var id: String { row.id }
 }
 
@@ -198,10 +198,10 @@ private struct MessageMenuModifier: ViewModifier {
         } else {
             let opened = presenter.actionsOverlay?.id == row.id
             content
-                // One shadow for the bubble as a whole, not one per part.
-                .compositingGroup()
-                .shadow(color: .black.opacity(holding ? 0.2 : 0), radius: holding ? 12 : 0)
-                .shadow(color: .black.opacity(holding ? 0.1 : 0), radius: holding ? 3 : 0)
+                // Gate offscreen compositing + dual lift shadows strictly to active
+                // hold so normal scrolling executes zero offscreen CoreAnimation
+                // render passes per bubble.
+                .modifier(HoldLiftModifier(holding: holding))
                 // TOUCH2 (spec M1): under Reduce Motion the bubble still lifts,
                 // but at once, with no spring, as Element X does.
                 .scaleEffect(holding ? Self.liftedScale : 1)
@@ -258,6 +258,24 @@ private struct MessageMenuModifier: ViewModifier {
                                                          ownUserID: ownUserID, parsedBody: parsedBody,
                                                          items: items, pins: pinMenu, forward: forwardMenu,
                                                          face: face, loadMatrixThumbnail: loadMatrixThumbnail)
+    }
+}
+
+/// Applies `.compositingGroup()` and the dual lift shadows ONLY while `holding`
+/// is true so normal scrolling executes zero offscreen CoreAnimation passes.
+private struct HoldLiftModifier: ViewModifier {
+    let holding: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if holding {
+            content
+                // One shadow for the bubble as a whole, not one per part.
+                .compositingGroup()
+                .shadow(color: .black.opacity(0.2), radius: 12)
+                .shadow(color: .black.opacity(0.1), radius: 3)
+        } else {
+            content
+        }
     }
 }
 

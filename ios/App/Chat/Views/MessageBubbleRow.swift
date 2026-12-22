@@ -38,6 +38,8 @@ struct MessageBubbleRow: View {
     var searchHighlight: ChatSearchHighlight? = nil
     /// The agent may still be writing this message: it never folds.
     var isGrowing = false
+    /// Whether this row's Bot API reply buttons are currently active.
+    var isBotReplyActive = false
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.chatActions) private var actions
@@ -138,7 +140,7 @@ struct MessageBubbleRow: View {
                     }
                 }
                 // Bot API 1.2: a rich message's cards, under its bubble.
-                BotAPIRichCardsAttachment(row: row, kind: kind, leading: avatarSlot)
+                BotAPIRichCardsAttachment(row: row, kind: kind, isReplyActive: isBotReplyActive, leading: avatarSlot)
                 // Chat parity S11: a plain room's link card, on the message's side.
                 LinkPreviewAttachment(row: row, leading: avatarSlot, trailing: trailing)
                 if !row.item.reactions.isEmpty {
@@ -184,8 +186,8 @@ struct MessageBubbleRow: View {
                 // REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: the bot's canonical
                 // face opens its profile (the name below carries VoiceOver's button).
                 Button { bot.open() } label: {
-                    CompanyBotFace(identity: bot.context.identity, name: flatName(theme), size: Self.flatFace,
-                                   companyID: bot.context.companyID, loadMatrixThumbnail: loadMatrixThumbnail)
+                    CompanyBotFace(identity: bot.identity, name: flatName(theme), size: Self.flatFace,
+                                   companyID: bot.companyID, loadMatrixThumbnail: loadMatrixThumbnail?.load)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHidden(true)
@@ -217,7 +219,7 @@ struct MessageBubbleRow: View {
                 flatContent(theme)
                     .chatRowMenu(row, kind: kind, roomTitle: roomTitle, parsedBody: parsedBody)
                     .modifier(LinkPreviewLoading(item: row.item))
-                BotAPIRichCardsAttachment(row: row, kind: kind)
+                BotAPIRichCardsAttachment(row: row, kind: kind, isReplyActive: isBotReplyActive)
                 LinkPreviewAttachment(row: row)
                 if !row.item.reactions.isEmpty {
                     ReactionChips(row: row, trailing: false)
@@ -665,7 +667,7 @@ struct MessageBubbleRow: View {
             // one (which repeats it as URL buttons for older clients).
             let rows = richKeyboardRows
             if !rows.isEmpty {
-                BotAPIRichKeyboard(row: row, kind: kind, rows: rows)
+                BotAPIRichKeyboard(row: row, kind: kind, rows: rows, isReplyActive: isBotReplyActive)
             }
         } else if let keyboard = row.item.botAPI?.keyboard, !keyboard.isEmpty {
             VStack(spacing: 6) {

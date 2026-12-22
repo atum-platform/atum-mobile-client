@@ -749,19 +749,58 @@ struct CompanyBotChatContext {
     }
 }
 
+/// Reference-stable box for opening the company bot's profile so
+/// `CompanyBotChatRows` compares by value + action identity and unrelated
+/// parent re-renders never defeat `ChatRowView.equatable()`.
+@MainActor
+final class CompanyBotOpenAction: Equatable {
+    var handler: @MainActor () -> Void
+
+    init(_ handler: @escaping @MainActor () -> Void = {}) {
+        self.handler = handler
+    }
+
+    func callAsFunction() { handler() }
+
+    nonisolated static func == (lhs: CompanyBotOpenAction, rhs: CompanyBotOpenAction) -> Bool {
+        lhs === rhs
+    }
+}
+
 /// The transcript's hook: which flat-run rows are the bot's, and what a tap on
 /// its face or name opens (its DM's panel, or the profile sheet elsewhere).
-struct CompanyBotChatRows {
-    let context: CompanyBotChatContext
-    let open: @MainActor () -> Void
+struct CompanyBotChatRows: Equatable {
+    let companyID: String
+    let identity: CompanyBotIdentity
+    let isPrivateBotDM: Bool
+    let openAction: CompanyBotOpenAction
+
+    init(companyID: String, identity: CompanyBotIdentity, isPrivateBotDM: Bool,
+         openAction: CompanyBotOpenAction) {
+        self.companyID = companyID
+        self.identity = identity
+        self.isPrivateBotDM = isPrivateBotDM
+        self.openAction = openAction
+    }
+
+    init(context: CompanyBotChatContext, openAction: CompanyBotOpenAction) {
+        self.init(companyID: context.companyID, identity: context.identity,
+                  isPrivateBotDM: context.isPrivateBotDM, openAction: openAction)
+    }
+
+    @MainActor init(context: CompanyBotChatContext, open: @escaping @MainActor () -> Void) {
+        self.init(context: context, openAction: CompanyBotOpenAction(open))
+    }
+
+    @MainActor func open() { openAction() }
 
     func isBot(_ item: ChatItem, neutralRoomFace: Bool) -> Bool {
-        CompanyBotChatPolicy.isBotSender(senderID: item.sender, isOwn: item.isOwn, identity: context.identity,
-                                         isPrivateBotDM: context.isPrivateBotDM, neutralRoomFace: neutralRoomFace)
+        CompanyBotChatPolicy.isBotSender(senderID: item.sender, isOwn: item.isOwn, identity: identity,
+                                         isPrivateBotDM: isPrivateBotDM, neutralRoomFace: neutralRoomFace)
     }
 
     func name(matrixName: String?, fallback: String) -> String {
-        CompanyBotChatPolicy.senderName(identity: context.identity, matrixName: matrixName, fallback: fallback)
+        CompanyBotChatPolicy.senderName(identity: identity, matrixName: matrixName, fallback: fallback)
     }
 }
 

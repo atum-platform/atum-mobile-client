@@ -3193,7 +3193,8 @@ private struct LiveChatHost: View {
                     ? { model.setAIProviderConsent(.allowed) } : nil,
                 macPairingPresence: model.macPairingPresence,
                 chatMemory: model.chatMemoryContext(roomID: roomID),
-                companyBot: companyBot
+                companyBot: companyBot,
+                thumbnailLoader: model.chatThumbnailLoader
             )
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))

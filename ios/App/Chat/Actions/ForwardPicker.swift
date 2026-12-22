@@ -156,7 +156,7 @@ struct ForwardPickerSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(design.color("glassOpaque", scheme: scheme))
-        .environment(\.chatLoadMatrixThumbnail, loadThumbnail)
+        .environment(\.chatLoadMatrixThumbnail, loadThumbnail.map(ChatThumbnailLoader.init))
         .accessibilityIdentifier("chat.forward.sheet")
     }
 
