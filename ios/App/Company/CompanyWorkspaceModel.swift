@@ -711,7 +711,7 @@ final class CompanyWorkspaceModel {
                 hideForDowngrade()
                 return nil
             case let .v1_1(value):
-                guard value.company.id == id, value.members.first(where: \.isSelf)?.state == .active else {
+                guard value.members.first(where: \.isSelf)?.state == .active else {
                     revokeMembership(id)
                     return nil
                 }
@@ -740,12 +740,15 @@ final class CompanyWorkspaceModel {
     private func hideForDowngrade() {
         generation &+= 1
         phase = .hidden
-        list = nil
-        retainCompanyData([])
         privateCosBindings = CompanyPrivateCosBindings()
         privateCosBindings.beginAccount(accountScopeID)
         clearPrivateCosStates()
+        notesSelfRooms.removeAll()
+        list = nil
+        channelsByCompany.removeAll()
+        snapshotCache.clear()
         classificationComplete = false
+        classificationBase &+= 1
         // A downgrade ends every conversation's authority: their open chats close.
         conversations.reset(notify: true)
         channelAdmission.reset()
