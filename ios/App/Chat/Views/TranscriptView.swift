@@ -259,6 +259,12 @@ private struct TranscriptEnvironmentStamp: Equatable {
     let linkPreviewsID: ObjectIdentifier?
     let threads: [String: CompanyThread]?
     let threadRoot: String?
+    let hasAgentScreenWatch: Bool
+    let hasWorkConsentActions: Bool
+    let companyWorkspaceTheme: CompanyWorkspaceThemeTokens?
+    let colorSchemeContrast: ColorSchemeContrast
+    let accessibilityReduceMotion: Bool
+    let accessibilityVoiceOverEnabled: Bool
 
     @MainActor init(_ env: EnvironmentValues) {
         direction = env.layoutDirection; scale = env.displayScale
@@ -285,6 +291,12 @@ private struct TranscriptEnvironmentStamp: Equatable {
         threads = env.chatThreadSummaries?.threads
         if case let .insideThread(rootID)? = env.chatThreadSummaries?.mode { threadRoot = rootID }
         else { threadRoot = nil }
+        hasAgentScreenWatch = env.agentScreenWatch != nil
+        hasWorkConsentActions = env.workConsentActions != nil
+        companyWorkspaceTheme = env.companyWorkspaceTheme
+        colorSchemeContrast = env.colorSchemeContrast
+        accessibilityReduceMotion = env.accessibilityReduceMotion
+        accessibilityVoiceOverEnabled = env.accessibilityVoiceOverEnabled
     }
 }
 
@@ -574,7 +586,52 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
                 .id(rowID)
                 .background(RoundedRectangle(cornerRadius: 8).fill(highlight))
                 .transformEnvironment(\.self) { target in
-                    target = env
+                    // Forward only app-owned keys and explicit look overrides; never assign
+                    // `target = env`, which overwrites UIHostingConfiguration's private
+                    // SwiftUI hosting and accessibility bridge keys.
+                    target.colorScheme = env.colorScheme
+                    target.dynamicTypeSize = env.dynamicTypeSize
+                    target.layoutDirection = env.layoutDirection
+                    target.atum = env.atum
+                    target.atumKit = env.atumKit
+                    target.atumAvatarSurface = env.atumAvatarSurface
+                    target.atumAvatarBrandInset = env.atumAvatarBrandInset
+                    target.companyWorkspaceTheme = env.companyWorkspaceTheme
+                    target.chatTheme = env.chatTheme
+                    target.chatActions = env.chatActions
+                    target.messageActions = env.messageActions
+                    target.chatOwnUserID = env.chatOwnUserID
+                    target.chatRoomAvatar = env.chatRoomAvatar
+                    target.chatRoomFace = env.chatRoomFace
+                    target.chatMembers = env.chatMembers
+                    target.chatLoadMatrixThumbnail = env.chatLoadMatrixThumbnail
+                    target.appBotPresentation = env.appBotPresentation
+                    target.appBotPresenter = env.appBotPresenter
+                    target.chatMediaAccess = env.chatMediaAccess
+                    target.chatAttachmentCapability = env.chatAttachmentCapability
+                    target.chatMediaPresenter = env.chatMediaPresenter
+                    target.chatLocalMediaFiles = env.chatLocalMediaFiles
+                    target.chatMediaRetryGeneration = env.chatMediaRetryGeneration
+                    target.chatMediaNamespace = env.chatMediaNamespace
+                    target.chatToday = env.chatToday
+                    target.chatReducesMotion = env.chatReducesMotion
+                    target.chatFlatRuns = env.chatFlatRuns
+                    target.chatNeutralPeerFace = env.chatNeutralPeerFace
+                    target.chatCompanyBot = env.chatCompanyBot
+                    target.companyBotChatContext = env.companyBotChatContext
+                    target.chatLook = env.chatLook
+                    target.chatBubbleLook = env.chatBubbleLook
+                    target.chatSendAccent = env.chatSendAccent
+                    target.chatPinMenu = env.chatPinMenu
+                    target.chatForwardMenu = env.chatForwardMenu
+                    target.chatLinkPreviews = env.chatLinkPreviews
+                    target.chatThreadSummaries = env.chatThreadSummaries
+                    target.agentScreenWatch = env.agentScreenWatch
+                    target.workConsentActions = env.workConsentActions
+                    target.assistantPlaces = env.assistantPlaces
+                    target.atumGoogleProposals = env.atumGoogleProposals
+                    target.atumAppleSources = env.atumAppleSources
+                    target.appPageSurfaces = env.appPageSurfaces
                     target.chatSeenSlotRowID = seenSlot
                     if let relay {
                         target.chatRowInteractions = relay.interactions
