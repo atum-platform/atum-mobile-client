@@ -759,6 +759,25 @@ final class S2StateTests: XCTestCase {
         }
     }
 
+    // REQ-MOBILE-CRASH-SENTRY-AND-BOARD-NAV-01 (ATUM-MOBILE-IOS-3): React Native's
+    // `RCTKeyWindow()` sends `-window` to `UIApplication.shared.delegate` when an
+    // orientation change fires without a foreground-active scene.
+    @MainActor
+    func testAppDelegateRespondsToWindowSelectorsWithoutCrashing() {
+        let delegate = AtumAppDelegate()
+        for selector in ["window", "setWindow:"] {
+            XCTAssertTrue(delegate.responds(to: NSSelectorFromString(selector)), selector)
+        }
+        _ = delegate.window
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            let window = UIWindow(windowScene: scene)
+            delegate.window = window
+            XCTAssertTrue(delegate.window === window)
+        }
+        delegate.window = nil
+        _ = delegate.window
+    }
+
     func testWillPresentCompletesOnceOnMainThreadFromAnyCallerThread() {
         let shown: UNNotificationPresentationOptions = [.banner, .sound]
         assertNotificationCallback(expecting: ["asked !room:atum.test", "options \(shown.rawValue)"]) { probe, done in

@@ -16,6 +16,8 @@ final class CompanySwitcherTests: XCTestCase {
         var list: CompanyList
         var directories: [String: CompanyChannelDirectory]
         var snapshots: [String: CompanySnapshot]
+        var listError: Error?
+        var snapshotErrors: [String: Error] = [:]
         /// What each `createCompany` call sees, in order.
         var creates: [(requestID: String, name: String)] = []
         /// What each call answers, in order. A success also joins the list.
@@ -40,8 +42,12 @@ final class CompanySwitcherTests: XCTestCase {
         var isHolding: Bool { held != nil }
         func release() { held?.resume(); held = nil }
 
-        func companyList() async throws -> CompanyRead<CompanyList> { .v1_1(list) }
+        func companyList() async throws -> CompanyRead<CompanyList> {
+            if let listError { throw listError }
+            return .v1_1(list)
+        }
         func companySnapshot(companyID: NativeID) async throws -> CompanyRead<CompanySnapshot> {
+            if let error = snapshotErrors[companyID.rawValue] { throw error }
             guard let value = snapshots[companyID.rawValue] else { throw StubFailure.unavailable }
             return .v1_1(value)
         }
@@ -711,5 +717,118 @@ final class CompanySwitcherTests: XCTestCase {
         XCTAssertEqual(result, .failed(.closed))
         XCTAssertTrue(live.creates.isEmpty, "nothing was sent")
         XCTAssertNil(model.pendingCreateName)
+    }
+
+    @MainActor
+    func testRetainedCompanyIDsSurvivesTransientFailureAndEvictsOnDenied() async throws {
+        let account = "switcher-" + UUID().uuidString
+        defer { clearPrefs(account) }
+        let live = try api(companies: [companyA, companyB])
+        let model = try model(live, account: account)
+        await model.refresh()
+        XCTAssertEqual(model.confirmedCompanyIDs, [companyA, companyB])
+        XCTAssertEqual(model.retainedCompanyIDs, [companyA, companyB])
+
+        let router = Router()
+        router.setSpaceSwitchEnabled(true)
+        router.selectSpace(.company(id: companyA), confirmedCompanyIDs: model.confirmedCompanyIDs)
+        router.select(tab: .companyBoard)
+
+        // Transient list failure marks snapshots stale: confirmed empties, retained keeps both.
+        live.listError = CompanyAPIError.transport
+        await model.refresh()
+        XCTAssertTrue(model.confirmedCompanyIDs.isEmpty)
+        XCTAssertEqual(model.retainedCompanyIDs, [companyA, companyB])
+
+        router.reconcileSpaceScope(confirmedCompanyIDs: model.retainedCompanyIDs)
+        XCTAssertEqual(router.spaceScope.companyID, companyA)
+        XCTAssertEqual(router.selectedTab, .companyBoard)
+        XCTAssertFalse(router.showCompanyPage(.board, companyID: companyB,
+                                               confirmedCompanyIDs: model.confirmedCompanyIDs))
+
+        // Recovering list with a transient single-company snapshot error still retains that company.
+        live.listError = nil
+        live.snapshotErrors[companyA] = CompanyAPIError.unavailable
+        await model.refresh()
+        XCTAssertEqual(model.confirmedCompanyIDs, [companyB])
+        XCTAssertEqual(model.retainedCompanyIDs, [companyA, companyB])
+
+        // Authoritative 403 denied on snapshot evicts that company immediately.
+        live.snapshotErrors[companyA] = CompanyAPIError.refused(.denied, reason: nil, retryAfter: nil)
+        await model.refresh()
+        XCTAssertEqual(model.confirmedCompanyIDs, [companyB])
+        XCTAssertEqual(model.retainedCompanyIDs, [companyB])
+
+        router.reconcileSpaceScope(confirmedCompanyIDs: model.retainedCompanyIDs)
+        XCTAssertEqual(router.spaceScope, .personal)
+        XCTAssertEqual(router.selectedTab, .home)
+        XCTAssertNil(model.companyName(companyA))
+        XCTAssertNil(model.channelsByCompany[companyA])
+        XCTAssertTrue(model.isWithheldTeamSpaceRoom(roomA))
+        XCTAssertEqual(model.companyID(owning: roomB), companyB)
+
+        // Authoritative 403 denied on companyList clears all retained memberships immediately.
+        live.listError = CompanyAPIError.refused(.denied, reason: nil, retryAfter: nil)
+        await model.refresh()
+        XCTAssertTrue(model.confirmedCompanyIDs.isEmpty)
+        XCTAssertTrue(model.retainedCompanyIDs.isEmpty)
+        XCTAssertNil(model.list)
+        XCTAssertNil(model.activeCompanyID)
+        XCTAssertFalse(model.canCreate)
+        XCTAssertTrue(model.channelsByCompany.isEmpty)
+        XCTAssertTrue(model.isWithheldTeamSpaceRoom(roomB))
+        await model.refreshCompany(companyB)
+        XCTAssertTrue(model.confirmedCompanyIDs.isEmpty)
+
+        live.listError = nil
+        live.snapshotErrors = [:]
+        await model.refresh()
+        XCTAssertEqual(model.confirmedCompanyIDs, [companyA, companyB])
+        XCTAssertEqual(model.companyID(owning: roomA), companyA)
+
+        live.listError = CompanyAPIError.refused(.missing, reason: nil, retryAfter: nil)
+        await model.refresh()
+        XCTAssertEqual(model.phase, .hidden)
+        XCTAssertTrue(model.retainedCompanyIDs.isEmpty)
+        guard case .company = model.roomClassification(roomA) else {
+            return XCTFail("v1 downgrade must preserve validated company room classification")
+        }
+    }
+
+    @MainActor
+    func testCompanyRefreshDoesNotTrustAnotherCompanyOrTerminalAuthRefusal() async throws {
+        let account = "switcher-" + UUID().uuidString
+        defer { clearPrefs(account) }
+        let live = try api(companies: [companyA, companyB])
+        let model = try model(live, account: account)
+        await model.refresh()
+        live.snapshotErrors[companyB] = CompanyAPIError.refused(.limit, reason: nil, retryAfter: 2)
+        await model.refreshCompany(companyB)
+        XCTAssertEqual(model.retainedCompanyIDs, [companyA, companyB])
+        XCTAssertEqual(model.confirmedCompanyIDs, [companyA])
+
+        live.snapshots[companyA] = live.snapshots[companyB]
+        await model.refreshCompany(companyA)
+        XCTAssertNil(model.snapshotsByCompany[companyA])
+        XCTAssertTrue(model.isWithheldTeamSpaceRoom(roomA))
+        XCTAssertEqual(model.retainedCompanyIDs, [companyB])
+
+        live.snapshotErrors[companyB] = CompanyAPIError.refused(.authentication, reason: nil, retryAfter: nil)
+        await model.refreshCompany(companyB)
+        XCTAssertTrue(model.retainedCompanyIDs.isEmpty)
+        XCTAssertTrue(model.isWithheldTeamSpaceRoom(roomB))
+    }
+
+    @MainActor
+    func testPendingLeaveIsKnownBeforeSavedSpaceRestore() throws {
+        let account = "switcher-" + UUID().uuidString
+        let journal = CompanyLeaveJournal(key: "atum.company-leave.v1." + LiveFlowLog.fingerprint(account))
+        defer {
+            journal.save(CompanyLeaveTracker())
+            clearPrefs(account)
+        }
+        journal.save(CompanyLeaveTracker(pending: .init(companyID: companyA, requestID: UUID().uuidString)))
+        let workspace = try model(api(companies: [companyA]), account: account)
+        XCTAssertTrue(workspace.leavePending.contains(companyA))
     }
 }

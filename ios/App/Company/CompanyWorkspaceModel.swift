@@ -351,6 +351,13 @@ final class CompanyWorkspaceModel {
             guard scope == generation, self.client() === client else { return }
             if CompanyWireDegrade.shouldDegrade(error) {
                 hideForDowngrade()
+            } else if Self.accessRefused(error) {
+                // End directory and search authority too. Unlike a wire downgrade,
+                // a refusal can recover on a subsequent list read.
+                list = nil
+                phase = .unavailable
+                retainCompanyData([])
+                onActiveCompanyMayChange()
             } else {
                 if list == nil { phase = .unavailable }
                 snapshotCache.markAllRefreshFailed()
@@ -359,9 +366,16 @@ final class CompanyWorkspaceModel {
         }
     }
 
+    private static func accessRefused(_ error: Error) -> Bool {
+        // NativeDomainClient already retried an unauthenticated request once.
+        guard case let .refused(reason, _, _) = error as? CompanyAPIError else { return false }
+        return reason == .denied || reason == .authentication
+    }
+
     /// The channels sheet's refresh: one company, both reads.
     func refreshCompany(_ companyID: String) async {
-        guard let client = client(), let id = try? NativeID(companyID) else { return }
+        guard let client = client(), let id = try? NativeID(companyID),
+              list?.companies.contains(where: { $0.id == id }) == true else { return }
         actionError = nil
         actionErrorCompany = nil
         generation &+= 1
@@ -371,7 +385,8 @@ final class CompanyWorkspaceModel {
         async let channels = readChannels(id: id, companyID: companyID, client: client, scope: scope)
         async let snapshot = readSnapshot(id: id, companyID: companyID, client: client, scope: scope)
         let (directory, _) = await (channels, snapshot)
-        guard scope == generation, self.client() === client else { return }
+        guard scope == generation, self.client() === client,
+              list?.companies.contains(where: { $0.id == id }) == true else { return }
         // Wave 1: after the members (the viewer's own ref), the admitted directory takes
         // over the company's channel rooms; a removed device loses them here. A transient
         // failure leaves classification incomplete (never "settled" on old authority); a
@@ -390,11 +405,7 @@ final class CompanyWorkspaceModel {
         if wasComplete, directory != nil, admittedRead, conversationsRead { setClassificationComplete(true) }
     }
 
-    private func applyList(_ value: CompanyList, client: CompanyWorkspaceAPI, scope: UInt64) async {
-        list = value
-        prunePrefs(value)
-        if phase != .ready { phase = .probing }
-        let companies = Set(value.companies.map(\.id.rawValue))
+    private func retainCompanyData(_ companies: Set<String>) {
         let removedCompanies = roomDirectory.companyIDs.subtracting(companies)
         var removedRooms = Set<String>()
         for companyID in removedCompanies {
@@ -405,6 +416,7 @@ final class CompanyWorkspaceModel {
         for (company, view) in privateCosBindings.views where !companies.contains(company) {
             if let room = view.binding?.roomId { removedRooms.insert(room) }
         }
+        removedRooms.formUnion(notesSelfRooms.compactMap { companies.contains($0.key) ? nil : $0.value })
         privateCosBindings.retain(companies: companies)
         privateCosStates = privateCosStates.filter { companies.contains($0.key) }
         privateCosDiscovery = privateCosDiscovery.filter { companies.contains($0.key) }
@@ -420,6 +432,14 @@ final class CompanyWorkspaceModel {
         if !removedRooms.isEmpty { onLeft(removedRooms) }
         channelsByCompany = channelsByCompany.filter { companies.contains($0.key) }
         snapshotCache.retain(companies: companies)
+    }
+
+    private func applyList(_ value: CompanyList, client: CompanyWorkspaceAPI, scope: UInt64) async {
+        list = value
+        prunePrefs(value)
+        if phase != .ready { phase = .probing }
+        let companies = Set(value.companies.map(\.id.rawValue))
+        retainCompanyData(companies)
         leavePending.formIntersection(companies)
         departedCompanies.formIntersection(companies)
         noticeCompanies.formIntersection(companies)
@@ -435,8 +455,11 @@ final class CompanyWorkspaceModel {
             let directory = await readChannels(id: company.id, companyID: company.id.rawValue,
                                                client: client, scope: scope)
             if directory == nil { directoriesComplete = false }
+            guard scope == generation, self.client() === client else { return }
             _ = await readSnapshot(id: company.id, companyID: company.id.rawValue,
                                    client: client, scope: scope)
+            guard scope == generation, self.client() === client else { return }
+            guard list?.companies.contains(where: { $0.id == company.id }) == true else { continue }
             if teamSpaceProfile.channels {
                 await channelAdmission.refresh(companyID: company.id.rawValue)
                 if !channelAdmission.isSettled(companyID: company.id.rawValue) { directoriesComplete = false }
@@ -447,10 +470,10 @@ final class CompanyWorkspaceModel {
         guard scope == generation, self.client() === client, phase != .hidden else { return }
         // Publish company access before any positive binding removes a Home row.
         phase = .ready
-        await readPrivateCos(companies: value.companies.map { $0.id.rawValue }, scope: scope)
+        await readPrivateCos(companies: list?.companies.map { $0.id.rawValue } ?? [], scope: scope)
         guard scope == generation, self.client() === client, phase != .hidden else { return }
         setClassificationComplete(directoriesComplete)
-        await resumePendingLeaveIfNeeded(client: client, scope: scope)
+        await resumePendingLeaveIfNeeded(client: client, listedCompanies: companies)
     }
 
     /// A positive GET binding is the only private-CoS classification input.
@@ -602,6 +625,8 @@ final class CompanyWorkspaceModel {
                 hideForDowngrade()
                 return nil
             case let .v1_1(value):
+                // A concurrent snapshot may already have revoked this company.
+                guard list?.companies.contains(where: { $0.id == id }) == true else { return nil }
                 channelsByCompany[companyID] = value
                 roomDirectory.absorb(value, companyID: id)
                 // Channel admission on: the 1.1 list never widens what the admitted directory allows.
@@ -686,6 +711,10 @@ final class CompanyWorkspaceModel {
                 hideForDowngrade()
                 return nil
             case let .v1_1(value):
+                guard value.company.id == id, value.members.first(where: \.isSelf)?.state == .active else {
+                    revokeMembership(id)
+                    return nil
+                }
                 snapshotCache.apply(value, companyID: companyID)
                 return value
             }
@@ -693,11 +722,19 @@ final class CompanyWorkspaceModel {
             guard scope == generation, self.client() === client else { return nil }
             if CompanyWireDegrade.shouldDegrade(error) {
                 hideForDowngrade()
+            } else if Self.accessRefused(error) {
+                revokeMembership(id)
             } else {
                 snapshotCache.markRefreshFailed(companyID: companyID)
             }
             return nil
         }
+    }
+
+    private func revokeMembership(_ id: NativeID) {
+        list?.removeCompany(id)
+        retainCompanyData(Set(list?.companies.map(\.id.rawValue) ?? []))
+        onActiveCompanyMayChange()
     }
 
     private func hideForDowngrade() {
@@ -706,6 +743,7 @@ final class CompanyWorkspaceModel {
         privateCosBindings = CompanyPrivateCosBindings()
         privateCosBindings.beginAccount(accountScopeID)
         clearPrivateCosStates()
+        notesSelfRooms.removeAll()
         list = nil
         channelsByCompany.removeAll()
         snapshotCache.clear()
@@ -735,6 +773,8 @@ final class CompanyWorkspaceModel {
             key: "atum.company-leave.v1." + LiveFlowLog.fingerprint(accountID)
         )
         hasLoadedJournal = false
+        // A saved space can restore as soon as the directory becomes ready.
+        loadJournalIfNeeded()
         prefsJournal = CompanyLocalPrefsJournal(key: CompanyLocalPrefsJournal.key(forAccount: accountID))
         prefs = prefsJournal.load()
         // A create whose answer was never seen, from before a relaunch.
@@ -885,6 +925,23 @@ final class CompanyWorkspaceModel {
             leaving.insert(pendingCompanyID)
         }
         return snapshotCache.confirmedActiveCompanyIDs(
+            listedCompanyIDs: list.companies.map(\.id.rawValue),
+            leavingCompanyIDs: leaving
+        )
+    }
+
+    /// Listed companies whose cached member snapshot still confirms `.active`
+    /// membership and no pending leave, retaining an already-active company
+    /// space across transient refresh failures (`isStale`) while still evicting
+    /// immediately on authoritative removal, `403 denied`, non-active member
+    /// state, leaving, or `phase != .ready`.
+    var retainedCompanyIDs: Set<String> {
+        guard phase == .ready, let list else { return [] }
+        var leaving = leavePending
+        if let pendingCompanyID = leaveTracker.pending?.companyID {
+            leaving.insert(pendingCompanyID)
+        }
+        return snapshotCache.retainedActiveCompanyIDs(
             listedCompanyIDs: list.companies.map(\.id.rawValue),
             leavingCompanyIDs: leaving
         )
@@ -1264,10 +1321,10 @@ final class CompanyWorkspaceModel {
         Task { await refresh() }
     }
 
-    private func resumePendingLeaveIfNeeded(client: CompanyWorkspaceAPI, scope: UInt64) async {
+    private func resumePendingLeaveIfNeeded(client: CompanyWorkspaceAPI, listedCompanies: Set<String>) async {
         loadJournalIfNeeded()
         guard let pending = leaveTracker.pending else { return }
-        guard let list, list.companies.contains(where: { $0.id.rawValue == pending.companyID }) else {
+        guard listedCompanies.contains(pending.companyID) else {
             // No longer a member: the acknowledgement was lost, the list is
             // the authority.
             leaveTracker = CompanyLeaveTracker()
@@ -1281,7 +1338,6 @@ final class CompanyWorkspaceModel {
             defer { self?.leaveTasks[pending.companyID] = nil }
             await self?.replayLeave(companyID: pending.companyID, client: client)
         }
-        _ = scope
     }
 
     private func loadJournalIfNeeded() {
