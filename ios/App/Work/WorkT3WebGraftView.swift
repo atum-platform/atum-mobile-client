@@ -13,10 +13,13 @@ struct WorkT3WebGraftView: View {
 
     let design: LiveDesign
     let store: WorkMobileSyncStore
+    let priority: WorkRelayPriorityStore
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
     @State private var webLoading = false
     @State private var webLoadFailed = false
+    @State private var showsPriority = false
 
     private var kit: AtumKit { design.kit }
     private var copy: WorkCopyResolver { WorkCopyResolver(design: design) }
@@ -26,11 +29,12 @@ struct WorkT3WebGraftView: View {
     }
 
     private var selectedHost: WorkMobileSyncHost? {
-        store.selectedHost ?? store.hosts.first
+        // A Mac that was just removed is not replaced by another's name.
+        store.selectedHost ?? (store.endedHostName == nil ? store.orderedHosts.first : nil)
     }
 
     private var selectedHostName: String {
-        selectedHost?.displayName ?? copy.pinned(.work)
+        selectedHost?.displayName ?? store.controlHostName ?? copy.pinned(.work)
     }
 
     var body: some View {
@@ -48,8 +52,34 @@ struct WorkT3WebGraftView: View {
         .task(id: store.isOffline) {
             // Account changes remount this view. A foreground tick must not restart
             // an exchange or bypass the one-retry limit after a /pair failure.
-            if !Task.isCancelled, store.phase == .idle {
+            guard !Task.isCancelled else { return }
+            if store.phase == .idle {
                 await store.loadAndConnect()
+            } else {
+                await store.revalidateActivePeer()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await store.revalidateActivePeer() } }
+        }
+        // The order arrives beside the page, never ahead of it, and only
+        // re-sorts the Macs: the one in use stays.
+        .task(id: priority.generation) {
+            if priority.savedOrder == nil { await priority.load() }
+        }
+        .onChange(of: priority.savedOrder, initial: true) { _, order in
+            store.applyPriority(order)
+        }
+        .atumSheet(isPresented: $showsPriority) {
+            NavigationStack {
+                WorkMacPriorityPage(design: design, store: priority)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button { showsPriority = false } label: { AtumVisualSystem(design: design).barIcon(.close) }
+                                .accessibilityLabel(ChatCopy.text(design, .dismiss))
+                                .accessibilityIdentifier("work.priority.close")
+                        }
+                    }
             }
         }
     }
@@ -71,7 +101,7 @@ struct WorkT3WebGraftView: View {
     private var hostSwitcherControl: some View {
         if store.hosts.count > 1 {
             Menu {
-                ForEach(store.hosts) { host in
+                ForEach(store.orderedHosts) { host in
                     Button {
                         webLoadFailed = false
                         Task { await store.selectHost(host.deviceServiceId) }
@@ -84,6 +114,9 @@ struct WorkT3WebGraftView: View {
                         }
                     }
                 }
+                Divider()
+                Button(MultiMacText.text(design, .prioritySectionTitle)) { showsPriority = true }
+                    .accessibilityIdentifier("work.graft.priority")
             } label: {
                 hostPill(showChevron: true)
             }
@@ -106,6 +139,12 @@ struct WorkT3WebGraftView: View {
                 .foregroundStyle(kit.color(.ink, scheme: scheme))
                 .lineLimit(1)
                 .truncationMode(.tail)
+            if let state = store.controlState {
+                Text(verbatim: MultiMacText.text(design, state.badge))
+                    .font(kit.font(.caption))
+                    .foregroundStyle(kit.color(.ink3, scheme: scheme))
+                    .lineLimit(1)
+            }
             if showChevron {
                 Image(design.symbol(AtumGlyph.chevronUpDown.rawValue))
                     .font(kit.font(.caption))
@@ -163,10 +202,15 @@ struct WorkT3WebGraftView: View {
             status = copy.pending(.hostOnline)
         } else if host.livenessState == .sleeping {
             status = copy.pending(.hostAsleep)
+        } else if host.livenessState == .unknown {
+            status = MultiMacText.text(design, .priorityStatusUnknown)
         } else {
             status = copy.pinned(.offline)
         }
-        return "\(host.displayName) · \(status)"
+        let rank = store.ranks.rank(host.deviceServiceId).map {
+            MultiMacText.text(design, .priorityRankLabel, rank: $0)
+        }
+        return [rank, host.displayName, status].compactMap { $0 }.joined(separator: " · ")
     }
 
     // MARK: - Main Content
@@ -238,21 +282,48 @@ struct WorkT3WebGraftView: View {
                 showRetry: true
             )
         case let .failed(error):
-            let presentation = errorPresentation(for: error)
-            stateCard(
-                title: presentation.title,
-                body: presentation.body,
-                footnote: nil,
-                tone: presentation.tone,
-                showRetry: presentation.showRetry
-            )
+            if let state = store.controlState {
+                controlCard(state)
+            } else {
+                let presentation = errorPresentation(for: error)
+                stateCard(
+                    title: presentation.title,
+                    body: presentation.body,
+                    footnote: nil,
+                    tone: presentation.tone,
+                    showRetry: presentation.showRetry
+                )
+            }
         }
+    }
+
+    /// The locked words for a peer state: removed, expired, needs an update
+    /// and could-not-check never stand in for each other.
+    private func controlCard(_ state: WorkPeerControlState) -> some View {
+        stateCard(
+            title: controlText(state.title(named: store.controlHostName != nil)),
+            body: state.body(named: store.controlHostName != nil).map { controlText($0) },
+            footnote: nil,
+            tone: .attention,
+            showRetry: state.action != nil,
+            retryTitle: state.action.map { controlText($0) }
+        )
+        .accessibilityIdentifier(state.badge.rawValue)
+    }
+
+    private func controlText(_ key: MultiMacCopy.Key) -> String {
+        MultiMacText.text(design, key, macName: store.controlHostName)
+    }
+
+    private var loadingText: String {
+        store.controlState.map { controlText($0.title(named: store.controlHostName != nil)) } ?? copy.pinned(.loading)
     }
 
     private var loadingStateView: some View {
         VStack(spacing: kit.space(.s3)) {
             ProgressView()
-            Text(copy.pinned(.loading))
+            Text(verbatim: loadingText)
+                .multilineTextAlignment(.center)
                 .font(kit.font(.callout))
                 .foregroundStyle(kit.color(.ink2, scheme: scheme))
         }
@@ -265,7 +336,8 @@ struct WorkT3WebGraftView: View {
         body: String?,
         footnote: String?,
         tone: P.Tone,
-        showRetry: Bool
+        showRetry: Bool,
+        retryTitle: String? = nil
     ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: kit.space(.s3)) {
@@ -293,7 +365,7 @@ struct WorkT3WebGraftView: View {
                 )
 
                 if showRetry {
-                    Button(copy.pinned(.tryAgain)) {
+                    Button(retryTitle ?? copy.pinned(.tryAgain)) {
                         webLoadFailed = false
                         Task { await store.reload() }
                     }
@@ -306,12 +378,11 @@ struct WorkT3WebGraftView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// The states the lock has no words for; `controlCard` draws the rest.
     private func errorPresentation(
         for error: WorkMobileSyncError
     ) -> (title: String, body: String?, tone: P.Tone, showRetry: Bool) {
         switch error {
-        case .server(.unauthenticated):
-            return (copy.pinned(.sessionExpiredTitle), copy.pending(.errorSessionExpiredBody), .attention, true)
         case .server(.capabilityOff), .server(.callerDenied):
             return (copy.pending(.errorFeatureUnavailableTitle),
                     copy.pending(.errorFeatureUnavailableBody), .neutral, false)
@@ -320,12 +391,10 @@ struct WorkT3WebGraftView: View {
                     copy.pending(.hostRestrictedBody), .attention, false)
         case .server(.rateLimited):
             return (copy.pinned(.rateLimited), nil, .attention, true)
-        case .server(.targetOffline), .server(.targetUnavailable), .server(.targetUnknown),
-             .invalidEndpoint, .redirectRefused:
+        case .server(.targetOffline), .server(.targetUnavailable), .invalidEndpoint, .redirectRefused:
             return (copy.pending(.errorMacUnreachableTitle, .text(selectedHostName)),
                     copy.pending(.errorMacUnreachableBody), .attention, true)
-        case .transportUnavailable, .invalidResponse, .missingSessionCookie,
-             .server(.unavailable), .server(.signerUnavailable), .server(.invalid), .cancelled:
+        default:
             return (copy.pending(.errorGenericTitle), copy.pending(.errorGenericBody), .attention, true)
         }
     }
@@ -533,7 +602,13 @@ private struct WorkT3WebViewRepresentable: UIViewRepresentable {
             if navigationResponse.isForMainFrame,
                let http = navigationResponse.response as? HTTPURLResponse, http.statusCode >= 400 {
                 decisionHandler(.cancel)
-                refusedDocument()
+                // The Mac refused this page's session: retire it with its
+                // cookies and ask the platform again, never a plain Retry.
+                if http.statusCode == 401 || http.statusCode == 403 {
+                    triggerSessionExpiredOnce()
+                } else {
+                    refusedDocument()
+                }
                 return
             }
             decisionHandler(.allow)

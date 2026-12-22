@@ -207,6 +207,9 @@ final class LiveAppModel {
     /// account-generation fenced and backed by MAS Bearer mobile-sync routes
     /// plus direct tunnel browser-session exchange.
     let workMobileSyncStore = WorkMobileSyncStore()
+    /// REQ-MULTIMAC-T3-FAILOVER-01: the owner's Mac priority and Mac names,
+    /// memory only and bound to the signed-in account's client.
+    let workRelayPriorityStore = WorkRelayPriorityStore()
     @ObservationIgnored private let mobileWorkDoor = MobileWorkDoorClient()
     @ObservationIgnored private var mobileWorkBindTask: Task<Void, Never>?
     @ObservationIgnored private var mobileWorkBindGeneration: UInt64 = 0
@@ -514,6 +517,7 @@ final class LiveAppModel {
                 // Only a newly bound client may serve the next account.
                 clearChatMemoryAccountScope()
                 retireGoogleStores()
+                workRelayPriorityStore.reset()
             }
         }
     }
@@ -808,6 +812,7 @@ final class LiveAppModel {
             rebindPhoneApprovals()
             rebindGoogleStores()
             rebindMobileWorkStore()
+            rebindWorkRelayPriorityStore()
             resetCompanyWorkForAccountSwitch()
             syncCompanyWork(probeCapabilities: true)
             applePurchases.bind(accountID: context?.runtime.ticket.session.userID, api: domainClient)
@@ -3884,7 +3889,10 @@ final class LiveAppModel {
             isCurrent: current,
             // REQ-WORK-CONSENT-UX-01: the private assistant chat's consent card
             // and fallback-line Allow; never a company or Chief of Staff room.
-            workConsent: admitsWorkConsent(roomID: roomID) ? workConsentActions() : nil
+            workConsent: admitsWorkConsent(roomID: roomID) ? workConsentActions() : nil,
+            // The same chats only: Mac priority and "Answered on" are personal.
+            ownMacs: admitsWorkConsent(roomID: roomID)
+                ? OwnMacAccess(store: workRelayPriorityStore, agentPrincipal: agent.principal) : nil
         )
     }
 
@@ -10672,6 +10680,7 @@ final class LiveAppModel {
         officialAccountsCadence.activate(nil)
         resetFounderState()
         resetMobileWorkStore()
+        workRelayPriorityStore.reset()
         resetCompanyWorkForSignOut()
     }
 
@@ -10715,6 +10724,14 @@ final class LiveAppModel {
         proposals.bindAccount(owner)
         googleConnectionStore = connection
         googleProposalsStore = proposals
+    }
+
+    private func rebindWorkRelayPriorityStore() {
+        if let domainClient, context != nil {
+            workRelayPriorityStore.bind(domainClient)
+        } else {
+            workRelayPriorityStore.reset()
+        }
     }
 
     private func retireGoogleStores() {

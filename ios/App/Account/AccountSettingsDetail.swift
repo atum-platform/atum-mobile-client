@@ -143,6 +143,7 @@ struct AccountSettingsDetail: View {
         .task(id: section) {
             if readsDevices { await reloadDevices() }
         }
+        .workMacPriority(section == .devices ? actions.macPriority : nil, design: design)
         .task(id: section == .connections ? actions.accountConnections?.scope : nil) {
             if section == .connections { await reloadConnections() }
         }
@@ -357,8 +358,9 @@ struct AccountSettingsDetail: View {
     }
 
     /// Devices & Macs (desktop `DevicesPane`): this phone, how it is
-    /// connected, and its own approvals. Your Macs and macOS permissions are
-    /// the Mac's own; signed-in sessions are under Privacy & security.
+    /// connected, and its own approvals, then the order the assistants try the
+    /// owner's Macs in. macOS permissions are the Mac's own; signed-in
+    /// sessions are under Privacy & security.
     @ViewBuilder private var devicesContent: some View {
         Section {
             statusRow(glyph: .deviceMobile,
@@ -372,6 +374,9 @@ struct AccountSettingsDetail: View {
             }
         } header: {
             Text(thisDeviceTitle)
+        }
+        if let priority = actions.macPriority {
+            WorkMacPrioritySection(design: design, store: priority)
         }
     }
 

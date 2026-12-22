@@ -2110,7 +2110,7 @@ private struct WorkTabHost: View {
 
     var body: some View {
         let store = shell.model.workMobileSyncStore
-        WorkT3WebGraftView(design: shell.design, store: store)
+        WorkT3WebGraftView(design: shell.design, store: store, priority: shell.model.workRelayPriorityStore)
             .id(store.accountGeneration)
     }
 }
@@ -2966,7 +2966,8 @@ private struct AccountSheetHost: View {
                 signOut: { await model.signOutAfterAccountDeletion(owner: account.matrixUserID) },
                 open: { UIApplication.shared.open($0) },
                 onAccepted: { model.accountDeletionAccepted(owner: account.matrixUserID) }),
-            publicHandle: model.accountHandleActions()
+            publicHandle: model.accountHandleActions(),
+            macPriority: model.workRelayPriorityStore
         )
     }
 

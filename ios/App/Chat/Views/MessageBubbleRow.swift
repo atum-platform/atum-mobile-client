@@ -182,6 +182,10 @@ struct MessageBubbleRow: View {
             SubscriptionFallbackLine(fallback: fallback, rowID: row.id)
                 .padding(.leading, leading)
         }
+        if let served = row.item.visibleServedOnMac {
+            ServedOnMacLine(served: served, rowID: row.id)
+                .padding(.leading, leading)
+        }
         if DeliveryLine.shows(row, flat: flat) {
             DeliveryLine(row: row, kind: kind)
                 .padding(.leading, leading)

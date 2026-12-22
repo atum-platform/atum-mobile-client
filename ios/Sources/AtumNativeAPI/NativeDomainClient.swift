@@ -2062,6 +2062,92 @@ public struct AgentsRead: Sendable {
         }
     }
 
+    // MARK: Mac priority (REQ-MULTIMAC-T3-FAILOVER-01)
+
+    /// The owner's saved Mac order. Every failure throws
+    /// `WorkRelayPriorityFailure`; none reads as an empty (Automatic) order.
+    public func workRelayPriority(
+        isCurrent: @escaping NativeDispatchGate = { true }
+    ) async throws -> WorkRelayPriority {
+        let answer = try await workPriorityCall(WorkRelayPriorityReadRequest(), isCurrent: isCurrent)
+        guard answer.status == 200 else { throw WorkRelayPriorityFailure(status: answer.status) }
+        return try decodeWorkPriority(answer.body)
+    }
+
+    /// Saves the whole order at the revision it was read with. A stale
+    /// revision writes nothing and answers `.conflict`; it is never resent.
+    public func setWorkRelayPriority(
+        _ order: [NativeID], expectedRevision: Int64, isCurrent: @escaping NativeDispatchGate = { true }
+    ) async throws -> WorkRelayPriorityWriteResult {
+        guard (0...NativeAPI.maximumInteger).contains(expectedRevision), WorkRelayPriority.isValid(order) else {
+            throw WorkRelayPriorityFailure.invalid
+        }
+        let answer = try await workPriorityCall(
+            WorkRelayPrioritySetRequest(expectedRevision: expectedRevision, deviceOrder: order), isCurrent: isCurrent)
+        if answer.status == 409 { return .conflict }
+        guard answer.status == 200 else { throw WorkRelayPriorityFailure(status: answer.status) }
+        let saved = try decodeWorkPriority(answer.body)
+        guard saved.deviceOrder == order, saved.revision >= expectedRevision else {
+            throw WorkRelayPriorityFailure.unavailable
+        }
+        return .saved(saved)
+    }
+
+    /// The owner's active Macs by name, from the account's device registry.
+    public func workMacs(isCurrent: @escaping NativeDispatchGate = { true }) async throws -> [WorkMac] {
+        let answer = try await phoneDeviceServices(isCurrent: isCurrent)
+        guard let directory = try? JSONDecoder().decode(WorkMacDirectory.self, from: answer) else {
+            throw NativeDomainClientFailure.invalidResponse
+        }
+        return directory.macs
+    }
+
+    /// Whether the platform says this Mac is company-only. An answer about
+    /// another Mac, or none, throws: the caller then knows nothing.
+    public func workMacIsCompanyOnly(
+        _ id: NativeID, isCurrent: @escaping NativeDispatchGate = { true }
+    ) async throws -> Bool {
+        let request = try JSONEncoder().encode(WorkFloorReadRequest(deviceServiceId: id))
+        let fact = try decode(WorkFloorCompanyFact.self,
+                              data: await phoneDeviceServices(request: request, isCurrent: isCurrent))
+        guard fact.deviceServiceId == id else { throw NativeDomainClientFailure.invalidResponse }
+        return fact.companyHost
+    }
+
+    /// The Mac this assistant is pinned to, or nil when it follows the order.
+    public func workSelectionPin(
+        agentPrincipal: NativeID, isCurrent: @escaping NativeDispatchGate = { true }
+    ) async throws -> NativeID? {
+        let request = try JSONEncoder().encode(WorkModelSelectionReadRequest(agentPrincipal: agentPrincipal))
+        let answer = try await phoneDeviceServices(request: request, workSelectionDevice: true, isCurrent: isCurrent)
+        return try decode(WorkSelectionPinSnapshot.self, data: answer).deviceServiceID
+    }
+
+    private func workPriorityCall(_ request: some Encodable,
+                                  isCurrent: @escaping NativeDispatchGate) async throws -> NativeDomainHTTPResponse {
+        do {
+            let answer = try await phoneDeviceServicesResponse(request: JSONEncoder().encode(request), rotation: true,
+                                                               isCurrent: isCurrent)
+            guard isCurrent() else { throw WorkRelayPriorityFailure.cancelled }
+            return answer
+        } catch let failure as WorkRelayPriorityFailure {
+            throw failure
+        } catch NativeDomainClientFailure.cancelled {
+            throw WorkRelayPriorityFailure.cancelled
+        } catch NativeDomainClientFailure.authenticationRefused {
+            throw WorkRelayPriorityFailure.unauthenticated
+        } catch {
+            throw isCurrent() && !Task.isCancelled ? WorkRelayPriorityFailure.unavailable : .cancelled
+        }
+    }
+
+    private func decodeWorkPriority(_ body: Data) throws -> WorkRelayPriority {
+        guard let value = try? NativeAPI.decode(WorkRelayPriority.self, from: body) else {
+            throw WorkRelayPriorityFailure.unavailable
+        }
+        return value
+    }
+
     // MARK: ChatGPT with Google data (Shell training-confirmation r3)
 
     /// The account's one-time training-off confirmation. Any answer other than
@@ -2474,11 +2560,12 @@ public struct AgentsRead: Sendable {
     func phoneDeviceServices(request: Data? = nil, revoking id: UUID? = nil,
                              listVersion: String = PhoneRegistryContract.listVersion,
                              controllerKeys: Bool = false, rotation: Bool = true,
-                             workSelectionEffort: Bool = false,
+                             workSelectionEffort: Bool = false, workSelectionDevice: Bool = false,
                              isCurrent: NativeDispatchGate = { true }) async throws -> Data {
         let result = try await phoneDeviceServicesResponse(request: request, revoking: id, listVersion: listVersion,
                                                            controllerKeys: controllerKeys, rotation: rotation,
                                                            workSelectionEffort: workSelectionEffort,
+                                                           workSelectionDevice: workSelectionDevice,
                                                            isCurrent: isCurrent)
         guard result.status == 200 || (result.status == 201 && id == nil && request != nil) else {
             // A proxy's non-JSON 5xx page is an outage, not a refusal.
@@ -2495,7 +2582,7 @@ public struct AgentsRead: Sendable {
     private func phoneDeviceServicesResponse(request: Data?, revoking id: UUID? = nil,
                                              listVersion: String = PhoneRegistryContract.listVersion,
                                              controllerKeys: Bool = false, rotation: Bool,
-                                             workSelectionEffort: Bool = false,
+                                             workSelectionEffort: Bool = false, workSelectionDevice: Bool = false,
                                              isCurrent: NativeDispatchGate = { true }) async throws
         -> NativeDomainHTTPResponse {
         let root = Self.baseURL.appendingPathComponent("device-services")
@@ -2504,6 +2591,7 @@ public struct AgentsRead: Sendable {
         let method = id != nil ? "DELETE" : (request == nil ? "GET" : "POST")
         var headers = method == "GET" && !controllerKeys ? [PhoneRegistryContract.versionHeader: listVersion] : [:]
         if workSelectionEffort { headers[WorkModelSelectionSnapshot.effortHeader] = "1" }
+        if workSelectionDevice { headers[WorkSelectionPinSnapshot.deviceHeader] = "1" }
         let token: String
         if rotation {
             token = try await authorize(isCurrent: isCurrent)
@@ -2745,7 +2833,7 @@ public struct AgentsRead: Sendable {
                       return method == "GET" && url.path == Self.baseURL.path + "/device-services"
                           && [PhoneRegistryContract.listVersion, PhoneRegistryContract.probeVersion].contains(value)
                   }
-                  if name == WorkModelSelectionSnapshot.effortHeader {
+                  if name == WorkModelSelectionSnapshot.effortHeader || name == WorkSelectionPinSnapshot.deviceHeader {
                       return method == "POST" && url.path == Self.baseURL.path + "/device-services" && value == "1"
                   }
                   if name == OwnerTimeZoneContract.requestHeader {
