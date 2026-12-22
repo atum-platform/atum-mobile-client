@@ -403,7 +403,7 @@ final class VoiceTranscriptContractTests: XCTestCase {
         XCTAssertEqual(RosterPreview.Window(candidates: candidates + [visible]).suppressedUnread(1), 0)
         let native = RosterPreview.NativeSummary(
             candidate: .init(preview: futureV2Notice, originalJSON: nil, backingEventIDs: []),
-            requiresRawValidation: true
+            needsFallback: true
         )
         let resolved = roster.resolve(roomID: "!room:test", joined: true, window: window, native: native)
         XCTAssertEqual(resolved.state, .resolved)
