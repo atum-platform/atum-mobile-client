@@ -303,11 +303,11 @@ public struct TimelineProjector: Sendable {
     public var calendar: Calendar {
         didSet { if oldValue != calendar { invalidateCache() } }
     }
-    public var typingNames: [String] = []
-    public var typingParticipants: [TypingParticipant] = []
-    public var settledSchedules = Set<ChatScheduleExecution>()
-    public var isLoadingEarlier = false
-    public var replyDetails = [String: ChatReplyDetails]()
+    public var typingNames: [String] = [] { didSet { invalidateCache() } }
+    public var typingParticipants: [TypingParticipant] = [] { didSet { invalidateCache() } }
+    public var settledSchedules = Set<ChatScheduleExecution>() { didSet { invalidateCache() } }
+    public var isLoadingEarlier = false { didSet { invalidateCache() } }
+    public var replyDetails = [String: ChatReplyDetails]() { didSet { invalidateCache() } }
     public private(set) var sequence: UInt64 = 0
 
     private var cachedRows = [ChatRow]()
@@ -315,6 +315,9 @@ public struct TimelineProjector: Sendable {
     private var cachedProfiles = [String: ChatReader]()
     private var cachedRefresh: Date?
     private var hadDuplicates = false
+    private var bufferIDs = Set<String>()
+    private var interimSources = Set<String>()
+    private var hasSidecars = false
     private var hasCache = false
 
     public init(generation: UInt64, context: RoomContext, options: ProjectionOptions = .s1,
@@ -326,7 +329,7 @@ public struct TimelineProjector: Sendable {
     }
 
     public mutating func apply(_ diffs: [ChatDiff], now: Date) throws -> ProjectedTimeline {
-        if hasCache, !hadDuplicates, diffs.count == 1, cachedRefresh.map({ now < $0 }) ?? true {
+        if hasCache, !hadDuplicates, !context.companyView, diffs.count == 1, cachedRefresh.map({ now < $0 }) ?? true {
             if let incremental = try applyIncremental(diffs[0], now: now) {
                 return incremental
             }
@@ -355,7 +358,17 @@ public struct TimelineProjector: Sendable {
         cachedRows = rows
         cachedProfiles = profiles
         cachedRefresh = refresh
-        hadDuplicates = duplicates
+        // A hidden echo can share the visible row's ID. Index the raw buffer,
+        // including sidecars and thread replies removed before visible deduplication.
+        bufferIDs.removeAll(keepingCapacity: true)
+        interimSources.removeAll(keepingCapacity: true)
+        hasSidecars = false
+        for item in buffer.items {
+            bufferIDs.insert(item.id)
+            if item.interim, let source = item.replyTo { interimSources.insert(source) }
+            if item.voiceTranscriptNotice != nil || item.subscriptionFallback != nil { hasSidecars = true }
+        }
+        hadDuplicates = duplicates || bufferIDs.count != buffer.items.count
         hasCache = true
         rowIndexByID = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
         return ProjectedTimeline(snapshot: Snapshot(rows: rows, change: change, generation: generation),
@@ -379,7 +392,7 @@ public struct TimelineProjector: Sendable {
             guard oldItem.id == newItem.id,
                   let rowIdx = rowIndexByID[newItem.id],
                   cachedRows.indices.contains(rowIdx),
-                  cachedRows[rowIdx].id == newItem.id,
+                  cachedRows[rowIdx].item == oldItem,
                   isIncrementalSimpleEvent(oldItem, agents: agents),
                   isIncrementalSimpleEvent(newItem, agents: agents),
                   oldItem.sender == newItem.sender,
@@ -388,13 +401,17 @@ public struct TimelineProjector: Sendable {
                   oldItem.timestamp == newItem.timestamp,
                   oldItem.senderName == newItem.senderName,
                   oldItem.senderAvatarURI == newItem.senderAvatarURI,
-                  cachedRows[rowIdx].item.foldedNoticeEventID == nil,
-                  cachedRows[rowIdx].item.voiceTranscript == nil,
-                  cachedRows[rowIdx].item.subscriptionFallback == nil else {
+                  oldItem.kind == newItem.kind,
+                  oldItem.replyTo == newItem.replyTo,
+                  oldItem.isAudioMessage == newItem.isAudioMessage,
+                  oldItem.body == newItem.body || !affectsInterim(newItem, agents: agents) else {
                 return nil
             }
-            if context.kind == .assistant, !context.companyView, options.noAnswerAfter != nil,
-               oldItem.delivery != newItem.delivery || oldItem.kind != newItem.kind {
+            // A new event ID can bind an existing notice. Delivery changes
+            // can settle progress or hide/reveal a previously suppressed footer.
+            if oldItem.eventID != newItem.eventID && (hasSidecars || context.kind == .assistant)
+                || oldItem.delivery != newItem.delivery && (context.kind == .assistant || agents.contains(newItem.sender)
+                    || !typingNames.isEmpty || !typingParticipants.isEmpty) {
                 return nil
             }
             _ = try buffer.apply([diff], hidesGroupThreadReplies: context.showsGroupThreads)
@@ -432,7 +449,11 @@ public struct TimelineProjector: Sendable {
             )
 
         case let .pushBack(newItem):
-            guard rowIndexByID[newItem.id] == nil,
+            guard !bufferIDs.contains(newItem.id), rowIndexByID[newItem.id] == nil,
+                  !hasSidecars, !affectsInterim(newItem, agents: agents),
+                  typingNames.isEmpty, typingParticipants.isEmpty,
+                  buffer.items.isEmpty || (buffer.items.last?.id == cachedRows.last?.id
+                    && cachedRows.last?.item.kind.isEventContent == true),
                   !(context.kind == .assistant && !context.companyView && options.noAnswerAfter != nil),
                   cachedRows.last?.id != Projection.typingRowID,
                   cachedRows.last?.item.kind != .readMarker,
@@ -441,7 +462,8 @@ public struct TimelineProjector: Sendable {
                   profileMatchesCache(newItem) else {
                 return nil
             }
-            let change = try buffer.apply([diff], hidesGroupThreadReplies: context.showsGroupThreads)
+            bufferIDs.insert(newItem.id)
+            let change = buffer.appendUniqueEvent(newItem)
             if let prevLatest = previousEventRowIndex(before: cachedRows.count) {
                 cachedRows[prevLatest].isLatest = false
             }
@@ -474,6 +496,10 @@ public struct TimelineProjector: Sendable {
         default:
             return nil
         }
+    }
+
+    private func affectsInterim(_ item: ChatItem, agents: Set<String>) -> Bool {
+        !item.isOwn && agents.contains(item.sender) && item.replyTo.map(interimSources.contains) == true
     }
 
     private func isIncrementalSimpleEvent(_ item: ChatItem, agents: Set<String>) -> Bool {

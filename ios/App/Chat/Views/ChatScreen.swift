@@ -816,7 +816,7 @@ private struct ChatFeatureComposerCards: View {
     let isCompanyOrThread: Bool
     let appleEngine: AppleSourcesEngine?
     let applePresenter: ApplePromptPresenter
-    let googleProposals: GoogleProposalsController?
+    let googleProposals: GoogleProposalsStore?
     let isBridgeRetired: (String) -> Bool
     let retireBridge: (String) -> Void
     let onWorkConsentGone: (String) -> Void

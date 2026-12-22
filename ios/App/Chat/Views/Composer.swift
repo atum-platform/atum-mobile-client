@@ -450,7 +450,7 @@ private struct ComposerModelChoiceButton: View {
 
     /// Local-only state for scripted hosts when `destinations?.bootstrapStore == nil`,
     /// plus transient chip-pick overrides.
-    private struct FallbackState {
+    @MainActor private struct FallbackState {
         var offer: ManagedModelSnapshot?
         var destination: ManagedModelDestinationSnapshot?
         var destinationState = PhoneModelPickerReadState.unavailable
@@ -752,11 +752,11 @@ private struct ComposerModelChoiceButton: View {
         if fallback.work?.value == nil { fallback.work = destinations?.makeWorkSelection?() }
         let localWork = fallback.work
         let localReadAccount = destinations?.subscriptions?.read
-        let actions = actions, destinations = destinations, account = fallback.account
-        async let offerResult: AssistantModelLoadResult? = actions?.read()
-        async let destResult: AssistantModelDestinationLoadResult? = destinations?.read()
-        async let workLoad: Void = { await localWork?.reload() }()
-        async let accountLoad: Void = { if let localReadAccount { await account.reload(localReadAccount) } }()
+        // The host's read closures are not Sendable. Keep them on the view's actor.
+        async let offerResult = readOfferDirect()
+        async let destResult = readDestinationDirect()
+        async let workLoad: Void = readWorkDirect(localWork)
+        async let accountLoad: Void = readAccountDirect(localReadAccount)
         let (offer, dest, _, _) = await (offerResult, destResult, workLoad, accountLoad)
         guard aiConsentAllowed, destinations?.isCurrent() ?? actions?.isCurrent() ?? true,
               readLifetime.isCurrentLoad(token), !Task.isCancelled else {
@@ -772,6 +772,13 @@ private struct ComposerModelChoiceButton: View {
         guard !presented else { return }
         if fallback.work?.value?.readySnapshot?.selection != nil { picked = nil }
         fallback.settled = fallback.destinationState != .failed
+    }
+
+    private func readOfferDirect() async -> AssistantModelLoadResult? { await actions?.read() }
+    private func readDestinationDirect() async -> AssistantModelDestinationLoadResult? { await destinations?.read() }
+    private func readWorkDirect(_ work: PhoneModelPickerWorkSelection?) async { await work?.reload() }
+    private func readAccountDirect(_ reads: PhoneSubscriptionAccountReads?) async {
+        if let reads { await fallback.account.reload(reads) }
     }
 
     private func adopt(offer: ManagedModelSnapshot) {

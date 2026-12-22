@@ -189,14 +189,14 @@ public struct BotAPIMessage: Equatable, Hashable, Sendable {
                   let mimeType = object["mime_type"]?.string,
                   ["image/jpeg", "image/png", "image/webp"].contains(mimeType) else { return nil }
             let caption = object["caption"]?.string
-            guard caption == nil || caption!.utf16.count <= 1_024 else { return nil }
+            guard object["caption"] == nil || caption.map({ $0.utf16.count <= 1_024 }) == true else { return nil }
             parsedPhoto = Photo(fileReference: fileReference, width: width, height: height, mimeType: mimeType, caption: caption)
         } else {
             parsedPhoto = nil
         }
 
         let fallbackText = metadata["fallback_text"]?.string
-        guard fallbackText == nil || (1...4_096).contains(fallbackText!.utf16.count) else { return nil }
+        guard metadata["fallback_text"] == nil || fallbackText.map({ (1...4_096).contains($0.utf16.count) }) == true else { return nil }
 
         let formattedBody: String?
         if content["format"]?.string == "org.matrix.custom.html" {

@@ -30,17 +30,18 @@ struct BubbleMeta: View {
     var body: some View {
         if let theme {
             let kit = theme.design.kit
-            let label = HStack(spacing: Self.innerGap) {
-                if row.grouping.showsEdited { Text(theme.copy.text(.edited)) }
-                if Self.showsClock(row) { Text(verbatim: theme.time(row.item.timestamp)) }
-                if Self.isSending(row) {
-                    Image(theme.design.symbol("Clock")).transition(.opacity)
-                }
+            let label = ViewThatFits(in: .horizontal) {
+                HStack(spacing: Self.innerGap) {
+                    if row.grouping.showsEdited { Text(theme.copy.text(.edited)) }
+                    clock(theme)
+                }.fixedSize()
+                VStack(alignment: .trailing, spacing: Self.innerGap) {
+                    if row.grouping.showsEdited { Text(theme.copy.text(.edited)) }
+                    clock(theme)
+                }.fixedSize(horizontal: false, vertical: true)
             }
             .font(Self.font)
             .foregroundStyle(color(theme))
-            .lineLimit(1)
-            .fixedSize()
             Group {
                 if onMedia {
                     label
@@ -55,6 +56,17 @@ struct BubbleMeta: View {
             }
             .chatMotion(.quick, value: Self.isSending(row))
             .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder private func clock(_ theme: ChatTheme) -> some View {
+        if Self.showsClock(row) {
+            HStack(spacing: Self.innerGap) {
+                Text(verbatim: theme.time(row.item.timestamp))
+                if Self.isSending(row) {
+                    Image(theme.design.symbol("Clock")).transition(.opacity)
+                }
+            }
         }
     }
 

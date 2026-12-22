@@ -253,6 +253,20 @@ final class ChatBlipTimelineTests: XCTestCase {
         XCTAssertNil(store.parsedBody(for: before))
     }
 
+    func testDuplicateDisplayIDParsesTheVisibleWinnerEvenAfterRemoval() async throws {
+        let context = RoomContext(kind: .person, ownUserID: own)
+        let pipeline = TimelinePipeline(roomID: room, context: context, generation: 1,
+                                        calendar: .current, echoAliases: [:])
+        let first = message("shared", sender: agent)
+        var second = first
+        second.body = "Replacement"
+        let reset = try await pipeline.apply(.init(diffs: [.reset([first, second])]), now: Date())
+        XCTAssertEqual(reset.parsedBodies[first.id]?.body, first.body)
+        let removal = try await pipeline.apply(.init(diffs: [.remove(index: 0)]), now: Date())
+        XCTAssertEqual(removal.parsedBodies[first.id]?.body, second.body)
+        XCTAssertTrue(removal.rowsChanged)
+    }
+
     func testDuplicateTypingNamesDoNotAdvanceTheProjector() async {
         let context = RoomContext(kind: .assistant, ownUserID: own, agentUserIDs: [agent])
         let pipeline = TimelinePipeline(roomID: room, context: context, generation: 1,

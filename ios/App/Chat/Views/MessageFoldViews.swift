@@ -212,8 +212,7 @@ struct MessageFoldToggle: View {
                 Text(verbatim: word(folded ? .showMore : .showLess))
             }
             .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-            .fixedSize()
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, Self.reach)
             .frame(minHeight: 44)
             .contentShape(Rectangle())

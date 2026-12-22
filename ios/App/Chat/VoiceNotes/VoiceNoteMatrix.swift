@@ -392,7 +392,7 @@ extension LiveConversationStore {
                 guard case .admitted = admission else { return admission }
                 // REL-B2: a voice note meets the same dispatch fence as text.
                 guard let self else { throw VoiceNoteMatrixError.unavailable }
-                if let fence = self.aiConsentDispatch, await fence(self.aiConsentContext) != .admit {
+                guard await self.admitsQueuedDispatch() else {
                     throw VoiceNoteMatrixError.unavailable
                 }
                 guard current() else { throw VoiceNoteMatrixError.unavailable }

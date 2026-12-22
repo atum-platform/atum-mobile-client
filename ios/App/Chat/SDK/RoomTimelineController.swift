@@ -81,7 +81,9 @@ actor TimelinePipeline {
     func apply(_ batch: ChatTimelineBatch, now: Date) throws -> TimelinePublication {
         let touched = batch.diffs.flatMap(\.carriedItems)
         let detailsBefore = projector.replyDetails
-        for item in touched { projector.replyDetails[item.id] = batch.replyDetails[item.id] }
+        for item in touched where projector.replyDetails[item.id] != batch.replyDetails[item.id] {
+            projector.replyDetails[item.id] = batch.replyDetails[item.id]
+        }
         let before = projector.buffer.items.count
         let projected: ProjectedTimeline
         do { projected = try projector.apply(batch.diffs, now: now) }
@@ -93,10 +95,9 @@ actor TimelinePipeline {
             absorb(touched, pruneMissing: false)
             next = incrementalPublication(projected, changedIDs: changedIDs, touched: touched)
         } else {
-            let accepted = Dictionary(uniqueKeysWithValues: projected.snapshot.rows.compactMap {
-                $0.item.companyTurn != nil && $0.item.interim ? ($0.id, $0.item) : nil
-            })
-            absorb(touched.map { accepted[$0.id] ?? $0 }, pruneMissing: true)
+            // The visible winner for an echo ID can change on removal without
+            // a carried item. Parse the projected body, including company edits.
+            absorb(projected.snapshot.rows.lazy.map(\.item), pruneMissing: true)
             next = fullPublication(projected)
         }
         if ProbeLog.isEnabled, touched.contains(where: \.isLocalEcho) {
@@ -144,7 +145,7 @@ actor TimelinePipeline {
 
     func tick(now: Date) -> TimelinePublication { fullPublication(projector.project(now: now)) }
 
-    private func absorb(_ touched: [ChatItem], pruneMissing: Bool) {
+    private func absorb(_ touched: some Sequence<ChatItem>, pruneMissing: Bool) {
         var changed = false
         for item in touched {
             mappedSenderIDs.insert(item.sender)
@@ -174,7 +175,9 @@ actor TimelinePipeline {
             let before = parsedBodies.count
             parsedBodies = parsedBodies.filter { live.contains($0.key) }
             if parsedBodies.count != before { changed = true }
-            projector.replyDetails = projector.replyDetails.filter { live.contains($0.key) }
+            if projector.replyDetails.keys.contains(where: { !live.contains($0) }) {
+                projector.replyDetails = projector.replyDetails.filter { live.contains($0.key) }
+            }
         }
         if changed { parsedRevision &+= 1 }
     }

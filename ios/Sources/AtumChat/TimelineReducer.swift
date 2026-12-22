@@ -19,6 +19,12 @@ public struct TimelineBuffer: Equatable, Sendable {
         self.items = items
     }
 
+    /// The projector has already checked visibility and uniqueness against its raw ID index.
+    mutating func appendUniqueEvent(_ item: ChatItem) -> SnapshotChange {
+        items.append(item)
+        return .appendedAtEnd(count: item.countsAsNewMessage ? 1 : 0, localEcho: item.isLocalEcho)
+    }
+
     @discardableResult
     public mutating func apply(_ diffs: [ChatDiff], hidesGroupThreadReplies: Bool = false) throws -> SnapshotChange {
         if diffs.count == 1 {
@@ -30,8 +36,7 @@ public struct TimelineBuffer: Equatable, Sendable {
             case let .pushBack(item) where item.kind.isEventContent
                 && !(hidesGroupThreadReplies && item.isGroupThreadReply)
                 && !items.contains(where: { $0.id == item.id }):
-                items.append(item)
-                return .appendedAtEnd(count: item.countsAsNewMessage ? 1 : 0, localEcho: item.isLocalEcho)
+                return appendUniqueEvent(item)
             default:
                 break
             }

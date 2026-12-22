@@ -353,7 +353,9 @@ final class LiveConversationStore: ConversationStore {
     @ObservationIgnored private var replacesIdentityProjection = false
     @ObservationIgnored private var localChange: SnapshotChange?
     @ObservationIgnored private var retryingIDs = Set<String>()
-    @ObservationIgnored private var isAttached = false, receivedFirstProjection = false, typingIsActive = false
+    @ObservationIgnored private var isAttached = false
+    @ObservationIgnored private var receivedFirstProjection = false
+    @ObservationIgnored private var typingIsActive = false
     @ObservationIgnored private var pageInFlight: PageRequest?
     @ObservationIgnored private var pageFailedAt: Date?
     @ObservationIgnored private var prefetchedPages = 0
@@ -391,7 +393,10 @@ final class LiveConversationStore: ConversationStore {
     @ObservationIgnored private var noAnswerDeadline: Date?
     @ObservationIgnored private var rebuildsAfterFailure = 0
     @ObservationIgnored private var lastTapID: String?
-    @ObservationIgnored private var tapRowShown = false, tapTypingShown = false, tapSeenShown = false, publishedFirstSnapshot = false
+    @ObservationIgnored private var tapRowShown = false
+    @ObservationIgnored private var tapTypingShown = false
+    @ObservationIgnored private var tapSeenShown = false
+    @ObservationIgnored private var publishedFirstSnapshot = false
 
     func setShareActivity(_ sharing: Bool) { shareActivity = sharing; typing?.setShareActivity(sharing) }
 
@@ -656,14 +661,13 @@ final class LiveConversationStore: ConversationStore {
 
     func retrySend(_ itemID: String) {
         guard let item = row(itemID)?.item, let repair = Delivery.retry(for: item) else { return }
-        if repair == .enableRoomQueue {
-            retryingIDs.formUnion(displayRows.lazy.filter { $0.item.isOwn && $0.item.delivery == .failed(isRecoverable: true) }.map(\.id))
-            publishLocalChange()
-        }
-        let fence = aiConsentDispatch, context = info.context, roomID = roomID
-        act("retry") { controller in
-            if let fence, await fence(context) != .admit {
-                LiveFlowLog.send(outcome: "retry_consent_held", roomKind: context.kind.rawValue, roomID: roomID); return
+        act("retry") { [self] controller in
+            guard await admitsQueuedDispatch(), self.controller === controller else {
+                LiveFlowLog.send(outcome: "retry_consent_held", roomKind: info.context.kind.rawValue, roomID: roomID); return
+            }
+            if repair == .enableRoomQueue {
+                retryingIDs.formUnion(displayRows.lazy.filter { $0.item.isOwn && $0.item.delivery == .failed(isRecoverable: true) }.map(\.id))
+                publishLocalChange()
             }
             try await controller.repair(repair)
         }
@@ -689,22 +693,25 @@ final class LiveConversationStore: ConversationStore {
     }
 
     private func performEdit(_ ref: ChatEventRef, text: String, memoryGate: NativeDispatchGate?) {
-        let fence = aiConsentDispatch, context = info.context, roomID = roomID
-        act("edit") { [weak self] controller in
-            if let fence, await fence(context) != .admit {
-                LiveFlowLog.send(outcome: "edit_consent_held", roomKind: context.kind.rawValue, roomID: roomID)
-                self?.sendRefused(text, replyToEventID: nil, roomKind: context.kind.rawValue); return
+        let previous = sendTail
+        sendTail = Task { @MainActor [self] in
+            await previous?.value
+            let context = info.context
+            guard await admitsQueuedDispatch(),
+                  (memoryGate ?? allowsOrdinarySend)?() != false,
+                  let controller = controller ?? closingController else {
+                sendRefused(text, replyToEventID: nil, roomKind: context.kind.rawValue); return
             }
-            guard (memoryGate ?? self?.allowsOrdinarySend)?() != false else {
-                self?.sendRefused(text, replyToEventID: nil, roomKind: context.kind.rawValue); return
-            }
-            try await controller.edit(ref, text: text)
+            do { try await controller.edit(ref, text: text) }
+            catch { sendRefused(text, replyToEventID: nil, roomKind: context.kind.rawValue) }
         }
     }
 
     private func performAbort(_ ref: ChatEventRef) {
-        let fence = aiConsentDispatch, context = info.context
-        act("abort") { try await $0.abort(ref, wakesQueue: (await fence?(context) ?? .admit) == .admit) }
+        act("abort") { [self] controller in
+            let wakesQueue = await admitsQueuedDispatch()
+            try await controller.abort(ref, wakesQueue: wakesQueue && self.controller === controller)
+        }
     }
 
     func restoreUnsent(_ item: UnsentSend) {
@@ -723,10 +730,15 @@ final class LiveConversationStore: ConversationStore {
         dispatchPending(flushed)
     }
 
-    func admitsQueuedDispatch() async -> Bool {
-        guard let fence = aiConsentDispatch else { return true }
-        return await fence(info.context) == .admit
+    private func dispatchDecision() async -> AIProviderConsentDispatch {
+        guard let fence = aiConsentDispatch else { return .admit }
+        let context = info.context
+        let decision = await fence(context)
+        // A thread may have acquired an assistant while consent was being read.
+        return context == info.context ? decision : .restore
     }
+
+    func admitsQueuedDispatch() async -> Bool { await dispatchDecision() == .admit }
 
     private func scheduleHeldRetry() {
         guard heldRetry == nil, !isClosed else { return }
@@ -1040,7 +1052,8 @@ final class LiveConversationStore: ConversationStore {
         if macCompanionNotice != publication.macCompanionNotice { macCompanionNotice = publication.macCompanionNotice }
         identityAliases = publication.echoAliases; mappedSenderIDs = publication.mappedSenderIDs; rebuildsAfterFailure = 0
         let parsedSource = ParsedBodiesSource(generation: projected.snapshot.generation, revision: publication.parsedRevision)
-        if parsedSource != parsedBodiesSource { parsedBodiesSource = parsedSource; parsedBodies = publication.parsedBodies }
+        let parsesChanged = parsedSource != parsedBodiesSource
+        if parsesChanged { parsedBodiesSource = parsedSource; parsedBodies = publication.parsedBodies }
         let now = clock()
         let scopeIsCurrent = publication.companyTurnScope == info.context.companyTurnScope
         if !scopeIsCurrent {
@@ -1074,8 +1087,9 @@ final class LiveConversationStore: ConversationStore {
         }
         let nextLocalMedia = localMediaDraft.match(rows: rows)
         if nextLocalMedia != localMediaFiles { localMediaFiles = nextLocalMedia }
-        if rowsMutated || snapshot.generation != projected.snapshot.generation || snapshot.change != projected.snapshot.change {
-            publishSnapshot(incrementalChangedIDs: mergedRows == nil ? projected.changedRowIDs : nil)
+        if rowsMutated || parsesChanged || snapshot.generation != projected.snapshot.generation || snapshot.change != projected.snapshot.change {
+            let sameBase = !hadMergedRows && !hadHanding && !wasReplacingIdentity && snapshot.generation == projected.snapshot.generation
+            publishSnapshot(incrementalChangedIDs: sameBase ? projected.changedRowIDs : nil)
         }
         runReadStep(now: now)
         for eventID in ChatReplyDetails.fetchRequests(rows: rows, alreadyRequested: requestedReplyFetches) {
@@ -1244,12 +1258,12 @@ final class LiveConversationStore: ConversationStore {
 
     private func enqueueSend(text: String, replyToEventID: String?, isBotReply: Bool = false, memoryGate: NativeDispatchGate? = nil) {
         let token = beginSendHandoff()
-        let previous = sendTail, roomID = roomID, roomKind = info.context.kind.rawValue, fence = aiConsentDispatch
+        let previous = sendTail, roomID = roomID, roomKind = info.context.kind.rawValue
         sendTail = Task { @MainActor [self] in
             var handedOff = false
             defer { if !handedOff { endSendHandoff(token) } }
             await previous?.value
-            func botAudienceStillValid() -> Bool {
+            @MainActor func botAudienceStillValid() -> Bool {
                 guard !isBotReply || confirmedOneToOneBotUserID != nil else {
                     LiveFlowLog.send(outcome: "bot_reply_audience_changed", roomKind: info.context.kind.rawValue, roomID: roomID)
                     if draftState.sendRefused(text: text) { publishLocalChange() }
@@ -1258,9 +1272,9 @@ final class LiveConversationStore: ConversationStore {
                 return true
             }
             guard botAudienceStillValid() else { return }
-            if let fence, controller ?? closingController != nil {
+            if aiConsentDispatch != nil, controller ?? closingController != nil {
                 let decision: AIProviderConsentDispatch = (isClosed || !isAttached || draftState.pendingSends.isEmpty)
-                    ? await fence(info.context) : .hold
+                    ? await dispatchDecision() : .hold
                 switch decision {
                 case .admit: break
                 case .restore:
@@ -1306,24 +1320,20 @@ final class LiveConversationStore: ConversationStore {
         localMediaDraft.append(attachments)
         let tokens = attachments.map { _ in beginSendHandoff() }
         let previous = sendTail, roomID = roomID, roomKind = info.context.kind.rawValue
-        let fence = aiConsentDispatch, context = info.context
         sendTail = Task { @MainActor [self] in
             var submitted = 0
             defer { tokens.dropFirst(submitted).forEach(endSendHandoff) }
             await previous?.value
-            if let fence {
-                switch await fence(context) {
-                case .admit: break
-                case .restore: restoreAttachments(attachments, caption: caption, replyToEventID: replyToEventID, outcome: "media_consent_held"); return
-                case .hold: restoreAttachments(attachments, caption: caption, replyToEventID: replyToEventID, outcome: "media_consent_unresolved"); return
-                }
-            }
-            guard let controller = controller ?? closingController else {
-                restoreAttachments(attachments, caption: caption, replyToEventID: replyToEventID, outcome: "media_no_timeline"); return
-            }
             for (index, attachment) in attachments.enumerated() {
+                // Every upload can suspend while room membership or consent changes.
+                guard await admitsQueuedDispatch() else {
+                    restoreAttachments(Array(attachments[index...]), caption: index == 0 ? caption : nil,
+                                       replyToEventID: index == 0 ? replyToEventID : nil, outcome: "media_consent_held")
+                    return
+                }
                 do {
-                    guard (memoryGate ?? allowsOrdinarySend)?() != false else { throw CancellationError() }
+                    guard (memoryGate ?? allowsOrdinarySend)?() != false,
+                          let controller = controller ?? closingController else { throw CancellationError() }
                     sendHandoff.dispatch(tokens[index], rows: snapshot.rows)
                     try await controller.send(attachment: attachment, caption: index == 0 ? caption : nil,
                                               replyToEventID: index == 0 ? replyToEventID : nil)

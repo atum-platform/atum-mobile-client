@@ -271,15 +271,20 @@ struct MessageBubbleRow: View {
     @ViewBuilder private func imageBubble(_ theme: ChatTheme, width: Double?, height: Double?,
                                           fill: Color, shape: UnevenRoundedRectangle,
                                           speech: RowSpeech) -> some View {
+        let size = ImageBox.size(width: width, height: height)
+        let footer = showsMeta && (dynamicTypeSize.isAccessibilitySize || row.grouping.showsEdited || size.width < 140)
         if row.item.media != nil {
-            let size = ImageBox.size(width: width, height: height)
             VStack(alignment: .leading, spacing: 0) {
                 MediaImageContent(row: row, width: size.width, height: size.height,
                                   fill: fill, shape: AnyShape(shape), roomTitle: roomTitle, kind: kind)
                     .overlay(alignment: .bottomTrailing) {
-                        if row.item.body.isEmpty, showsMeta { BubbleMeta(row: row, onMedia: true) }
+                        if row.item.body.isEmpty, showsMeta, !footer { BubbleMeta(row: row, onMedia: true) }
                     }
-                if !row.item.body.isEmpty {
+                if row.item.body.isEmpty, footer {
+                    BubbleMeta(row: row, onOwnBubble: trailing)
+                        .padding(theme.design.kit.space(.s2))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                } else if !row.item.body.isEmpty {
                     let corner = cornerPlacement(endsInText: true, text: row.item.body)
                     withMeta(theme, placement: corner) {
                         mediaCaption(theme, room: room(theme, corner))
@@ -292,15 +297,18 @@ struct MessageBubbleRow: View {
                 }
                 botAPIKeyboard(theme)
             }
-            .frame(width: row.item.body.isEmpty ? size.width : max(size.width, 200), alignment: .leading)
+            .frame(width: row.item.body.isEmpty && !footer ? size.width : max(size.width, 200), alignment: .leading)
             .background(fill, in: shape)
             .clipShape(shape)
         } else {
-            ImageBox(width: width, height: height, fill: fill, shape: shape)
-                .overlay(alignment: .bottomTrailing) {
-                    if showsMeta { BubbleMeta(row: row, onMedia: true) }
-                }
-                .rowSpeech(speech)
+            VStack(alignment: .trailing, spacing: 0) {
+                ImageBox(width: width, height: height, fill: fill, shape: shape)
+                    .overlay(alignment: .bottomTrailing) {
+                        if showsMeta, !footer { BubbleMeta(row: row, onMedia: true) }
+                    }
+                if footer { BubbleMeta(row: row) }
+            }
+            .rowSpeech(speech)
         }
     }
 
@@ -434,7 +442,7 @@ struct MessageBubbleRow: View {
 
     private func cornerPlacement(endsInText: Bool, text: String) -> BubbleCornerPlacement {
         guard showsMeta else { return .hidden }
-        return endsInText ? .inline(rightToLeft: BubbleMeta.endsRightToLeft(text)) : .row
+        return endsInText && !dynamicTypeSize.isAccessibilitySize ? .inline(rightToLeft: BubbleMeta.endsRightToLeft(text)) : .row
     }
 
     private func room(_ theme: ChatTheme, _ placement: BubbleCornerPlacement) -> AttributedString? {

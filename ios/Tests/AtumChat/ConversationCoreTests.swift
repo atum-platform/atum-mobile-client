@@ -252,6 +252,46 @@ final class ConversationCoreTests: XCTestCase {
                        Projection.rows(projector.buffer.items, context: context, options: .s1, now: later))
     }
 
+    func testIncrementalUpdatesRespectHiddenRowsAndNonlocalDependencies() throws {
+        func check(_ items: [ChatItem], _ diff: ChatDiff, context: RoomContext = F.personRoom(),
+                   typing: [String] = []) throws {
+            var projector = TimelineProjector(generation: 1, context: context)
+            projector.typingNames = typing
+            _ = try projector.apply([.reset(items)], now: now)
+            let update = try projector.apply([diff], now: now)
+            XCTAssertEqual(update.snapshot.rows, Projection.rows(projector.buffer.items, context: context,
+                                                                  typingNames: typing, options: .s1, now: now))
+        }
+        let first = F.mine("first")
+        let incoming = F.text("next", from: F.friend)
+        try check([first, F.readMarker()], .pushBack(incoming))
+        try check([first, F.divider("today")], .pushBack(incoming))
+        let failed = F.echo("send", delivery: .failed(isRecoverable: true))
+        try check([failed], .set(index: 0, item: F.echo("send")), typing: ["Friend"])
+        try check([failed], .pushBack(incoming), typing: ["Friend"])
+
+        var interim = F.text("interim", from: F.agent, "Done", replyTo: "$first")
+        interim.interim = true
+        var answer = F.text("answer", from: F.agent, "Partial", replyTo: "$first")
+        let initial = [first, interim, answer]
+        answer.body = "Done"
+        try check(initial, .set(index: 2, item: answer), context: F.assistantRoom())
+        var fallback = F.notice("fallback", from: F.agent, replyTo: "$answer")
+        fallback.subscriptionFallback = .init(plan: .chatGPT, reason: .timeout, servedBy: "cloud")
+        try check([answer, incoming, fallback], .set(index: 0, item: initial[2]), context: F.assistantRoom())
+
+        var hidden = first
+        hidden.threadRoot = "$root"
+        hidden.receiptUserIDs = [F.friend]
+        var group = F.groupWithApp()
+        group.showsGroupThreads = true
+        try check([first, hidden], .set(index: 0, item: first), context: group)
+        var encrypted = answer
+        encrypted.kind = .placeholder(.undecryptable)
+        let wait = F.notice("wait", from: F.agent, "Waiting for your Mac.")
+        try check([wait, encrypted], .set(index: 1, item: answer), context: F.assistantRoom())
+    }
+
     func testNeighborGroupingMatchesFullLayoutOnEveryMutation() {
         let context = RoomContext(kind: .group, ownUserID: F.me)
         var rows = Projection.rows([
