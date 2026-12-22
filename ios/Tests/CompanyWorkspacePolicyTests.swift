@@ -617,6 +617,92 @@ final class CompanyWorkspacePolicyTests: XCTestCase {
         )
     }
 
+    /// REQ-MOBILE-CRASH-SENTRY-AND-BOARD-NAV-01: active-session retention must
+    /// keep an active company across transient refresh failures (`isStale`),
+    /// while still evicting immediately on pending leave, authoritative removal
+    /// (`retain`), `403 denied` (`remove`), or non-active member state.
+    func testRetainedActiveCompanyIDsSurvivesTransientStalenessAndEvictsAuthoritativeLoss() throws {
+        let companyB = "00000000-0000-4000-8000-48f58564068b"
+        let companyC = "00000000-0000-4000-8000-48f58564068c"
+        let snapA = try makeSnapshot(companyID: company, generation: 1)
+        let snapB = try makeSnapshot(companyID: companyB, generation: 1)
+        let revokingBody = Data("""
+        {
+            "schemaVersion": 2,
+            "company": {
+                "id": "\(companyC)",
+                "displayName": "Leaving Co",
+                "role": "member",
+                "authorityGeneration": 1
+            },
+            "members": [
+                {
+                    "memberRef": "\(String(repeating: "e", count: 43))",
+                    "role": "member",
+                    "state": "revoking",
+                    "self": true,
+                    "handle": "owner",
+                    "displayName": "Owner"
+                }
+            ],
+            "projects": [],
+            "defaultChannelId": null
+        }
+        """.utf8)
+        let snapCRevoking = try XCTUnwrap(CompanyWorkspaceWire.decodeSnapshot(revokingBody).value)
+
+        var cache = CompanySnapshotCache()
+        cache.apply(snapA, companyID: company)
+        cache.apply(snapB, companyID: companyB)
+        cache.apply(snapCRevoking, companyID: companyC)
+
+        // Fresh active snapshots are retained; non-active (`revoking`) is excluded.
+        XCTAssertEqual(
+            cache.retainedActiveCompanyIDs(listedCompanyIDs: [company, companyB, companyC], leavingCompanyIDs: []),
+            [company, companyB]
+        )
+
+        // Single-company transient failure marks stale: excluded from confirmed, kept in retained.
+        cache.markRefreshFailed(companyID: companyB)
+        XCTAssertEqual(
+            cache.confirmedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: []),
+            [company]
+        )
+        XCTAssertEqual(
+            cache.retainedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: []),
+            [company, companyB]
+        )
+
+        // List-level transient failure marks all stale: confirmed empties, retained keeps both.
+        cache.markAllRefreshFailed()
+        XCTAssertTrue(
+            cache.confirmedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: []).isEmpty
+        )
+        XCTAssertEqual(
+            cache.retainedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: []),
+            [company, companyB]
+        )
+
+        // Pending leave still excludes immediately even while retained.
+        XCTAssertEqual(
+            cache.retainedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: [company]),
+            [companyB]
+        )
+
+        // Authoritative `403 denied` (`remove(companyID:)`) evicts immediately.
+        cache.remove(companyID: companyB)
+        XCTAssertEqual(
+            cache.retainedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: []),
+            [company]
+        )
+
+        // Authoritative removal from the server list (`retain(companies:)`) evicts immediately.
+        cache.retain(companies: [])
+        XCTAssertTrue(
+            cache.retainedActiveCompanyIDs(listedCompanyIDs: [company, companyB], leavingCompanyIDs: []).isEmpty
+        )
+    }
+
     func testPersonalGroupCandidatesExcludeAssistantTypedAndCaptureRoomsEvenWithoutPrivateCosBindings() {
         let own = "@owner:atum.example"
         let cosAgent = "@company-cos:atum.example"

@@ -16,6 +16,8 @@ final class CompanySwitcherTests: XCTestCase {
         var list: CompanyList
         var directories: [String: CompanyChannelDirectory]
         var snapshots: [String: CompanySnapshot]
+        var listError: Error?
+        var snapshotErrors: [String: Error] = [:]
         /// What each `createCompany` call sees, in order.
         var creates: [(requestID: String, name: String)] = []
         /// What each call answers, in order. A success also joins the list.
@@ -40,8 +42,12 @@ final class CompanySwitcherTests: XCTestCase {
         var isHolding: Bool { held != nil }
         func release() { held?.resume(); held = nil }
 
-        func companyList() async throws -> CompanyRead<CompanyList> { .v1_1(list) }
+        func companyList() async throws -> CompanyRead<CompanyList> {
+            if let listError { throw listError }
+            return .v1_1(list)
+        }
         func companySnapshot(companyID: NativeID) async throws -> CompanyRead<CompanySnapshot> {
+            if let error = snapshotErrors[companyID.rawValue] { throw error }
             guard let value = snapshots[companyID.rawValue] else { throw StubFailure.unavailable }
             return .v1_1(value)
         }
@@ -711,5 +717,41 @@ final class CompanySwitcherTests: XCTestCase {
         XCTAssertEqual(result, .failed(.closed))
         XCTAssertTrue(live.creates.isEmpty, "nothing was sent")
         XCTAssertNil(model.pendingCreateName)
+    }
+
+    @MainActor
+    func testRetainedCompanyIDsSurvivesTransientFailureAndEvictsOnDenied() async throws {
+        let account = "switcher-" + UUID().uuidString
+        defer { clearPrefs(account) }
+        let live = try api(companies: [companyA, companyB])
+        let model = try model(live, account: account)
+        await model.refresh()
+        XCTAssertEqual(model.confirmedCompanyIDs, [companyA, companyB])
+        XCTAssertEqual(model.retainedCompanyIDs, [companyA, companyB])
+
+        // Transient list failure marks snapshots stale: confirmed empties, retained keeps both.
+        live.listError = CompanyAPIError.transport
+        await model.refresh()
+        XCTAssertTrue(model.confirmedCompanyIDs.isEmpty)
+        XCTAssertEqual(model.retainedCompanyIDs, [companyA, companyB])
+
+        // Recovering list with a transient single-company snapshot error still retains that company.
+        live.listError = nil
+        live.snapshotErrors[companyA] = CompanyAPIError.unavailable
+        await model.refresh()
+        XCTAssertEqual(model.confirmedCompanyIDs, [companyB])
+        XCTAssertEqual(model.retainedCompanyIDs, [companyA, companyB])
+
+        // Authoritative 403 denied on snapshot evicts that company immediately.
+        live.snapshotErrors[companyA] = CompanyAPIError.refused(.denied, reason: nil, retryAfter: nil)
+        await model.refresh()
+        XCTAssertEqual(model.confirmedCompanyIDs, [companyB])
+        XCTAssertEqual(model.retainedCompanyIDs, [companyB])
+
+        // Authoritative 403 denied on companyList clears all retained memberships immediately.
+        live.listError = CompanyAPIError.refused(.denied, reason: nil, retryAfter: nil)
+        await model.refresh()
+        XCTAssertTrue(model.confirmedCompanyIDs.isEmpty)
+        XCTAssertTrue(model.retainedCompanyIDs.isEmpty)
     }
 }

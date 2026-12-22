@@ -351,6 +351,9 @@ final class CompanyWorkspaceModel {
             guard scope == generation, self.client() === client else { return }
             if CompanyWireDegrade.shouldDegrade(error) {
                 hideForDowngrade()
+            } else if case .refused(.denied, _, _) = error as? CompanyAPIError {
+                snapshotCache.clear()
+                if list == nil { phase = .unavailable }
             } else {
                 if list == nil { phase = .unavailable }
                 snapshotCache.markAllRefreshFailed()
@@ -693,6 +696,8 @@ final class CompanyWorkspaceModel {
             guard scope == generation, self.client() === client else { return nil }
             if CompanyWireDegrade.shouldDegrade(error) {
                 hideForDowngrade()
+            } else if case .refused(.denied, _, _) = error as? CompanyAPIError {
+                snapshotCache.remove(companyID: companyID)
             } else {
                 snapshotCache.markRefreshFailed(companyID: companyID)
             }
@@ -885,6 +890,23 @@ final class CompanyWorkspaceModel {
             leaving.insert(pendingCompanyID)
         }
         return snapshotCache.confirmedActiveCompanyIDs(
+            listedCompanyIDs: list.companies.map(\.id.rawValue),
+            leavingCompanyIDs: leaving
+        )
+    }
+
+    /// Listed companies whose cached member snapshot still confirms `.active`
+    /// membership and no pending leave, retaining an already-active company
+    /// space across transient refresh failures (`isStale`) while still evicting
+    /// immediately on authoritative removal, `403 denied`, non-active member
+    /// state, leaving, or `phase != .ready`.
+    var retainedCompanyIDs: Set<String> {
+        guard phase == .ready, let list else { return [] }
+        var leaving = leavePending
+        if let pendingCompanyID = leaveTracker.pending?.companyID {
+            leaving.insert(pendingCompanyID)
+        }
+        return snapshotCache.retainedActiveCompanyIDs(
             listedCompanyIDs: list.companies.map(\.id.rawValue),
             leavingCompanyIDs: leaving
         )
