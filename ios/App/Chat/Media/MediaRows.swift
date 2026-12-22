@@ -520,6 +520,7 @@ struct MediaUploadRing: View {
             }
         }
         .buttonStyle(.plain)
+        .messageControl()
         .accessibilityLabel(copy(.mediaCancelUpload))
         .accessibilityValue(progressValue)
     }

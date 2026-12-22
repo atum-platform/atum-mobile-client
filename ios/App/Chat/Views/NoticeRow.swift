@@ -42,6 +42,7 @@ struct NoticeRow: View {
                             appBotPresenter?.openTerms(termsURL)
                         }
                         .buttonStyle(.plain)
+                        .messageControl()
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(theme.design.color("actionStrong", scheme: scheme))
                         .accessibilityIdentifier("app.onboarding.terms.\(row.id)")
@@ -53,6 +54,7 @@ struct NoticeRow: View {
                         }
                         .buttonStyle(AppAccentButtonStyle(app: display.app, atum: atum,
                                                          scheme: scheme, size: .compact))
+                        .messageControl()
                         .accessibilityIdentifier(AccessibilityID.noticeAction(id: row.id))
                         .transition(.opacity)
                     }

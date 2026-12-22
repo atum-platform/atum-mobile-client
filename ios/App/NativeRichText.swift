@@ -306,6 +306,7 @@ struct NativeRichText: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .messageControl()
             .accessibilityValue(Text(verbatim: foldWord(open ? .showLess : .showMore)))
             .accessibilityIdentifier("rich-text.summary")
         }

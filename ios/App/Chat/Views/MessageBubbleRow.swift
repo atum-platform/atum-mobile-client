@@ -654,6 +654,7 @@ struct MessageBubbleRow: View {
             foldTick &+= 1
             if !folded { interactions.folded(row.id) }
         }
+        .messageControl()
         .foregroundStyle(ink ?? (trailing ? theme.design.kit.color(.onBubbleOwn, scheme: scheme)
                                           : theme.color("ink", scheme)))
     }
@@ -668,6 +669,7 @@ struct MessageBubbleRow: View {
             let rows = richKeyboardRows
             if !rows.isEmpty {
                 BotAPIRichKeyboard(row: row, kind: kind, rows: rows, isReplyActive: isBotReplyActive)
+                    .messageControl()
             }
         } else if let keyboard = row.item.botAPI?.keyboard, !keyboard.isEmpty {
             VStack(spacing: 6) {
@@ -695,6 +697,7 @@ struct MessageBubbleRow: View {
             }
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
+            .messageControl()
         }
     }
 

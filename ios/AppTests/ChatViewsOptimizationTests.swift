@@ -8,6 +8,39 @@ import XCTest
 
 @MainActor
 final class ChatViewsOptimizationTests: XCTestCase {
+    func testHostedMessageGesturesExcludeButtonsAndAttachments() {
+        let content = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        let bubble = MessageGestureRegion.Marker(frame: CGRect(x: 20, y: 10, width: 240, height: 90))
+        let button = MessageGestureRegion.Marker(frame: CGRect(x: 10, y: 40, width: 180, height: 44))
+        button.isControl = true
+        content.addSubview(bubble)
+        bubble.addSubview(button)
+        XCTAssertTrue(MessageGestureRegion.accepts(CGPoint(x: 50, y: 30), in: content))
+        XCTAssertFalse(MessageGestureRegion.accepts(CGPoint(x: 50, y: 60), in: content))
+        XCTAssertFalse(MessageGestureRegion.accepts(CGPoint(x: 50, y: 150), in: content))
+    }
+
+    func testHostedAssistantReceiptFillsTheReservedHeightExactly() throws {
+        let theme = ChatTheme(design: try LiveDesign())
+        let item = ChatItem(id: "question", kind: .message, isOwn: true, body: "Hello")
+        let before = ChatRow(item: item)
+        let after = ChatRow(item: item, delivery: .seen(readerCount: 1), readers: [ChatReader(userID: "reader")])
+        func height(_ row: ChatRow) -> CGFloat {
+            let slot = DeliveryLine.seenSlotRowID(in: [row], kind: .assistant, flat: false)
+            let hosted = UIHostingConfiguration {
+                ChatRowView(row: row, kind: .assistant, roomTitle: "Atum", parsed: nil)
+                    .environment(\.chatTheme, theme)
+                    .environment(\.chatSeenSlotRowID, slot)
+            }.margins(.all, 0).makeContentView()
+            return hosted.systemLayoutSizeFitting(CGSize(width: 320, height: 0),
+                                                  withHorizontalFittingPriority: .required,
+                                                  verticalFittingPriority: .fittingSizeLevel).height
+        }
+        let reserved = height(before)
+        XCTAssertGreaterThan(reserved, ReaderAvatarMarks.lineHeight)
+        XCTAssertEqual(height(after), reserved)
+    }
+
     func testDiffableReconfigureTargetsOnlyChangedExistingRows() {
         let previousIDs = ["r1", "r2", "r3"]
         let previousValues = ["r1": "a", "r2": "b", "r3": "c"]

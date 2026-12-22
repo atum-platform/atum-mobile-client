@@ -119,11 +119,48 @@ enum ChatBlipProbe {
 #endif
 
 extension View {
+    /// A SwiftUI Button can share the hosting view with the message text.
+    /// Exclude its bounds even when UIKit has no UIControl at the touch.
+    func messageControl() -> some View {
+        background(MessageGestureRegion(isControl: true))
+    }
+
     /// Stateless VoiceOver actions for an event row (`MessageMenuAccessibilityModifier`).
     /// Touch long-press and swipe-to-reply live on the recycled `UICollectionView` cell layer.
     func chatRowMenu(_ row: ChatRow, kind: RoomKind, roomTitle: String,
                      parsedBody: AttributedString?) -> some View {
         modifier(ChatRowMenu(row: row, kind: kind, roomTitle: roomTitle, parsedBody: parsedBody))
+            .background(MessageGestureRegion(isControl: false))
+    }
+}
+
+/// Non-interactive markers use the actual hosted layout. Only the bubble or
+/// notice owns gestures, never adjacent cards, reactions or delivery buttons.
+struct MessageGestureRegion: UIViewRepresentable {
+    let isControl: Bool
+    final class Marker: UIView { var isControl = false }
+
+    func makeUIView(context: Context) -> Marker {
+        let marker = Marker()
+        marker.isUserInteractionEnabled = false
+        marker.isAccessibilityElement = false
+        return marker
+    }
+
+    func updateUIView(_ marker: Marker, context: Context) { marker.isControl = isControl }
+
+    static func accepts(_ point: CGPoint, in view: UIView) -> Bool {
+        var insideMessage = false
+        var stack = [view]
+        while let next = stack.popLast() {
+            guard !next.isHidden else { continue }
+            if let marker = next as? Marker, marker.bounds.contains(marker.convert(point, from: view)) {
+                if marker.isControl { return false }
+                insideMessage = true
+            }
+            stack.append(contentsOf: next.subviews)
+        }
+        return insideMessage
     }
 }
 

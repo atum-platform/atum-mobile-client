@@ -105,6 +105,7 @@ struct VoiceNotePlayerView: View {
                     .contentShape(Rectangle().inset(by: -(target - (controlHeight ?? target)) / 2))
             }
             .buttonStyle(.plain)
+            .messageControl()
             .disabled(playback.busy)
             .accessibilityLabel(design.text(playback.playing ? .pause : .play))
             .accessibilityIdentifier(identifier)
