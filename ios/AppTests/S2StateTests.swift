@@ -1623,13 +1623,12 @@ final class S2StateTests: XCTestCase {
     }
 
     @MainActor
-    func testRosterStoreKeepsClassificationAcrossRoomOnlyUpdates() {
+    func testRosterSnapshotProjectsAssistantsAndChatsAndDeduplicatesRooms() {
         let assistant = RosterProjection.Assistant(id: "assistant", conversationRoomID: "a", agentOrder: 0)
         let app = RosterProjection.App(id: "app", rosterOrder: 0, conversationRoomID: "app-room")
-        // The app's chat sorts with the chats by recency (desktop sortConversations).
         let newer = Date(timeIntervalSince1970: 2_000)
         let older = Date(timeIntervalSince1970: 1_000)
-        let initial = RosterSnapshot(
+        let snapshot = RosterSnapshot(
             rooms: [
                 .init(id: "a", kind: .assistant(agentID: "assistant")),
                 .init(id: "person", kind: .person, latestEventAt: newer),
@@ -1637,27 +1636,14 @@ final class S2StateTests: XCTestCase {
             ],
             assistants: [assistant], apps: [app]
         )
-        let store = RosterStore(snapshot: initial)
-        XCTAssertEqual(store.assistantRows.map(\.roomID), ["a"])
-        XCTAssertEqual(store.chatRows.map(\.roomID), ["person", "app-room"])
+        let output = RosterProjection.project(snapshot.projectionInput)
+        XCTAssertEqual(output.assistants.map(\.roomID), ["a"])
+        XCTAssertEqual(output.chats.map(\.roomID), ["person", "app-room"])
 
-        store.applyRooms([
-            .init(id: "a", kind: .assistant(agentID: "assistant")),
-            .init(id: "new-person", kind: .person, latestEventAt: newer),
-            .init(id: "app-room", kind: .app(appID: "app"), latestEventAt: older),
-        ])
-        XCTAssertEqual(store.snapshot.assistants, [assistant])
-        XCTAssertEqual(store.snapshot.apps, [app])
-        XCTAssertEqual(store.chatRows.map(\.roomID), ["new-person", "app-room"])
-    }
-
-    @MainActor
-    func testRosterStoreIndexesFirstDuplicateRoomOnly() {
         let first = RosterProjection.Room(id: "same", kind: .person, isFavourite: true)
         let second = RosterProjection.Room(id: "same", kind: .group, isFavourite: false)
-        let store = RosterStore(snapshot: RosterSnapshot(rooms: [first, second]))
-        XCTAssertEqual(store.roomsByID["same"], first)
-        XCTAssertEqual(store.chatRows.map(\.roomID), ["same"])
+        let deduped = RosterProjection.project(RosterSnapshot(rooms: [first, second]).projectionInput)
+        XCTAssertEqual(deduped.chats.map(\.roomID), ["same"])
     }
 
     @MainActor

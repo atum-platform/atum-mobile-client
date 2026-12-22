@@ -204,6 +204,29 @@ final class AIConsentDispatchFenceTests: XCTestCase {
         XCTAssertEqual(sent, [])
     }
 
+    func testConsentRevokedDuringMediaBatchRestoresOnlyUnsentAttachments() async {
+        let store = LiveConversationStore(info: info(RoomContext(kind: .assistant, ownUserID: own,
+                                                                 agentUserIDs: [agent])))
+        let source = FenceRecordingSource()
+        await store.attach(source: source)
+        defer { store.close() }
+        let photos = ["first", "second"].map { id in
+            OutgoingChatAttachment(id: id, kind: .image(width: 1, height: 1, isAnimated: false),
+                                   filePath: "/tmp/\(id).jpg", filename: "\(id).jpg", mimetype: "image/jpeg",
+                                   byteSize: 1)
+        }
+        store.aiConsentDispatch = { _ in await source.sent.isEmpty ? .admit : .restore }
+        store.mediaComposer.restore(photos)
+        store.draft = "caption"
+        store.replyTarget = "$question"
+        store.send()
+        await eventually { store.mediaComposer.items.map(\.id) == ["second"] }
+        let sent = await source.sent
+        XCTAssertEqual(sent, ["first"])
+        XCTAssertEqual(store.draft, "")
+        XCTAssertNil(store.replyTarget)
+    }
+
     /// F6: a thread's unsent item after Back lands in the thread's draft and
     /// its next store (reply target and media), or its open store.
     func testAThreadKeepsItsUnsentItemForItsNextComposer() {
@@ -263,6 +286,9 @@ private actor FenceRecordingSource: UnreadFlagTimelineSource {
     func sendReceipt(_ receipt: ChatReceipt) {}
     func clearUnreadFlag() throws {}
     func send(text: String, replyTo eventID: String?) async throws { sent.append(text) }
+    func send(attachment: OutgoingChatAttachment, caption: String?, replyTo eventID: String?) async throws {
+        sent.append(attachment.id)
+    }
     func edit(_ item: ChatEventRef, text: String) async throws {}
     func redact(_ item: ChatEventRef) async throws {}
     func toggleReaction(_ item: ChatEventRef, key: String) async throws {}

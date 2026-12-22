@@ -1,6 +1,3 @@
-/// The SDK's 11 `TimelineDiff` cases on plain values (`SDK:45556-45576`).
-/// Indices are SDK list indices: the buffer stays index-aligned with the SDK
-/// list, so they are applied verbatim (plan §2.3 rule 4).
 public enum ChatDiff: Equatable, Sendable {
     case append([ChatItem])
     case clear
@@ -16,9 +13,6 @@ public enum ChatDiff: Equatable, Sendable {
 }
 
 extension ChatDiff {
-    /// The values this diff inserts or sets: the only ones that crossed the
-    /// mapper (§2.3 rule 3), and the ones whose side facts (reply details,
-    /// the parse cache) a batch refreshes.
     public var carriedItems: [ChatItem] {
         switch self {
         case let .append(values), let .reset(values): values
@@ -27,11 +21,6 @@ extension ChatDiff {
         }
     }
 
-    /// One batch's shape for the probe log (`ProbePoint.timelineBatch`),
-    /// content-free: each operation with its index and, for an item it
-    /// carries, whether that item is a local `echo`, `remote` or `virtual`.
-    /// Example: `insert@1:remote,set@2:echo`. Part B records it around a send
-    /// to confirm where the SDK puts remote items while an echo is pending.
     public static func probeShape(_ diffs: [ChatDiff]) -> String {
         diffs.map(\.probeLabel).joined(separator: ",")
     }

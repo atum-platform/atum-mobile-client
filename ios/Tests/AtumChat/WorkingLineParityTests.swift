@@ -197,12 +197,8 @@ final class WorkingLineParityTests: XCTestCase {
         let after = Projection.rows([mapped(ready)], context: ready)
         XCTAssertEqual(after.map(\.id), [Projection.typingRowID])
         XCTAssertEqual(after.first?.item.body, "Đang chạy tác vụ…")
-        var core = ConversationCore(context: cold, draft: "Unsent draft")
-        core.updateContext(ready)
-        XCTAssertEqual(core.kind, .assistant)
-        XCTAssertEqual(core.draft, "Unsent draft")
-        core.updateContext(RoomContext(kind: .group, ownUserID: F.other))
-        XCTAssertEqual(core.context, ready, "a context refresh cannot cross accounts")
+        let draftState = DraftState(draft: "Unsent draft")
+        XCTAssertEqual(draftState.draft, "Unsent draft")
     }
 
     func testGeneratedHistoricalWorkingNoticesAreExplicitlySettled() throws {

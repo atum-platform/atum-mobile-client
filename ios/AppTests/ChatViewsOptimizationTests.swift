@@ -8,88 +8,96 @@ import XCTest
 
 @MainActor
 final class ChatViewsOptimizationTests: XCTestCase {
-    func testReadingAnchorTracksScrollAndInvalidatesEarlierMeasurements() {
-        var positions = TranscriptRowPositions()
-        let marker = DisplayIdentityTable.readMarkerID
-        positions.order = ["first", marker, "tall", "unmeasured", "last"]
-        positions.minY = ["first": 0, marker: 320, "tall": 100, "last": 500]
-        func row(at top: Double) -> TranscriptAnchor? {
-            positions.readingAnchor(.init(distanceFromBottom: 0, distanceFromTop: top, viewportHeight: 80,
-                                          contentHeight: 600, offsetY: top - 12, insetTop: 12))
-        }
-        XCTAssertEqual(row(at: 315)?.id, "tall")
-        XCTAssertEqual(row(at: 500.5)?.viewportY, -0.5)
-        XCTAssertEqual(row(at: 10)?.id, "first")
-        XCTAssertEqual(row(at: 499)?.id, "last")
-        positions.minY["unmeasured"] = 490
-        XCTAssertEqual(row(at: 485)?.id, "unmeasured")
-        positions.minY["first"] = 495 // Earlier in display order, even during out-of-order layout.
-        XCTAssertEqual(row(at: 490)?.id, "first")
-        positions.order = ["last", "first"]
-        XCTAssertEqual(row(at: 490)?.id, "last")
-        positions.order.removeAll()
-        XCTAssertNil(row(at: 490))
+    func testHostedMessageGesturesExcludeButtonsAndAttachments() {
+        let content = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        let bubble = MessageGestureRegion.Marker(frame: CGRect(x: 20, y: 10, width: 240, height: 90))
+        let button = MessageGestureRegion.Marker(frame: CGRect(x: 10, y: 40, width: 180, height: 44))
+        button.isControl = true
+        content.addSubview(bubble)
+        bubble.addSubview(button)
+        XCTAssertTrue(MessageGestureRegion.accepts(CGPoint(x: 50, y: 30), in: content))
+        XCTAssertFalse(MessageGestureRegion.accepts(CGPoint(x: 50, y: 60), in: content))
+        XCTAssertFalse(MessageGestureRegion.accepts(CGPoint(x: 50, y: 150), in: content))
     }
 
-    func testReadingAnchorIgnoresNonFiniteGeometryAndNonFiniteRowPositions() {
-        var positions = TranscriptRowPositions()
-        positions.order = ["bad", "first", "second"]
-        positions.minY = ["bad": .nan, "first": 100, "second": 300]
-
-        let valid = TranscriptGeometry(distanceFromBottom: 0, distanceFromTop: 120, viewportHeight: 80,
-                                       contentHeight: 500, offsetY: 108, insetTop: 12)
-        XCTAssertEqual(positions.readingAnchor(valid)?.id, "first")
-        XCTAssertTrue(positions.hasAnchorPrefix)
-
-        let badGeometries: [TranscriptGeometry] = [
-            .init(distanceFromBottom: 0, distanceFromTop: 120, viewportHeight: .nan,
-                  contentHeight: 500, offsetY: 108, insetTop: 12),
-            .init(distanceFromBottom: 0, distanceFromTop: 120, viewportHeight: .infinity,
-                  contentHeight: 500, offsetY: 108, insetTop: 12),
-            .init(distanceFromBottom: 0, distanceFromTop: 120, viewportHeight: -.infinity,
-                  contentHeight: 500, offsetY: 108, insetTop: 12),
-            .init(distanceFromBottom: 0, distanceFromTop: 120, viewportHeight: 80,
-                  contentHeight: 500, offsetY: .nan, insetTop: 12),
-            .init(distanceFromBottom: 0, distanceFromTop: 120, viewportHeight: 80,
-                  contentHeight: 500, offsetY: 108, insetTop: .infinity),
-        ]
-        for bad in badGeometries {
-            XCTAssertNil(positions.readingAnchor(bad))
+    func testHostedAssistantReceiptFillsTheReservedHeightExactly() throws {
+        let theme = ChatTheme(design: try LiveDesign())
+        let item = ChatItem(id: "question", kind: .message, isOwn: true, body: "Hello")
+        let before = ChatRow(item: item)
+        let after = ChatRow(item: item, delivery: .seen(readerCount: 1), readers: [ChatReader(userID: "reader")])
+        func height(_ row: ChatRow) -> CGFloat {
+            let slot = DeliveryLine.seenSlotRowID(in: [row], kind: .assistant, flat: false)
+            let hosted = UIHostingConfiguration {
+                ChatRowView(row: row, kind: .assistant, roomTitle: "Atum", parsed: nil)
+                    .environment(\.chatTheme, theme)
+                    .environment(\.chatSeenSlotRowID, slot)
+            }.margins(.all, 0).makeContentView()
+            return hosted.systemLayoutSizeFitting(CGSize(width: 320, height: 0),
+                                                  withHorizontalFittingPriority: .required,
+                                                  verticalFittingPriority: .fittingSizeLevel).height
         }
-        // Prefix remains intact and subsequent valid queries still resolve cleanly.
-        XCTAssertTrue(positions.hasAnchorPrefix)
-        XCTAssertEqual(positions.readingAnchor(valid)?.id, "first")
+        let reserved = height(before)
+        XCTAssertGreaterThan(reserved, ReaderAvatarMarks.lineHeight)
+        XCTAssertEqual(height(after), reserved)
     }
 
-    func testUpdateMinYPreservesAnchorPrefixWhenUnchangedAndInvalidatesWhenChanged() {
-        var positions = TranscriptRowPositions()
-        positions.order = ["first", "second", "third"]
-        positions.minY = ["first": 0, "second": 200, "third": 400]
+    func testDiffableReconfigureTargetsOnlyChangedExistingRows() {
+        let previousIDs = ["r1", "r2", "r3"]
+        let previousValues = ["r1": "a", "r2": "b", "r3": "c"]
+        let nextIDs = ["r0", "r1", "r2", "r3", "r4"]
+        let nextValues = ["r0": "prepended", "r1": "a", "r2": "b-edited", "r3": "c", "r4": "appended"]
 
-        let geometry = TranscriptGeometry(distanceFromBottom: 0, distanceFromTop: 210, viewportHeight: 80,
-                                          contentHeight: 600, offsetY: 198, insetTop: 12)
-        XCTAssertEqual(positions.readingAnchor(geometry)?.id, "second")
-        XCTAssertTrue(positions.hasAnchorPrefix)
+        XCTAssertEqual(
+            TranscriptRowDiff.reconfigureIDs(previousIDs: previousIDs, previousValues: previousValues,
+                                             nextIDs: nextIDs, nextValues: nextValues, environmentChanged: false),
+            ["r2"],
+            "only the edited existing row should be reconfigured; prepended/appended/unchanged rows skip reconfigure"
+        )
+        XCTAssertEqual(
+            TranscriptRowDiff.reconfigureIDs(previousIDs: previousIDs, previousValues: previousValues,
+                                             nextIDs: nextIDs, nextValues: nextValues, environmentChanged: true),
+            ["r1", "r2", "r3"],
+            "an environment change reconfigures all surviving rows and excludes newly inserted ones"
+        )
+    }
 
-        // Writing an identical minY must not reset the cached scroll-anchor prefix.
-        positions.updateMinY(200, for: "second")
-        XCTAssertTrue(positions.hasAnchorPrefix)
-        XCTAssertEqual(positions.readingAnchor(geometry)?.id, "second")
+    func testAnchorEligibilityExcludesVirtualRows() {
+        XCTAssertTrue(TranscriptRows.canAnchor("msg-1"))
+        XCTAssertFalse(TranscriptRows.canAnchor(DisplayIdentityTable.readMarkerID))
+        XCTAssertFalse(TranscriptRows.canAnchor(Projection.loadingEarlierRowID))
+    }
 
-        // Writing a changed minY invalidates the prefix and updates anchor selection.
-        positions.updateMinY(215, for: "first")
-        XCTAssertFalse(positions.hasAnchorPrefix)
-        XCTAssertEqual(positions.readingAnchor(geometry)?.id, "first")
-        XCTAssertTrue(positions.hasAnchorPrefix)
+    func testCollectionContextMenuOpensOverlayOnceAndAppliesRules() throws {
+        let design = try LiveDesign()
+        let presenter = MessageActionsPresenter()
+        let row = ChatRow(item: ChatItem(id: "m1", kind: .message, sender: "@ann:atum.test", body: "Hello"))
 
-        // Recording a newly measured row invalidates the prefix.
-        positions.updateMinY(0, for: "first")
-        positions.order = ["first", "second", "fourth", "third"]
-        XCTAssertEqual(positions.readingAnchor(geometry)?.id, "second")
-        XCTAssertTrue(positions.hasAnchorPrefix)
-        positions.updateMinY(212, for: "fourth")
-        XCTAssertFalse(positions.hasAnchorPrefix)
-        XCTAssertEqual(positions.readingAnchor(geometry)?.id, "fourth")
+        let opened = MessageMenuInteraction.openOverlay(
+            row: row, kind: .person, roomTitle: "Ann", ownUserID: "@me:atum.test",
+            parsedBody: nil, design: design, presenter: presenter, pins: nil, forward: nil,
+            roomFace: nil, members: [:], loadMatrixThumbnail: nil
+        )
+        XCTAssertTrue(opened)
+        XCTAssertEqual(presenter.actionsOverlay?.id, "m1")
+        XCTAssertTrue(presenter.covers)
+
+        // Second open while already presented is ignored.
+        let duplicate = MessageMenuInteraction.openOverlay(
+            row: row, kind: .person, roomTitle: "Ann", ownUserID: "@me:atum.test",
+            parsedBody: nil, design: design, presenter: presenter, pins: nil, forward: nil,
+            roomFace: nil, members: [:], loadMatrixThumbnail: nil
+        )
+        XCTAssertFalse(duplicate)
+
+        // Non-actionable virtual rows never open an overlay.
+        presenter.actionsOverlay = nil
+        let divider = ChatRow(item: ChatItem(id: "d1", kind: .dayDivider(Date()), sender: "", body: ""))
+        XCTAssertFalse(MessageMenuInteraction.openOverlay(
+            row: divider, kind: .person, roomTitle: "Ann", ownUserID: "@me:atum.test",
+            parsedBody: nil, design: design, presenter: presenter, pins: nil, forward: nil,
+            roomFace: nil, members: [:], loadMatrixThumbnail: nil
+        ))
+        XCTAssertNil(presenter.actionsOverlay)
     }
 
     /// Show more must not reflow what was read (owner, 2026-12-11): a
@@ -102,7 +110,7 @@ final class ChatViewsOptimizationTests: XCTestCase {
             "Dòng \(index): kế hoạch tuần tới gồm các cuộc họp quan trọng và việc cần chuẩn bị."
         }.joined(separator: " ")
         func bubble(folded: Bool) -> some View {
-            BubbleStack(tightens: MessageFold.tightensBubble(showsToggle: true)) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
                     .messageFold(folded, size: .large)
                     .padding(.horizontal, 14)

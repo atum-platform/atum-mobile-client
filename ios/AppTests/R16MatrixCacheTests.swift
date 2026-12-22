@@ -54,10 +54,10 @@ final class R16MatrixCacheTests: XCTestCase {
     }
 
     @MainActor
-    private func makeController(_ source: LocalResetSource) -> TimelineController {
-        TimelineController(source: source, roomID: "!cache:example.test",
-                           context: RoomContext(kind: .person, ownUserID: "@owner:example.test"),
-                           generation: 1, clock: { Date() })
+    private func makeController(_ source: LocalResetSource) -> RoomTimelineController {
+        RoomTimelineController(source: source, roomID: "!cache:example.test",
+                               context: RoomContext(kind: .person, ownUserID: "@owner:example.test"),
+                               generation: 1, clock: { Date() })
     }
 }
 

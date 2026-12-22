@@ -54,6 +54,26 @@ struct ChatRowInteractions {
     var folded: @MainActor (String) -> Void = { _ in }
 }
 
+/// Reference-stable box for the Matrix thumbnail loader closure so
+/// `EnvironmentValues` compares by object identity (`===`) and unrelated
+/// parent re-renders never defeat `ChatRowView.equatable()`.
+@MainActor
+final class ChatThumbnailLoader: Equatable {
+    var load: (String, Int) async -> Data?
+
+    init(_ load: @escaping (String, Int) async -> Data?) {
+        self.load = load
+    }
+
+    func callAsFunction(_ uri: String, _ pixelSide: Int) async -> Data? {
+        await load(uri, pixelSide)
+    }
+
+    nonisolated static func == (lhs: ChatThumbnailLoader, rhs: ChatThumbnailLoader) -> Bool {
+        lhs === rhs
+    }
+}
+
 extension EnvironmentValues {
     @Entry var chatTheme: ChatTheme?
     @Entry var chatActions: ChatActions = .none
@@ -67,8 +87,9 @@ extension EnvironmentValues {
     /// Joined members by user ID, for per-sender and reader faces. Empty
     /// until the cached member read lands.
     @Entry var chatMembers: [String: ChatInfoMember] = [:]
-    /// The chat's Matrix media thumbnail loader (`LiveMatrixSession`).
-    @Entry var chatLoadMatrixThumbnail: ((String, Int) async -> Data?)? = nil
+    /// The chat's Matrix media thumbnail loader (`LiveMatrixSession`), boxed
+    /// for reference equality so parent re-renders never invalidate rows.
+    @Entry var chatLoadMatrixThumbnail: ChatThumbnailLoader? = nil
     /// The start of today (B14): day dividers relabel when it changes.
     @Entry var chatToday = Calendar.current.startOfDay(for: Date())
     @Entry var chatRowInteractions = ChatRowInteractions()

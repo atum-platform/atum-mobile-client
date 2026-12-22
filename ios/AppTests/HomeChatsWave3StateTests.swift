@@ -376,10 +376,10 @@ private actor GatedSearchSource: ChatTimelineSource {
 
 @MainActor
 final class TimelinePaginationPublicationTests: XCTestCase {
-    private func controller(_ source: PaginationStatusSource, timeout: Duration = .seconds(5)) -> TimelineController {
-        TimelineController(source: source, roomID: "!pages:example.test",
-                           context: RoomContext(kind: .person, ownUserID: "@me:example.test"),
-                           generation: 1, clock: { Date() }, pagePublicationTimeout: timeout)
+    private func controller(_ source: PaginationStatusSource, timeout: Duration = .seconds(5)) -> RoomTimelineController {
+        RoomTimelineController(source: source, roomID: "!pages:example.test",
+                               context: RoomContext(kind: .person, ownUserID: "@me:example.test"),
+                               generation: 1, clock: { Date() }, pagePublicationTimeout: timeout)
     }
 
     func testNoStatusReturnsPromptlyAndFlushesQueuedRows() async throws {

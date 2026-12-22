@@ -13,11 +13,11 @@ struct NoticeRow: View {
     let row: ChatRow
     let kind: RoomKind
     let parsedBody: AttributedString?
+    var appBotNotice: AppBotNoticeDisplay? = nil
 
     @Environment(\.chatTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.atum) private var atum
-    @Environment(\.appBotNoticeDisplays) private var appBotNotices
     @Environment(\.appBotPresenter) private var appBotPresenter
     @Environment(\.chatReducesMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -26,7 +26,7 @@ struct NoticeRow: View {
     var body: some View {
         if let theme {
             VStack(spacing: 8) {
-                if let display = appBotNotices[row.id] {
+                if let display = appBotNotice {
                     Text(authenticatedLine(display, theme: theme))
                         .font(.footnote)
                         .multilineTextAlignment(.center)
@@ -45,6 +45,7 @@ struct NoticeRow: View {
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(theme.design.color("actionStrong", scheme: scheme))
                         .accessibilityIdentifier("app.onboarding.terms.\(row.id)")
+                        .messageControl()
                     }
                     if let action = display.action, let atum {
                         Button(actionLabel(action, display: display, theme: theme)) {
@@ -54,6 +55,7 @@ struct NoticeRow: View {
                         .buttonStyle(AppAccentButtonStyle(app: display.app, atum: atum,
                                                          scheme: scheme, size: .compact))
                         .accessibilityIdentifier(AccessibilityID.noticeAction(id: row.id))
+                        .messageControl()
                         .transition(.opacity)
                     }
                 } else {
@@ -83,7 +85,7 @@ struct NoticeRow: View {
             }
             .padding(.horizontal, 24)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
-                       value: appBotNotices[row.id]?.action)
+                       value: appBotNotice?.action)
             .sensoryFeedback(.impact(weight: .light), trigger: actionTapGeneration)
         }
     }

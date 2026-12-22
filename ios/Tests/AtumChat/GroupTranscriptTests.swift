@@ -54,14 +54,12 @@ final class GroupTranscriptTests: XCTestCase {
             let projection = try projector.apply([.reset(messages)], now: now)
             XCTAssertEqual(projection.snapshot.rows.map(\.item), messages)
 
-            var core = ConversationCore(context: context, history: .onScroll)
-            _ = core.attached(now: now)
-            _ = core.receive(projection, now: now)
-            core.draft = "plain message"
-            XCTAssertEqual(core.send(), [.send(text: "plain message", replyToEventID: nil)])
+            var draftState = DraftState(draft: "plain message")
+            XCTAssertEqual(draftState.prepareSend(isAttached: true, editItem: nil, kind: context.kind, now: now),
+                           .send(text: "plain message", replyToEventID: nil))
             let incoming = F.text("received", from: F.other)
-            _ = core.receive(try projector.apply([.pushBack(incoming)], now: now), now: now)
-            XCTAssertEqual(core.snapshot.rows.last?.item, incoming)
+            let updated = try projector.apply([.pushBack(incoming)], now: now)
+            XCTAssertEqual(updated.snapshot.rows.last?.item, incoming)
         }
     }
 
@@ -70,13 +68,14 @@ final class GroupTranscriptTests: XCTestCase {
         legacy.isLegacyThreadResult = true
         let root = F.text("root", from: F.other)
         var projector = TimelineProjector(generation: 1, context: threadedGroup)
-        var core = ConversationCore(context: threadedGroup, history: .onScroll)
-        _ = core.attached(now: now)
         let projection = try projector.apply([.reset([root, reply("threaded"), legacy])], now: now)
-        _ = core.receive(projection, now: now)
-        _ = core.setBottomVisible(true, now: now)
-        XCTAssertEqual(core.readWakeDue(now: now.addingTimeInterval(1)), [.markMainRead(eventID: "$root")])
-        core.draft = "main message"
-        XCTAssertEqual(core.send(), [.send(text: "main message", replyToEventID: nil)])
+        var read = ReadPolicy()
+        read.setBottomVisible(true, now: 0)
+        read.latestEventChanged(ReadPolicy.latestSettledEventID(in: projection.snapshot.rows.lazy.map(\.item),
+                                                                mainOnly: threadedGroup.showsGroupThreads), now: 0)
+        XCTAssertEqual(read.tick(now: 1), .privateReceipt(eventID: "$root", clearsUnreadFlag: false))
+        var draftState = DraftState(draft: "main message")
+        XCTAssertEqual(draftState.prepareSend(isAttached: true, editItem: nil, kind: threadedGroup.kind, now: now),
+                       .send(text: "main message", replyToEventID: nil))
     }
 }

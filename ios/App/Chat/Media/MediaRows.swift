@@ -522,6 +522,7 @@ struct MediaUploadRing: View {
         .buttonStyle(.plain)
         .accessibilityLabel(copy(.mediaCancelUpload))
         .accessibilityValue(progressValue)
+        .messageControl()
     }
 
     private var strokeColor: Color {

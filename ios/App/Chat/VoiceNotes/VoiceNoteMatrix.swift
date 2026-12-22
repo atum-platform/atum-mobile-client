@@ -359,3 +359,85 @@ enum VoiceNoteMatrixSend {
         )
     }
 }
+
+extension LiveConversationStore {
+    /// REQ-VOICE-RETRY-LOST-ACK-01: sends through the account- and room-scoped
+    /// crash-safe journal with `CaptureReconcile` echo check and REL-B2 AI consent dispatch fence.
+    func sendVoiceNote(_ draft: VoiceNoteDraft, journal: VoiceNoteSendJournal, room: Room,
+                       matrix: LiveMatrixSession,
+                       recoveryScope: VoiceNoteRecoveryScope,
+                       protectedGeneration: @escaping @MainActor () -> Int64?,
+                       admit: @escaping @MainActor (@escaping @MainActor () -> Bool) async throws -> VoiceNoteDeliveryAdmission,
+                       isCurrent: @escaping @MainActor () -> Bool) async throws -> VoiceNoteSendResult {
+        guard allowsVoiceNoteComposer, let activeController = activeVoiceNoteController,
+              roomIsCurrent?() == true, isCurrent(),
+              let note = draft.outgoing(filename: "Voice note.ogg")
+        else { throw VoiceNoteMatrixError.unavailable }
+        let opened = timelineGeneration, epoch = matrix.sessionEpoch
+        let current: @MainActor () -> Bool = { [weak self, weak activeController] in
+            guard let self, let activeController else { return false }
+            return self.allowsVoiceNoteComposer && self.activeVoiceNoteController === activeController
+                && self.timelineGeneration == opened
+                && matrix.sessionEpoch == epoch && matrix.runtime.ticket.session.userID == self.ownUserID
+                && room.id() == self.roomID && room.ownUserId() == self.ownUserID && room.membership() == .joined
+                && (self.kind != .assistant || room.activeMembersCount() == 2)
+                && self.roomIsCurrent?() == true && isCurrent()
+        }
+        let roomID = roomID, sender = ownUserID
+        let key = VoiceNoteSendKey(accountID: sender, roomID: roomID, draftID: draft.id)
+        let outcome = try await VoiceNoteDeliveryCoordinator(journal: journal).deliver(draft, key: key, operations: .init(
+            admit: { [weak self] in
+                let admission = try await admit(current)
+                guard current() else { throw VoiceNoteMatrixError.unavailable }
+                guard case .admitted = admission else { return admission }
+                // REL-B2: a voice note meets the same dispatch fence as text.
+                guard let self else { throw VoiceNoteMatrixError.unavailable }
+                guard await self.admitsQueuedDispatch() else {
+                    throw VoiceNoteMatrixError.unavailable
+                }
+                guard current() else { throw VoiceNoteMatrixError.unavailable }
+                return admission
+            },
+            prepare: {
+                let prepared = try VoiceNoteMatrixSend.prepare(note)
+                return .init(ciphertext: prepared.ciphertext, descriptorJSON: try JSONEncoder().encode(prepared.descriptor))
+            },
+            upload: { bytes in
+                guard current() else { throw VoiceNoteMatrixError.unavailable }
+                return try await matrix.uploadVoiceNoteMedia(bytes)
+            },
+            latestEvent: {
+                guard current() else { throw VoiceNoteMatrixError.unavailable }
+                return try await matrix.captureHistory(roomID: roomID, from: nil, limit: 1).chunk.first?.event_id
+            },
+            reconcile: { boundary, id in
+                guard current() else { throw VoiceNoteMatrixError.unavailable }
+                switch try await matrix.captureReconcile(roomID: roomID, sender: sender, match: .voiceNote(id),
+                                                         boundary: boundary, isCurrent: current) {
+                case let .found(eventID): return .found(eventID)
+                case .absent: return .absent
+                case .incomplete: return .incomplete
+                }
+            },
+            isCurrent: current, recoveryScope: recoveryScope, protectedGeneration: protectedGeneration,
+            submit: { media, provider, verifiedEncrypted, extra, observeEncryption, willSubmit in
+                let descriptor = try JSONDecoder().decode(VoiceNoteMatrixSend.Descriptor.self, from: media.descriptorJSON)
+                return try await VoiceNoteMatrixSend.send(
+                    prepared: descriptor, metadata: note.metadata, filename: note.filename, provider: provider,
+                    url: media.url, extra: extra, room: room, verifiedEncrypted: verifiedEncrypted,
+                    isCurrent: current, readEncryption: {
+                        let finalEncryption = try await matrix.voiceNoteEncryption(room)
+                        try observeEncryption(finalEncryption)
+                        return finalEncryption
+                    },
+                    willSubmit: willSubmit
+                )
+            }
+        ))
+        guard let eventID = outcome.eventID else { return outcome.sendResult }
+        guard current() else { return .sent }
+        if case .reconciled = outcome { VoiceNoteMatrixSend.onRawSendCompleted?(roomID, eventID) }
+        didCompleteRawVoiceNoteSend(eventID: eventID)
+        return .sent
+    }
+}

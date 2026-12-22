@@ -260,8 +260,12 @@ final class LiveAppModel {
             appleSources.setFeatureEnabled(AppleSourcesFeatureFlag.isEnabled(betaFeatures: betaFeatures))
             liveMatrix?.appleSources = bindAppleSources(for: liveMatrix)
             oldValue?.stopObservingRoomLook()
+            appBotCanonicalRoomCache.invalidateAll()
             // A replaced session's rows are never served from the memo.
             productRoomsMemo.reset()
+            appBotCatalogMemo.reset()
+            appBotCatalogCache = nil
+            chatInfoCache = nil
         }
     }
     /// True while the Matrix runtime is being replaced with a renewed token.
@@ -483,6 +487,9 @@ final class LiveAppModel {
                     widgetRouter.selectSpace(.personal)
                 }
                 productRoomsMemo.reset()
+                appBotCatalogMemo.reset()
+                appBotCatalogCache = nil
+                chatInfoCache = nil
                 if let previousAccountID, let nextAccountID, previousAccountID != nextAccountID {
                     ModelNameMemory.clear(accountID: previousAccountID)
                 }
@@ -3572,6 +3579,58 @@ final class LiveAppModel {
         return ChatHeaderSeed(room: room, subtitle: subtitle)
     }
 
+    private struct ChatInfoMemoKey: Equatable {
+        let roomID: String
+        let title: String
+        let subtitle: String?
+        let kind: ChatInfoPresentation.Kind
+        let avatar: LiveProductAvatar?
+        let matrixAvatarURI: String?
+        let avatarSHA256: String?
+        let avatarCandidates: [LiveProductRemoteArt]
+        let appAccent: String?
+        let isPinned: Bool
+        let isMuted: Bool
+        let roomIsEncrypted: Bool
+        let pinLimitReached: Bool
+        let profiles: [LiveMatrixMemberRow]
+        let knownAssistants: Set<String>
+        let appBots: Set<String>
+        let ownUserID: String?
+        let appLanguage: String
+        let actionFailureToken: UInt64
+        let company: CompanyChatInfo?
+        let isFounder: Bool
+        let founderHandle: String?
+        let isPrimaryAssistant: Bool
+        let botHandle: String?
+        let topic: String?
+        let isLowPriority: Bool
+        let offersLowPriority: Bool
+    }
+
+    @ObservationIgnored private var chatInfoCache: (key: ChatInfoMemoKey, value: ChatInfoPresentation)?
+    @ObservationIgnored private var cachedThumbnailLoader: (generation: UInt64, loader: ChatThumbnailLoader)?
+
+    /// Account-generation-scoped reference-stable box for `\.chatLoadMatrixThumbnail`
+    /// so `LiveChatHost.body` re-renders never defeat `ChatRowView.equatable()`.
+    var chatThumbnailLoader: ChatThumbnailLoader {
+        if let cached = cachedThumbnailLoader, cached.generation == appAccountGeneration {
+            return cached.loader
+        }
+        let generation = appAccountGeneration
+        let loader = ChatThumbnailLoader { [weak self] uri, pixelSide in
+            guard let self, self.appAccountGeneration == generation, case .signedIn = self.stage,
+                  !self.signOutInProgress else { return nil }
+            let data = await self.avatarThumbnail(uri: uri, pixelSide: pixelSide)
+            guard self.appAccountGeneration == generation, case .signedIn = self.stage,
+                  !self.signOutInProgress, !Task.isCancelled else { return nil }
+            return data
+        }
+        cachedThumbnailLoader = (generation, loader)
+        return loader
+    }
+
     func chatInfoPresentation(roomID: String) -> ChatInfoPresentation? {
         // A company conversation has its own header and menu; its people are the platform's.
         guard !companyWorkspace.isConversationRoom(roomID) else { return nil }
@@ -3590,8 +3649,8 @@ final class LiveAppModel {
                    ?? Int(min(matrixRoom.memberCount, UInt64(Int.max))))
         case nil: .person
         }
-        let knownAssistants = knownAgentAndBotUserIDs
-        let appBots = catalogBotUserIDs
+        let knownAssistants = company == nil ? knownAgentAndBotUserIDs : []
+        let appBots = company == nil ? catalogBotUserIDs : []
         let ownUserID = conversation?.ownUserID
         let assistant = kind == .assistant ? agentForRoom(roomID) : nil
         let assistantBotHandle: String? = (assistant?.slug ?? nil).flatMap { raw in
@@ -3600,7 +3659,38 @@ final class LiveAppModel {
         }
         // Room-list publications carry fresh SDK member profiles too. A newer
         // member record (including a removed avatar) replaces the open-time one.
-        let profiles = matrixRoom.memberProfiles.isEmpty ? conversationMembers : matrixRoom.memberProfiles
+        let profiles = company == nil
+            ? (matrixRoom.memberProfiles.isEmpty ? conversationMembers : matrixRoom.memberProfiles)
+            : []
+        let privateBot = conversation?.privateBot
+        let title = privateBot == nil ? room.title : (conversation?.title ?? room.title)
+        let subtitle = privateBot == nil ? (room.isFounder ? founderSubtitle
+            : (kind == .assistant ? assistant?.title : nil)) : privateBot?.displayHandle
+        let avatar = privateBot == nil ? room.avatar : nil
+        let matrixAvatarURI = privateBot == nil ? room.matrixAvatarURL : privateBot?.avatarMxc
+        let avatarSHA256 = privateBot == nil ? room.avatarSHA256 : nil
+        let avatarCandidates = privateBot == nil ? room.avatarCandidates : []
+        let roomIsEncrypted = matrixRoom.isEncrypted != false || conversation?.roomIsEncrypted == true
+        let pinLimitReached = !room.isPinned && joinedPinnedRoomCount >= RosterProjection.pinLimit
+        let actionFailureToken = roomActionFailure.roomID == roomID ? roomActionFailure.token : 0
+        let resolvedFounderHandle = room.isFounder ? founderHandle : nil
+        let isPrimaryAssistant = assistant?.isDefault ?? false
+        let offersLowPriority = company == nil && Self.offersLowPriority(room, founderRoomID: founderRoomID)
+        let key = ChatInfoMemoKey(
+            roomID: roomID, title: title, subtitle: subtitle, kind: kind,
+            avatar: avatar, matrixAvatarURI: matrixAvatarURI, avatarSHA256: avatarSHA256,
+            avatarCandidates: avatarCandidates, appAccent: room.appAccent,
+            isPinned: room.isPinned, isMuted: room.isMuted, roomIsEncrypted: roomIsEncrypted,
+            pinLimitReached: pinLimitReached, profiles: profiles, knownAssistants: knownAssistants,
+            appBots: appBots, ownUserID: ownUserID, appLanguage: appLanguage,
+            actionFailureToken: actionFailureToken, company: company, isFounder: room.isFounder,
+            founderHandle: resolvedFounderHandle, isPrimaryAssistant: isPrimaryAssistant,
+            botHandle: assistantBotHandle, topic: matrixRoom.topic,
+            isLowPriority: room.isLowPriority, offersLowPriority: offersLowPriority
+        )
+        if let cached = chatInfoCache, cached.key == key {
+            return cached.value
+        }
         let members = profiles.sorted { left, right in
             if (left.userID == ownUserID) != (right.userID == ownUserID) { return left.userID == ownUserID }
             let order = left.displayName.compare(right.displayName, options: [.caseInsensitive, .diacriticInsensitive],
@@ -3613,31 +3703,21 @@ final class LiveAppModel {
                            isCurrentUser: member.userID == ownUserID,
                            isApp: appBots.contains(member.userID))
         }
-        let privateBot = conversation?.privateBot
-        return ChatInfoPresentation(
-            roomID: roomID, title: privateBot == nil ? room.title : (conversation?.title ?? room.title),
-            subtitle: privateBot == nil ? (room.isFounder ? founderSubtitle
-                : (kind == .assistant ? assistant?.title : nil)) : privateBot?.displayHandle,
-            kind: kind,
-            avatar: privateBot == nil ? room.avatar : nil,
-            matrixAvatarURI: privateBot == nil ? room.matrixAvatarURL : privateBot?.avatarMxc,
-            avatarSHA256: privateBot == nil ? room.avatarSHA256 : nil,
-            avatarCandidates: privateBot == nil ? room.avatarCandidates : [],
+        let value = ChatInfoPresentation(
+            roomID: roomID, title: title, subtitle: subtitle, kind: kind,
+            avatar: avatar, matrixAvatarURI: matrixAvatarURI,
+            avatarSHA256: avatarSHA256, avatarCandidates: avatarCandidates,
             accent: Self.catalogAccent(room.appAccent),
             isPinned: room.isPinned, isMuted: room.isMuted,
-            roomIsEncrypted: matrixRoom.isEncrypted != false,
-            pinLimitReached: !room.isPinned && joinedPinnedRoomCount >= RosterProjection.pinLimit,
-            members: company == nil ? members : [],
-            actionFailureToken: roomActionFailure.roomID == roomID ? roomActionFailure.token : 0,
-            company: company,
-            isFounder: room.isFounder,
-            founderHandle: room.isFounder ? founderHandle : nil,
-            isPrimaryAssistant: assistant?.isDefault ?? false,
-            botHandle: assistantBotHandle,
-            topic: matrixRoom.topic,
-            isLowPriority: room.isLowPriority,
-            offersLowPriority: company == nil && Self.offersLowPriority(room, founderRoomID: founderRoomID)
+            roomIsEncrypted: roomIsEncrypted, pinLimitReached: pinLimitReached,
+            members: members, actionFailureToken: actionFailureToken,
+            company: company, isFounder: room.isFounder, founderHandle: resolvedFounderHandle,
+            isPrimaryAssistant: isPrimaryAssistant, botHandle: assistantBotHandle,
+            topic: matrixRoom.topic, isLowPriority: room.isLowPriority,
+            offersLowPriority: offersLowPriority
         )
+        chatInfoCache = (key, value)
+        return value
     }
 
     /// `RosterProjection.offersLowPriority` for one chat-list row.
@@ -5287,20 +5367,54 @@ final class LiveAppModel {
         )
     }
 
+    private struct AppBotCatalogMemoKey: Equatable {
+        let apps: [AppDescriptor]
+        let appLanguage: String
+        let workspaces: [AppWorkspaceSnapshot?]
+        let roomIDBySlug: [String: String]
+        let fulfilledSetupNotices: Set<AppBotSetupNotice>
+    }
+
+    @ObservationIgnored private var appBotCatalogCache: (key: AppBotCatalogMemoKey, value: AppBotCatalogPresentation)?
+    @ObservationIgnored private lazy var appBotCatalogMemo = ObservedMemo<AppBotCatalogPresentation> { [weak self] in
+        self?.computeAppBotCatalogPresentation() ?? .empty
+    }
+
     func appBotCatalogPresentation() -> AppBotCatalogPresentation {
-        var byUserID = [String: AppBotPresentation]()
+        appBotCatalogMemo.value
+    }
+
+    private func computeAppBotCatalogPresentation() -> AppBotCatalogPresentation {
+        let apps = appsRead.value?.apps ?? []
+        let fulfilled = providerNoticeHistory.suppressed
         var roomsBySlug = [String: String]()
-        for app in appsRead.value?.apps ?? [] {
-            guard let bot = app.bot,
-                  let presentation = appBotPresentation(app) else { continue }
-            byUserID[bot.userID.rawValue] = presentation
+        var workspaces = [AppWorkspaceSnapshot?]()
+        workspaces.reserveCapacity(apps.count)
+        for app in apps {
+            workspaces.append(appWorkspaceReads.workspace(for: app))
+            guard let bot = app.bot else { continue }
             if let choice = botChatChoice(forBot: bot.userID.rawValue, appID: app.appID.rawValue) {
                 roomsBySlug[app.app] = choice.roomID
             }
         }
-        return AppBotCatalogPresentation(appsByBotUserID: byUserID,
-                                         roomIDBySlug: roomsBySlug,
-                                         fulfilledSetupNotices: providerNoticeHistory.suppressed)
+        let key = AppBotCatalogMemoKey(
+            apps: apps, appLanguage: appLanguage, workspaces: workspaces,
+            roomIDBySlug: roomsBySlug, fulfilledSetupNotices: fulfilled
+        )
+        if let cached = appBotCatalogCache, cached.key == key {
+            return cached.value
+        }
+        var byUserID = [String: AppBotPresentation]()
+        for app in apps {
+            guard let bot = app.bot,
+                  let presentation = appBotPresentation(app) else { continue }
+            byUserID[bot.userID.rawValue] = presentation
+        }
+        let value = AppBotCatalogPresentation(appsByBotUserID: byUserID,
+                                              roomIDBySlug: roomsBySlug,
+                                              fulfilledSetupNotices: fulfilled)
+        appBotCatalogCache = (key, value)
+        return value
     }
 
     private func appCopyTermsState(for slug: String) -> AppCopyTermsState {
@@ -5811,50 +5925,126 @@ final class LiveAppModel {
 
     // MARK: Bot API 1.3 composer chips (`atum.chat-chips/1`)
 
+    /// Per-`(accountGeneration, slug)` cache of canonical `appBotStatus.roomID`
+    /// values so repeated chips reads avoid issuing a serial `GET /bot/status`
+    /// before every `GET /bot/chips`. Invalidated on account change, catalog
+    /// refresh, room-list membership/encryption change, pointer update,
+    /// mismatch, or downstream error.
+    @ObservationIgnored private var appBotCanonicalRoomCache = AppBotCanonicalRoomCache()
+    private struct CanonicalRoomFacts: Equatable {
+        let encrypted: Bool?
+        let members: [String]
+        let confirmed: Bool
+        let count: UInt64
+        let retired: Bool
+    }
+    @ObservationIgnored private var lastCanonicalRoomListSignature = [String: CanonicalRoomFacts]()
+
+    private func chipsBot(for scope: AppBotChatChipsController.Scope, client: NativeDomainClient) -> String? {
+        guard case .signedIn = stage, !signOutInProgress, domainClient === client,
+              appAccountGeneration == scope.accountGeneration,
+              let descriptor = appDescriptor(roomID: scope.roomID), descriptor.app == scope.slug,
+              let bot = descriptor.bot?.userID.rawValue else { return nil }
+        if conversation?.roomID == scope.roomID {
+            guard conversation?.chatChipsRoomEvidence(expectedBotUserID: bot) == .verified else { return nil }
+        } else {
+            // Background reconciliation of an offline dismissal.
+            guard let room = liveMatrix?.rooms.first(where: { $0.roomID == scope.roomID }),
+                  room.isEncrypted == false, room.membersConfirmed, room.memberUserIDs == [bot],
+                  appBotChatChips.verifiedBots[scope] == bot else { return nil }
+        }
+        return bot
+    }
+
+    // Shell can re-provision a bot without changing Matrix membership. The
+    // cached room permits a concurrent GET, never an unchecked result or POST.
+    private func verifyChipsRoom(_ scope: AppBotChatChipsController.Scope,
+                                 client: NativeDomainClient, bot: String) async throws {
+        let revision = appBotCanonicalRoomCache.revision
+        let status = try await client.appBotStatus(slug: scope.slug)
+        guard !Task.isCancelled, chipsBot(for: scope, client: client) == bot else {
+            throw NativeDomainClientFailure.cancelled
+        }
+        guard revision == appBotCanonicalRoomCache.revision else { throw ChipsReadInvalidated() }
+        guard status.roomID?.rawValue == scope.roomID, status.bot?.userID.rawValue == bot else {
+            appBotCanonicalRoomCache.invalidate(accountGeneration: scope.accountGeneration, slug: scope.slug)
+            appBotChatChips.invalidate(scope)
+            throw NativeDomainClientFailure.cancelled
+        }
+        appBotCanonicalRoomCache.store(scope.roomID, accountGeneration: scope.accountGeneration, slug: scope.slug)
+    }
+
+    private struct ChipsReadInvalidated: Error {}
+
+    private func fetchChips(_ scope: AppBotChatChipsController.Scope, client: NativeDomainClient,
+                            bot: String) async throws -> AppBotChatChipsResponse {
+        let locale = appLanguage
+        let revision = appBotCanonicalRoomCache.revision
+        let response: AppBotChatChipsResponse
+        if appBotCanonicalRoomCache.roomID(accountGeneration: scope.accountGeneration, slug: scope.slug) == scope.roomID {
+            async let read = client.appBotChatChips(slug: scope.slug, roomID: scope.roomID, locale: locale)
+            try await verifyChipsRoom(scope, client: client, bot: bot)
+            response = try await read
+        } else {
+            try await verifyChipsRoom(scope, client: client, bot: bot)
+            response = try await client.appBotChatChips(slug: scope.slug, roomID: scope.roomID, locale: locale)
+        }
+        guard !Task.isCancelled, chipsBot(for: scope, client: client) == bot else {
+            throw NativeDomainClientFailure.cancelled
+        }
+        guard revision == appBotCanonicalRoomCache.revision else { throw ChipsReadInvalidated() }
+        if appBotChatChips.verifiedBots[scope] != bot { appBotChatChips.confirmRoom(scope, botUserID: bot) }
+        return response
+    }
+
+    private func chipsFailure(_ error: Error, scope: AppBotChatChipsController.Scope) {
+        guard !Task.isCancelled, appAccountGeneration == scope.accountGeneration else { return }
+        if let failure = error as? NativeDomainClientFailure, failure == .cancelled { return }
+        if error is ChipsReadInvalidated {
+            // A roster/catalog publication raced the initial fetch. Coalesce
+            // a fresh read only while this exact live room is still eligible.
+            if conversation?.roomID == scope.roomID, let client = domainClient,
+               chipsBot(for: scope, client: client) != nil {
+                appBotChatChips.scheduleRefresh(scope)
+            }
+            return
+        }
+        appBotCanonicalRoomCache.invalidate(accountGeneration: scope.accountGeneration, slug: scope.slug)
+        if case let NativeDomainClientFailure.http(http) = error, [403, 404].contains(http.response.error.status) {
+            appBotChatChips.invalidate(scope)
+        }
+    }
+
     /// One chips state for the app run, purged with every account change
     /// (`beginAccount` beside `appAccountGeneration &+= 1`). The last read
     /// of each verified room is cached on disk per account installation
     /// (`AppBotChatChipsDiskCache`, Caches, no secrets) so a chat shows its
     /// chips the moment it opens; switching account or signing out deletes
-    /// every other account's file. Reads and
-    /// dismissals verify the current canonical room via Shell's `appBotStatus`
-    /// on every request (never caching a stale room or `nil` across room
-    /// replacement or initial binding) and invalidate noncanonical scopes.
+    /// every other account's file. Reads and dismissals check the canonical
+    /// room with Shell and invalidate noncanonical scopes.
     @ObservationIgnored private(set) lazy var appBotChatChips: AppBotChatChipsController = AppBotChatChipsController(
         accountGeneration: appAccountGeneration,
         transport: .init(
             fetch: { [weak self] scope in
-                guard let self, let client = self.domainClient, case .signedIn = self.stage,
-                      self.appAccountGeneration == scope.accountGeneration else {
-                    throw NativeDomainClientFailure.cancelled
+                guard let self, let client = self.domainClient, let bot = self.chipsBot(for: scope, client: client)
+                else { throw NativeDomainClientFailure.cancelled }
+                do {
+                    return try await self.fetchChips(scope, client: client, bot: bot)
+                } catch {
+                    self.chipsFailure(error, scope: scope)
+                    throw error
                 }
-                let status = try await client.appBotStatus(slug: scope.slug)
-                guard case .signedIn = self.stage,
-                      self.appAccountGeneration == scope.accountGeneration else {
-                    throw NativeDomainClientFailure.cancelled
-                }
-                guard status.roomID?.rawValue == scope.roomID else {
-                    self.appBotChatChips.invalidate(scope)
-                    throw NativeDomainClientFailure.cancelled
-                }
-                return try await client.appBotChatChips(slug: scope.slug, roomID: scope.roomID,
-                                                        locale: self.appLanguage)
             },
             dismiss: { [weak self] scope, request in
-                guard let self, let client = self.domainClient, case .signedIn = self.stage,
-                      self.appAccountGeneration == scope.accountGeneration else {
-                    throw NativeDomainClientFailure.cancelled
+                guard let self, let client = self.domainClient, let bot = self.chipsBot(for: scope, client: client)
+                else { throw NativeDomainClientFailure.cancelled }
+                do {
+                    try await self.verifyChipsRoom(scope, client: client, bot: bot)
+                    return try await client.dismissAppBotChatChip(slug: scope.slug, value: request)
+                } catch {
+                    self.chipsFailure(error, scope: scope)
+                    throw error
                 }
-                let status = try await client.appBotStatus(slug: scope.slug)
-                guard case .signedIn = self.stage,
-                      self.appAccountGeneration == scope.accountGeneration else {
-                    throw NativeDomainClientFailure.cancelled
-                }
-                guard status.roomID?.rawValue == scope.roomID else {
-                    self.appBotChatChips.invalidate(scope)
-                    throw NativeDomainClientFailure.cancelled
-                }
-                return try await client.dismissAppBotChatChip(slug: scope.slug, value: request)
             }
         ),
         cache: AppBotChatChipsDiskCache()
@@ -5865,6 +6055,8 @@ final class LiveAppModel {
     /// launch paths that find no account: no app chat chip text stays in
     /// memory or on disk (`AppBotChatChipsDiskCache`, every account's file).
     private func enterSignedOut(_ notice: LiveSignInNotice?) {
+        appBotCanonicalRoomCache.invalidateAll()
+        lastCanonicalRoomListSignature.removeAll()
         appBotChatChips.beginAccount(appAccountGeneration, accountKey: nil)
         stage = .signedOut(notice)
     }
@@ -9052,6 +9244,16 @@ final class LiveAppModel {
         }
         matrix.onRoomsChanged = { [weak self, weak matrix] rooms in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
+            var roomSignature = [String: CanonicalRoomFacts]()
+            for room in rooms {
+                roomSignature[room.roomID] = CanonicalRoomFacts(encrypted: room.isEncrypted,
+                    members: room.memberUserIDs, confirmed: room.membersConfirmed, count: room.memberCount,
+                    retired: room.legacyAppBotMove != nil)
+            }
+            if roomSignature != self.lastCanonicalRoomListSignature {
+                self.lastCanonicalRoomListSignature = roomSignature
+                self.appBotCanonicalRoomCache.invalidateAll()
+            }
             self.invalidateCachedRosterPreviews(using: matrix, rooms: rooms)
             if matrix.roomRosterProvenance == .synced {
                 self.roomPublicationRevision &+= 1
@@ -10448,6 +10650,11 @@ final class LiveAppModel {
         appOnboardingReadyRoomID = nil
         appAccountGeneration &+= 1
         appBotPointers.removeAll()
+        appBotCanonicalRoomCache.invalidateAll()
+        lastCanonicalRoomListSignature.removeAll()
+        appBotCatalogMemo.reset()
+        appBotCatalogCache = nil
+        chatInfoCache = nil
         appManageMemory.reset()
         appBotChatChips.beginAccount(appAccountGeneration, accountKey: nextInstallationID?.uuidString)
         appAccountInstallationID = nextInstallationID
@@ -11420,6 +11627,7 @@ final class LiveAppModel {
         let pointer = await current.runtime.appBotPointerRoomID(appID: appID, botUserID: botUserID)
         guard context?.runtime === current.runtime, appBotPointers[appID] != pointer else { return }
         appBotPointers[appID] = pointer
+        appBotCanonicalRoomCache.invalidateAll()
     }
 
     /// Reads every explicit app-shortcut preference that can produce a phone
@@ -12440,6 +12648,7 @@ final class LiveAppModel {
     private func publishAppCatalog(_ appsResult: Result<AppCatalogResponse, NativeDisplayRefresh.Condition>,
                                    account: UUID, client domainClient: NativeDomainClient,
                                    catalogRevision: UInt64) {
+        appBotCanonicalRoomCache.invalidateAll()
         switch appsResult {
         case .success(let catalog):
             let previousVersions = legacyLookVersions

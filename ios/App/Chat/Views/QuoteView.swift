@@ -49,6 +49,7 @@ struct QuoteView: View {
             .buttonStyle(.plain)
             .accessibilityHint(theme.copy.text(.quoteJump))
             .accessibilityIdentifier(Self.quoteID)
+            .messageControl()
         }
     }
 

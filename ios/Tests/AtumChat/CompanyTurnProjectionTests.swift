@@ -130,16 +130,11 @@ final class CompanyTurnProjectionTests: XCTestCase {
         let note = F.text("question", from: F.me)
         let progress = try item("line", wire())
         var projector = TimelineProjector(generation: 1, context: bound)
-        var conversation = ConversationCore(context: bound, draft: "keep my draft")
-        _ = conversation.receive(try projector.apply([.append([note, progress])], now: F.at(0)), now: F.at(0))
-        XCTAssertEqual(F.ids(conversation.snapshot.rows), ["question", Projection.typingRowID])
+        let projected = try projector.apply([.append([note, progress])], now: F.at(0))
+        XCTAssertEqual(F.ids(projected.snapshot.rows), ["question", Projection.typingRowID])
 
-        var unbound = bound
-        unbound.companyTurnScope = .channel(threadRoot: "$root", binding: nil)
-        conversation.detached()
-        conversation.updateContext(unbound)
-        XCTAssertEqual(F.ids(conversation.snapshot.rows), ["question"])
-        XCTAssertEqual(conversation.draft, "keep my draft")
+        let revoked = SessionHandover.withoutCompanyTurnPresentation(projected.snapshot.rows)
+        XCTAssertEqual(F.ids(revoked), ["question"])
     }
 
     func testWithdrawingProofStripsInterimAndFencesAnAlreadyProjectedBatch() throws {
@@ -147,20 +142,14 @@ final class CompanyTurnProjectionTests: XCTestCase {
         let interim = try item("interim", wire(privateCos: true, interim: true))
         let progress = try item("line", wire(privateCos: true))
         var projector = TimelineProjector(generation: 1, context: bound)
-        var conversation = ConversationCore(context: bound)
-        _ = conversation.attached(now: F.at(0))
         let authorized = try projector.apply([.reset([progress, interim])], now: F.at(0))
-        _ = conversation.receive(authorized, now: F.at(0))
-        XCTAssertEqual(F.ids(conversation.snapshot.rows), ["interim", Projection.typingRowID])
-        XCTAssertTrue(conversation.snapshot.rows[0].item.interim)
+        XCTAssertEqual(F.ids(authorized.snapshot.rows), ["interim", Projection.typingRowID])
+        XCTAssertTrue(authorized.snapshot.rows[0].item.interim)
 
-        conversation.updateCompanyTurnScope(.privateCos(binding: nil))
-        XCTAssertEqual(F.ids(conversation.snapshot.rows), ["interim"])
-        XCTAssertFalse(conversation.snapshot.rows[0].item.interim)
-        _ = conversation.receive(projector.project(now: F.at(1)), now: F.at(1), companyTurnScopeIsCurrent: false)
-        XCTAssertEqual(F.ids(conversation.snapshot.rows), ["interim"])
-        XCTAssertNil(conversation.snapshot.rows[0].item.companyTurn)
-        XCTAssertEqual(conversation.snapshot.generation, 1)
+        let revoked = SessionHandover.withoutCompanyTurnPresentation(authorized.snapshot.rows)
+        XCTAssertEqual(F.ids(revoked), ["interim"])
+        XCTAssertFalse(revoked[0].item.interim)
+        XCTAssertNil(revoked[0].item.companyTurn)
     }
 
     func testCompanyShapeRejectsLeakedFieldsWrongAudienceAndThreadFallback() throws {

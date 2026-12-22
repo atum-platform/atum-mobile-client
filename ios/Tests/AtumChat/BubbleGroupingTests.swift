@@ -189,40 +189,4 @@ final class BubbleGeometryTests: XCTestCase {
         XCTAssertEqual(BubbleGeometry.maxWidth(row: 100, gutter: 31), 96)
         XCTAssertEqual(BubbleGeometry.maxWidth(row: 40), 96)
     }
-
-    func testShortTextGetsASmallBubbleAndLongTextGrowsToTheLimit() {
-        XCTAssertEqual(BubbleGeometry.hugWidth(fitted: [42], natural: [42], limit: 288), 42)
-        XCTAssertEqual(BubbleGeometry.hugWidth(fitted: [180.2], natural: [180.2], limit: 288), 181)
-        XCTAssertEqual(BubbleGeometry.hugWidth(fitted: [281], natural: [900], limit: 288), 281,
-                       "wrapped text: its longest line")
-    }
-
-    func testAStretchyPartTakesTheTextsWidthOrItsOwnNaturalWidth() {
-        // Text 60 wide, a row of buttons that would fill 288 but needs 140.
-        XCTAssertEqual(BubbleGeometry.hugWidth(fitted: [60, 288], natural: [60, 140], limit: 288), 140)
-        // Text 200 wide, a rule that needs almost nothing.
-        XCTAssertEqual(BubbleGeometry.hugWidth(fitted: [200, 288], natural: [200, 1], limit: 288), 200)
-        // A long code line never pushes past the limit.
-        XCTAssertEqual(BubbleGeometry.hugWidth(fitted: [288], natural: [640], limit: 288), 288)
-    }
-
-    /// Measured (docs/ports/bubble-width-collapse.md): SwiftUI reports a
-    /// wrapped paragraph 278 pt wide at 300, its words 274; offered 274 it
-    /// keeps its three lines, offered 270 it takes four.
-    func testWrappedTextLosesTheTrailingSpaceButKeepsItsLines() {
-        let lines: (Double) -> Int = { $0 >= 273.9 ? 3 : 4 }
-        let tight = BubbleGeometry.tightWidth(from: 278, slack: 6) { lines($0) == 3 }
-        XCTAssertGreaterThanOrEqual(tight, 273.9)
-        XCTAssertLessThanOrEqual(tight, 274.5)
-    }
-
-    func testTightWidthNeverGoesBelowOneSpace() {
-        XCTAssertEqual(BubbleGeometry.tightWidth(from: 278, slack: 5) { _ in true }, 273)
-        XCTAssertEqual(BubbleGeometry.tightWidth(from: 278, slack: 5, floor: 276) { _ in true }, 276)
-    }
-
-    func testTightWidthKeepsTheWidthWhenEveryNarrowerOneWraps() {
-        XCTAssertEqual(BubbleGeometry.tightWidth(from: 205, slack: 5) { $0 >= 205 }, 205)
-        XCTAssertEqual(BubbleGeometry.tightWidth(from: 205, slack: 0) { _ in false }, 205)
-    }
 }

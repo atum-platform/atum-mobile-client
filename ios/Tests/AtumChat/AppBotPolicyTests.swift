@@ -195,6 +195,14 @@ final class AppBotPolicyTests: XCTestCase {
                              "mime_type": "image/jpeg"]
         XCTAssertNil(BotAPIMessage.parse(latestJSON: try raw(badPhoto),
                                          authorization: botAPIAuthorization))
+        for malformed in [false, 7, NSNull(), ["text"]] as [Any] {
+            var bad = valid
+            bad["fallback_text"] = malformed
+            XCTAssertNil(BotAPIMessage.parse(latestJSON: try raw(bad), authorization: botAPIAuthorization))
+            badPhoto["photo"] = ["file_ref": "mref_0123456789abcdef", "width": 1, "height": 1,
+                                 "mime_type": "image/jpeg", "caption": malformed]
+            XCTAssertNil(BotAPIMessage.parse(latestJSON: try raw(badPhoto), authorization: botAPIAuthorization))
+        }
     }
 
     func testBadBotAPIKeyboardDropsOnlyButtonsNeverTheMessage() throws {
