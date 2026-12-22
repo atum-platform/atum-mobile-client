@@ -49,8 +49,8 @@ final class ServedOnMacTests: XCTestCase {
         let served = try XCTUnwrap(admitted(event()))
         XCTAssertEqual(served.deviceServiceID, mac)
         XCTAssertEqual(served.name(in: names), "Studio Mac")
-        // The turn ID is optional.
-        XCTAssertNotNil(admitted(try event(content: { $0["io.atum.turn"] = nil })))
+        XCTAssertNil(admitted(try event(content: { $0["io.atum.turn"] = nil })))
+        XCTAssertNil(admitted(try event(content: { $0["io.atum.result"] = ["status": "failed"] })))
         var item = ChatItem(id: eventID, kind: .message, sender: agent, body: "Done.")
         item.servedOnMac = served
         XCTAssertEqual(item.visibleServedOnMac, served)
@@ -125,6 +125,7 @@ final class ServedOnMacTests: XCTestCase {
             ("forwarded", { $0["io.atum.forwarded"] = true }), ("progress", { $0["io.atum.progress"] = true }),
             ("interim", { $0["io.atum.interim"] = true }), ("result warning", { $0["io.atum.result_warning"] = "x" }),
             ("a marker not known yet", { $0["io.atum.something_new"] = 1 }),
+            ("non-v4 turn", { $0["io.atum.turn"] = "22222222-2222-1222-8222-222222222222" }),
             ("bad turn", { $0["io.atum.turn"] = "turn-1" }),
         ]
         for (label, change) in changes { XCTAssertNil(admitted(try event(content: change)), label) }

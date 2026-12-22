@@ -37,7 +37,7 @@ public struct ServedOnMac: Equatable, Hashable, Sendable {
     /// The Atum markers a final answer from a Mac may carry. Any other one
     /// says it is something else: a working line, a partial, a routine result
     /// or warning, a notice, a forward or a company turn.
-    private static let answerKeys: Set<String> = [key, "io.atum.turn"]
+    private static let answerKeys: Set<String> = [key, "io.atum.turn", "io.atum.provenance", "io.atum.pet"]
 
     /// The marker of an original, unedited server event from this chat's own
     /// assistant in the owner's private chat with it, or nil.
@@ -80,10 +80,12 @@ public struct ServedOnMac: Equatable, Hashable, Sendable {
         return ChatSubscriptionFallback.isEventID(eventID)
     }
 
-    /// The turn ID is optional; a malformed one is not a final answer's.
+    /// A confirmed relay final carries a turn UUID.
     private static func isTurn(_ value: Any?) -> Bool {
-        guard let value else { return true }
-        return (value as? String).map(isCanonicalUUID) ?? false
+        guard let turn = value as? String, isCanonicalUUID(turn) else { return false }
+        // Match the v4 turn minted by the relay and accepted by Desktop.
+        let parts = turn.split(separator: "-")
+        return parts[2].hasPrefix("4") && "89ab".contains(parts[3].first!)
     }
 
     static func isCanonicalUUID(_ value: String) -> Bool {

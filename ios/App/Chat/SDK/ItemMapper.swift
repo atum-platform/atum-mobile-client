@@ -163,9 +163,10 @@ final class ItemMapper {
         if !event.isOwn, kind == .notice, room.context.transientAgentUserIDs.contains(sender) {
             item.subscriptionFallback = ChatSubscriptionFallback.parse(json: originalJSON)
         }
-        if kind == .message, Self.isTextMessage(event.content) {
+        if kind == .message, !hiddenPlaintext, !hiddenFromTranscript, item.resultFor != nil,
+           Self.isTextMessage(event.content) {
             item.servedOnMac = ServedOnMac.admitted(
-                json: original,
+                json: originalJSON,
                 provenance: .init(sender: sender, eventID: item.eventID, isOwn: event.isOwn,
                                   isLocalEcho: item.isLocalEcho, isRemote: event.isRemote, isEdited: content.isEdited),
                 context: room.context)
