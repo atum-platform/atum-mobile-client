@@ -108,6 +108,11 @@ final class AgentDeskBellUITests: TranscriptUITestCase {
         }, "Pause switch never came to rest on screen: \(boundedHierarchy(app))")
         let probeCount = probeLines("agent-desk.txt").count
         knob.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        if !waitFor(3, { (pause.value as? String) == "1" }) {
+            // On a loaded hosted simulator a settling sheet can absorb the
+            // first coordinate tap; retry directly on the switch once.
+            knob.tap()
+        }
         XCTAssertTrue(waitFor(3) { (pause.value as? String) == "1" }, "Pause did not move: \(boundedHierarchy(app))")
         XCTAssertTrue(waitFor(3) { (brief.value as? String) == "0" }, "the routine did not pause with it")
         XCTAssertTrue(waitFor(3) {

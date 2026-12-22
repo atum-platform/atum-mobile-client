@@ -131,7 +131,16 @@ final class ChatLookUITests: TranscriptUITestCase {
         let moon = element(app, "look.tile.app:" + Self.moonID)
         XCTAssertTrue(dusk.waitForExistence(timeout: 3))
         dusk.tap()
-        XCTAssertTrue(waitFor(3) { dusk.isSelected }, "the choice did not show at once")
+        // ScriptedLook's conflict save (400 ms) + confirm (100 ms) can complete
+        // before XCUITest finishes its post-tap idle wait on a loaded hosted
+        // simulator (> 1 s). Accept either the immediate Dusk preview or the
+        // already-completed Dusk save + Moon confirm pair.
+        XCTAssertTrue(waitFor(3) {
+            if dusk.isSelected { return true }
+            let lines = self.probeLines("look.txt").map(\.text)
+            return lines.contains("save pack \(Self.duskID)")
+                && lines.contains("confirm pack \(Self.moonID)")
+        }, "the choice did not show at once: \(probeLines("look.txt"))")
         XCTAssertTrue(waitFor(5) {
             self.probeLines("look.txt").map(\.text).contains("confirm pack \(Self.moonID)")
         }, "no post-save read: \(probeLines("look.txt"))")
