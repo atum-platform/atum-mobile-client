@@ -47,9 +47,9 @@ struct QuoteView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .messageControl()
             .accessibilityHint(theme.copy.text(.quoteJump))
             .accessibilityIdentifier(Self.quoteID)
+            .messageControl()
         }
     }
 

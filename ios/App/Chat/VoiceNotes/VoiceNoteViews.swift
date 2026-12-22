@@ -105,10 +105,10 @@ struct VoiceNotePlayerView: View {
                     .contentShape(Rectangle().inset(by: -(target - (controlHeight ?? target)) / 2))
             }
             .buttonStyle(.plain)
-            .messageControl()
             .disabled(playback.busy)
             .accessibilityLabel(design.text(playback.playing ? .pause : .play))
             .accessibilityIdentifier(identifier)
+            .messageControl()
 
             VoiceNoteWaveform(design: design, waveform: waveform, progress: playback.progress)
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
