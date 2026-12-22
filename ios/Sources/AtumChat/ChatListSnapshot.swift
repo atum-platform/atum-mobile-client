@@ -22,7 +22,9 @@ public extension ChatListPreviewRow {
 /// Account-scoped presentation cache of the last complete chat list so cold
 /// launches paint real rows before Matrix, `/agents`, and `/apps` answer.
 public struct ChatListSnapshot: Codable, Equatable, Sendable {
-    public static let schemaVersion = 1
+    // Earlier snapshots can contain previews without a plaintext shield check.
+    // Discard them before Home can paint cached text during startup.
+    public static let schemaVersion = 2
 
     public enum Kind: String, Codable, Equatable, Sendable {
         case atum, assistant, app, person, group, invitation

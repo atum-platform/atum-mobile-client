@@ -1,8 +1,7 @@
 import Foundation
 
-/// Account-scoped preview evidence trusting native `RoomListService.latestEvent()`
-/// for ordinary messages and capping local timeline fallback strictly to top-15
-/// visible rooms whose latest event is a suppressed notice or missing preview.
+/// Account-scoped evidence for native room-list updates. Remote previews need
+/// raw extension and, in protected rooms, shield evidence before display.
 public struct RosterPreview: Equatable, Sendable {
     public static let timelineLimit: UInt32 = 20
     public static let subscriptionLimit = 20
@@ -26,7 +25,8 @@ public struct RosterPreview: Equatable, Sendable {
     public static func fallbackRoomIDs(ordered: [String], openRoomID: String?,
                                        pushedRoomIDs: [String] = [],
                                        limit: Int = fallbackLimit) -> [String] {
-        subscriptionRoomIDs(top: pushedRoomIDs + ordered, openRoomID: openRoomID, limit: limit)
+        subscriptionRoomIDs(top: pushedRoomIDs + ordered, openRoomID: openRoomID,
+                            limit: min(limit, fallbackLimit))
     }
 
     public enum State: String, Codable, Equatable, Sendable {
@@ -39,11 +39,14 @@ public struct RosterPreview: Equatable, Sendable {
         public let senderID: String?
         public let backingEventIDs: Set<String>
         public let timestamp: UInt64?
+        public let shieldChecked: Bool?
 
-        public init(senderID: String?, backingEventIDs: Set<String>, timestamp: UInt64? = nil) {
+        public init(senderID: String?, backingEventIDs: Set<String>, timestamp: UInt64? = nil,
+                    shieldChecked: Bool? = nil) {
             self.senderID = senderID
             self.backingEventIDs = backingEventIDs
             self.timestamp = timestamp
+            self.shieldChecked = shieldChecked
         }
     }
 
@@ -51,21 +54,24 @@ public struct RosterPreview: Equatable, Sendable {
         public let preview: RowPreview.LatestEvent
         public let backingEventIDs: Set<String>
         public let isLocalEcho: Bool
+        let shieldChecked: Bool
         public var timestamp: UInt64? { preview.timestamp }
         public var identity: Identity {
-            .init(senderID: preview.senderID, backingEventIDs: backingEventIDs, timestamp: timestamp)
+            .init(senderID: preview.senderID, backingEventIDs: backingEventIDs, timestamp: timestamp,
+                  shieldChecked: shieldChecked ? true : nil)
         }
 
-        public init(_ preview: RowPreview.LatestEvent, backingEventIDs: Set<String> = [], isLocalEcho: Bool = false) {
+        public init(_ preview: RowPreview.LatestEvent, backingEventIDs: Set<String> = [],
+                    isLocalEcho: Bool = false, shieldChecked: Bool = false) {
             self.preview = preview
             self.backingEventIDs = backingEventIDs
             self.isLocalEcho = isLocalEcho
+            self.shieldChecked = shieldChecked
         }
     }
 
-    /// Native `Room.latestEvent()` summary. Ordinary `.msgLike` events are trusted
-    /// directly (`needsFallback == false`); suppressed notices, redactions, greeting
-    /// seeds, and non-own `m.notice` events opt into bounded fallback inspection.
+    /// LatestEventValue lacks event IDs, shields and extension keys. Even a
+    /// normal-looking remote message can carry a hidden voice or learning key.
     public enum NativeSummary: Sendable {
         case awaitingEvent
         case event(RowPreview.LatestEvent.Candidate, needsFallback: Bool)
@@ -77,7 +83,7 @@ public struct RosterPreview: Equatable, Sendable {
         public init(native preview: RowPreview.LatestEvent, local: Bool) {
             self = .event(
                 .init(preview: preview, originalJSON: nil, backingEventIDs: [], isLocalEcho: local),
-                needsFallback: preview.needsRawInspection
+                needsFallback: preview.needsRawInspection || (!local && preview.content != .undecryptable)
             )
         }
 
@@ -98,12 +104,13 @@ public struct RosterPreview: Equatable, Sendable {
     /// timeline so an edit cannot turn a hidden event into a visible preview.
     public static func timelineCandidate(
         preview: RowPreview.LatestEvent, original: String?, latest: String?,
-        backingEventIDs: Set<String>, local: Bool
+        backingEventIDs: Set<String>, local: Bool, shieldChecked: Bool = false
     ) -> RowPreview.LatestEvent.Candidate? {
         if preview.isInvisibleReceipt { return nil }
         guard local || original != nil || latest != nil || preview.content == .undecryptable else { return nil }
         func candidate(_ json: String?) -> RowPreview.LatestEvent.Candidate {
-            .init(preview: preview, originalJSON: json, backingEventIDs: backingEventIDs, isLocalEcho: local)
+            .init(preview: preview, originalJSON: json, backingEventIDs: backingEventIDs,
+                  isLocalEcho: local, shieldChecked: shieldChecked)
         }
         let first = candidate(original ?? latest)
         guard let original, let latest, original != latest, !first.voiceTranscriptHidden else { return first }
@@ -259,11 +266,21 @@ public struct RosterPreview: Equatable, Sendable {
     }
 
     public mutating func resolve(roomID: String, joined: Bool, window: Window = .init(),
-                                 openWindow: Window? = nil, native: NativeSummary? = nil) -> Resolution {
+                                 openWindow: Window? = nil, native: NativeSummary? = nil,
+                                 requiresShield: Bool = false) -> Resolution {
         guard joined else {
             removeRoom(roomID)
             return .init(entry: nil, state: .invalidated, stateWithoutLocalEcho: .invalidated,
                          isRetained: false, needsFallback: false)
+        }
+        // A plain -> encrypted/unknown transition must also invalidate disk
+        // previews. An unresolved row alone allows Home to borrow cached text.
+        if requiresShield && identities[roomID]?.shieldChecked != true {
+            evictRetained(for: roomID)
+        }
+        if native?.preview?.content == .redacted, let identity = identities[roomID],
+           identity.timestamp == nil || identity.timestamp == native?.preview?.timestamp {
+            evictRetained(for: roomID)
         }
         recordRedactions(window.redactedIDs.union(openWindow?.redactedIDs ?? []), in: roomID)
         let redactedIDs = redactions[roomID] ?? []
@@ -279,7 +296,9 @@ public struct RosterPreview: Equatable, Sendable {
             return a
         }
         func visible(_ entry: Entry?) -> Entry? {
-            entry.flatMap { hidden.isDisjoint(with: $0.backingEventIDs) ? $0 : nil }
+            guard let entry, hidden.isDisjoint(with: entry.backingEventIDs),
+                  !requiresShield || entry.shieldChecked else { return nil }
+            return entry
         }
         let rawRemote = latest(visible(roster.remote), visible(open?.remote))
         let rawLocal = latest(visible(roster.localEcho), visible(open?.localEcho))
@@ -297,6 +316,7 @@ public struct RosterPreview: Equatable, Sendable {
         let nativeEntry = nativeCandidate.flatMap { candidate -> Entry? in
             let entry = candidate.entry
             guard !needsFallback, candidate.isDisplayable, !isIgnored(entry),
+                  !requiresShield || entry.shieldChecked || entry.isLocalEcho || entry.preview.content == .undecryptable,
                   entry.backingEventIDs.isDisjoint(with: redactedIDs) else { return nil }
             if entry.backingEventIDs.isEmpty, !entry.isLocalEcho, let identity = identities[roomID],
                identity.senderID == entry.preview.senderID, identity.timestamp == entry.timestamp {
@@ -328,7 +348,8 @@ public struct RosterPreview: Equatable, Sendable {
         if let live {
             // Keep retained preview while a suppressed/notice native event still needs
             // one-shot fallback verification (e.g. voice transcript or cleared working line).
-            let stillNeedsFallback = needsFallback && rawRemote == nil && !reachesStart
+            let verifiedMatch = !live.backingEventIDs.isEmpty && nativeCandidate?.preview == live.preview
+            let stillNeedsFallback = needsFallback && rawRemote == nil && !reachesStart && !verifiedMatch
             return .init(entry: live, state: .resolved, stateWithoutLocalEcho: .resolved,
                          isRetained: live != remote, needsFallback: stillNeedsFallback)
         }

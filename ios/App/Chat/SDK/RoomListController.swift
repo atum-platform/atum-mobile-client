@@ -127,6 +127,7 @@ struct RoomListReadFence<Value> {
     private var pending = [String: UInt64]()
     private(set) var values = [String: Value]()
     var hasPendingReads: Bool { !pending.isEmpty }
+    func isReading(_ roomID: String) -> Bool { pending[roomID] != nil }
 
     mutating func retain(_ roomIDs: Set<String>) {
         pending = pending.filter { roomIDs.contains($0.key) }

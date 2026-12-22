@@ -15,7 +15,7 @@ final class RosterPreviewTests: XCTestCase {
                   backingEventIDs: RosterPreview.backingEventIDs(originalID: id, latestEditJSON: editJSON))
     }
 
-    func testNativeMsgLikeEventsResolveDirectlyWithoutFallbackTimeline() {
+    func testVerifiedNativeSummariesReuseEvidenceWithoutReopeningATimeline() {
         var policy = RosterPreview()
         for (index, content) in [
             RowPreview.Content.text("Hello"), .image, .video, .audio,
@@ -28,7 +28,12 @@ final class RosterPreviewTests: XCTestCase {
             )
             XCTAssertFalse(preview.needsRawInspection)
             let summary = RosterPreview.NativeSummary(native: preview, local: false)
-            XCTAssertFalse(summary.needsFallback)
+            if content != .undecryptable {
+                XCTAssertTrue(summary.needsFallback)
+                XCTAssertTrue(policy.resolve(roomID: room, joined: true, native: summary).needsFallback)
+                let checked = Candidate(preview: preview, originalJSON: "{}", backingEventIDs: ["$event"])
+                _ = policy.resolve(roomID: room, joined: true, window: .init(candidates: [checked]), native: summary)
+            }
             let result = policy.resolve(roomID: room, joined: true, native: summary)
             XCTAssertEqual(result.state, .resolved)
             XCTAssertEqual(result.preview, preview)
@@ -235,7 +240,7 @@ final class RosterPreviewTests: XCTestCase {
         XCTAssertFalse(emote.needsRawInspection)
         var emotePolicy = RosterPreview()
         XCTAssertEqual(emotePolicy.resolve(roomID: room, joined: true,
-                                           native: .init(native: emote, local: false)).preview, emote)
+                                           native: .init(native: emote, local: true)).preview, emote)
     }
 
     func testSubscriptionsAndFallbackRoomIDsAreStrictlyBounded() {
@@ -251,6 +256,7 @@ final class RosterPreviewTests: XCTestCase {
         let top15 = RosterPreview.fallbackRoomIDs(ordered: ordered, openRoomID: nil)
         XCTAssertEqual(top15.count, 15)
         XCTAssertEqual(top15, Array(ordered.prefix(15)))
+        XCTAssertEqual(RosterPreview.fallbackRoomIDs(ordered: ordered, openRoomID: nil, limit: 100), top15)
 
         let prioritized = RosterPreview.fallbackRoomIDs(
             ordered: ordered, openRoomID: "!r40:example.test", pushedRoomIDs: ["!r44:example.test"]
@@ -259,6 +265,47 @@ final class RosterPreviewTests: XCTestCase {
         XCTAssertEqual(Array(prioritized.prefix(2)), ["!r40:example.test", "!r44:example.test"])
         XCTAssertFalse(prioritized.contains("!r15:example.test"))
         XCTAssertEqual(RosterPreview.fallbackRoomIDs(ordered: ordered, openRoomID: nil, limit: 0), [])
+    }
+
+    func testShieldTransitionRejectsUnverifiedNativeAndPreviouslyPlainText() throws {
+        let plain = message("$event", "plain")
+        let native = RosterPreview.NativeSummary(native: plain.preview, local: false)
+        var policy = RosterPreview()
+        policy.restoreStartupEntry(plain.entry, for: room)
+        let protected = policy.resolve(roomID: room, joined: true, window: .init(candidates: [plain]),
+                                       native: native, requiresShield: true)
+        XCTAssertNil(protected.entry)
+        XCTAssertEqual(protected.state, .invalidated)
+        XCTAssertTrue(protected.needsFallback)
+        let verified = try XCTUnwrap(RosterPreview.timelineCandidate(
+            preview: plain.preview, original: "{}", latest: nil,
+            backingEventIDs: ["$event"], local: false, shieldChecked: true))
+        let result = policy.resolve(roomID: room, joined: true, window: .init(candidates: [verified]),
+                                    native: native, requiresShield: true)
+        XCTAssertEqual(result.entry, verified.entry)
+        XCTAssertFalse(policy.resolve(roomID: room, joined: true, native: native, requiresShield: true).needsFallback)
+        policy.recordRedactions(["$event"], in: room)
+        XCTAssertNil(policy.resolve(roomID: room, joined: true, native: native, requiresShield: true).entry)
+    }
+
+    func testOrdinaryLookingRemoteSidecarsNeverPublishBeforeOrAfterInspection() throws {
+        let hidden = [
+            #"{"content":{"msgtype":"m.image","io.atum.voice_transcript":null}}"#,
+            #"{"content":{"msgtype":"m.text","io.atum.work_request":{"intent":"learning"}}}"#
+        ]
+        for raw in hidden {
+            for content in [RowPreview.Content.text("Private"), .image, .sticker, .file(name: "Private")] {
+                var policy = RosterPreview()
+                let preview = RowPreview.LatestEvent(content: content, senderID: assistant, timestamp: 10)
+                let native = RosterPreview.NativeSummary(native: preview, local: false)
+                XCTAssertNil(policy.resolve(roomID: room, joined: true, native: native).entry)
+                let item = try XCTUnwrap(RosterPreview.timelineCandidate(
+                    preview: preview, original: raw, latest: nil, backingEventIDs: ["$hidden"], local: false))
+                XCTAssertNil(policy.resolve(roomID: room, joined: true, window: .init(candidates: [item]),
+                                            native: native).entry)
+                XCTAssertNil(policy.resolve(roomID: room, joined: true, native: native).entry)
+            }
+        }
     }
 
     func testHiddenEditInvalidatesRetainedAndDeactivateClearsEvidence() throws {

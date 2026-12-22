@@ -108,11 +108,7 @@ struct LiveMatrixRoomRow: Equatable, Identifiable, Sendable {
             roomType = previous.roomType
             hasCreateState = true
         }
-        if previous?.isEncrypted == true {
-            isEncrypted = true
-        } else if isEncrypted == nil {
-            isEncrypted = previous?.isEncrypted
-        }
+        if previous?.isEncrypted == true { isEncrypted = true }
         if previous?.isCaptureRoom == true { isCaptureRoom = true }
     }
 }
@@ -260,6 +256,7 @@ enum LiveMatrixSessionError: Equatable, Sendable {
 }
 
 struct LiveMatrixSessionDisplaySnapshot: Equatable, Sendable {
+    let accountID: String
     let rooms: [LiveMatrixRoomRow]
     let previews: RosterPreview
 }
@@ -318,6 +315,7 @@ final class LiveMatrixSession {
     var hasAppleBridge: Bool { appleBridge != nil }
     var hasPendingAppleRequests: Bool { (appleBridge?.pendingRequestCount ?? 0) > 0 }
     private var roomListener: LiveMatrixRoomListListener?
+    @ObservationIgnored private var rosterPhaseToken: LiveScenePhaseRelay.Token?
     @ObservationIgnored private var rosterIgnoredUsers: TypingIgnoredUsers?
     @ObservationIgnored private var rosterPreviews = RosterPreview()
     @ObservationIgnored private var cachedRosterRoomIDs = Set<String>()
@@ -359,7 +357,7 @@ final class LiveMatrixSession {
          cachedRoster: [ChatListSnapshot.Room] = []) {
         self.runtime = runtime
         self.avatarThumbnailScope = avatarThumbnailScope
-        if let displaySnapshot {
+        if let displaySnapshot, displaySnapshot.accountID == runtime.ticket.session.userID {
             rooms = displaySnapshot.rooms
             rosterPreviews = displaySnapshot.previews
         }
@@ -376,7 +374,8 @@ final class LiveMatrixSession {
     }
 
     var displaySnapshot: LiveMatrixSessionDisplaySnapshot {
-        LiveMatrixSessionDisplaySnapshot(rooms: rooms, previews: rosterPreviewEvidence)
+        LiveMatrixSessionDisplaySnapshot(accountID: runtime.ticket.session.userID,
+                                         rooms: rooms, previews: rosterPreviewEvidence)
     }
 
     var rosterPreviewEvidence: RosterPreview { roomListener?.previewSnapshot() ?? rosterPreviews }
@@ -952,6 +951,7 @@ final class LiveMatrixSession {
     }
 
     private func markSessionInvalid() {
+        roomListener?.setSyncRunning(false)
         error = .currentSessionInvalid
         onSessionInvalid?()
     }
@@ -1255,7 +1255,9 @@ final class LiveMatrixSession {
             request.httpBody = body
         }
         let response = try await AtumHTTPTransport.send(
-            request, policy: AtumHTTPRequestPolicy(requestTimeout: timeout, resourceTimeout: timeout))
+            request, policy: AtumHTTPRequestPolicy(requestTimeout: timeout, resourceTimeout: timeout),
+            dispatchGate: { (try? self.runtime.requireCurrent()) != nil })
+        try Task.checkCancellation()
         try runtime.requireCurrent()
         return (response.body, response.status)
     }
@@ -1300,7 +1302,12 @@ final class LiveMatrixSession {
             homeserver: session.homeserverUrl, accessToken: session.accessToken, roomID: scope.roomID,
             body: body, transactionID: transactionID)
         let response = try await AtumHTTPTransport.send(
-            request, policy: AtumHTTPRequestPolicy(requestTimeout: 27, resourceTimeout: 27))
+            request, policy: AtumHTTPRequestPolicy(requestTimeout: 27, resourceTimeout: 27),
+            dispatchGate: {
+                canSend() && (try? self.runtime.requireCurrent()) != nil
+                    && room.membership() == .joined && room.activeMembersCount() == 2
+                    && room.encryptionState() == .notEncrypted
+            })
         try AgentScreenMatrixContinuation.confirm(status: response.status, body: response.body)
     }
 
@@ -1673,6 +1680,7 @@ final class LiveMatrixSession {
         cachedRosterOrder.removeAll()
         confirmedRosterExits.removeAll()
         roomListener?.clearPreviewEvidence()
+        pendingOpenRosterTimeline = nil
         topRosterRoomIDs = []
         openRosterRoomID = nil
         latestRoomPublication = 0
@@ -1709,6 +1717,8 @@ final class LiveMatrixSession {
         roomRosterProvenance = .awaitingCache
         hasCompletedInitialSync = false
         rosterIgnoredUsers = nil
+        if let rosterPhaseToken { LiveScenePhaseRelay.shared.remove(rosterPhaseToken) }
+        rosterPhaseToken = nil
         pendingOpenRosterTimeline = nil
         if let retained = roomListener?.deactivate() { rosterPreviews = retained }
         rosterSubscriptionTask?.cancel()
@@ -1752,6 +1762,9 @@ final class LiveMatrixSession {
                 preferredWatchRoomIDs: topRosterRoomIDs.isEmpty ? cachedRosterOrder : topRosterRoomIDs,
                 openRoomID: openRosterRoomID
             )
+            rosterPhaseToken = LiveScenePhaseRelay.shared.observe { [weak listener] phase in
+                listener?.setBackground(phase == .background)
+            }
             let rememberedIDs = Set(rooms.map(\.roomID)).union(cachedRosterRoomIDs)
             listener.observeCachedRooms(rememberedIDs.compactMap { try? runtime.client.getRoom(roomId: $0) })
             rosterIgnoredUsers = TypingIgnoredUsers(client: runtime.client) { [weak listener] ids in
@@ -2042,9 +2055,9 @@ final class LiveMatrixSession {
         guard self.sessionEpoch == sessionEpoch, syncService != nil, !rosterAuthorizationWithdrawn else { return }
         do {
             try runtime.requireCurrent()
+            roomListener?.setSyncRunning(state == .running)
             switch state {
             case .running:
-                roomListener?.syncResumed()
                 scheduleRosterSubscriptions()
                 if error == .offline || error == .startupFailed {
                     error = nil
@@ -2119,11 +2132,8 @@ final class RoomMembershipLossListener: RoomInfoListener {
     }
 }
 
-/// Element X native `RoomListService` listener. Trusts `Room.latestEvent()`
-/// directly for ordinary `.msgLike` events, caches immutable per-room metadata
-/// across ticks, and runs a strictly bounded top-15 one-shot fallback ONLY when
-/// a room's latest event is a suppressed delivery/voice-transcript notice or
-/// missing preview. Zero background `PreviewWatch` timelines or paginators.
+/// Native room-list diffs drive all reads. Only visible rooms missing verified
+/// preview evidence can borrow a timeline for a single reset.
 private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.atum.live.matrix.room-list-diffs")
     private weak var session: LiveMatrixSession?
@@ -2179,7 +2189,9 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
     private var awaitingPushRead = Set<String>()
     private var pendingFallbacks = Set<String>()
     private var fallbackTasks = [String: Task<Void, Never>]()
-    private var fallbackAttempts = [String: UInt64]()
+    private var eligibleFallbacks = Set<String>()
+    private var inBackground = false
+    private var syncRunning = false
     private var memberRefreshes = Set<String>()
     private var fence = RoomListReadFence<Entry>()
     private var publication: UInt64 = 0
@@ -2379,6 +2391,12 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             guard let room = rooms[id] else { return nil }
             let membership = room.membership()
             let membershipChanged = memberships[id] != membership
+            // Fence a reset from the preceding room revision before starting
+            // a read that may change its membership, encryption or latest event.
+            if let task = fallbackTasks[id] {
+                task.cancel()
+                pendingFallbacks.insert(id)
+            }
             let token = fence.begin(id, invalidateValue: membershipChanged)
             if memberships[id] == .joined && membership != .joined { removedRoomIDs.insert(id) }
             memberships[id] = membership
@@ -2463,12 +2481,18 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         }
     }
 
-    func syncResumed() {
+    func setBackground(_ value: Bool) {
         queue.async { [weak self] in
-            guard let self, self.active, !self.displaySuspended else { return }
-            for (id, result) in self.resolutions where result.needsFallback {
-                self.pendingFallbacks.insert(id)
-            }
+            guard let self, self.active else { return }
+            self.inBackground = value
+            self.reconcileFallbacks()
+        }
+    }
+
+    func setSyncRunning(_ value: Bool) {
+        queue.async { [weak self] in
+            guard let self, self.active else { return }
+            self.syncRunning = value
             self.reconcileFallbacks()
         }
     }
@@ -2491,6 +2515,11 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
     func observeOpenTimeline(roomID: String?, timeline: Timeline?) {
         queue.async { [weak self] in
             guard let self, self.active, !self.displaySuspended else { return }
+            if let old = self.openRoomID {
+                self.fallbackTasks[old]?.cancel()
+                self.pendingFallbacks.insert(old)
+            }
+            if let roomID { self.fallbackTasks[roomID]?.cancel() }
             self.openRoomID = roomID
             self.openTimeline = timeline
             if let roomID, timeline != nil, self.resolutions[roomID]?.needsFallback == true {
@@ -2500,40 +2529,46 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         }
     }
 
-    /// Bounded top-15 one-shot fallback ONLY for rooms whose native `latestEvent`
-    /// is a suppressed delivery/voice-transcript notice, redaction, greeting seed,
-    /// or missing preview. Cancels promptly when rooms leave the bounded set.
+    /// UniFFI may finish after cancellation. A cancelled read owns its slot
+    /// until it returns, including when its room leaves and re-enters the list.
     private func reconcileFallbacks() {
-        guard active, !displaySuspended else { return }
+        guard active, !displaySuspended, !inBackground, syncRunning else {
+            cancelAllFallbacks()
+            return
+        }
         pendingPushes.removeAll { id in
             !awaitingPushRead.contains(id) && resolutions[id]?.needsFallback != true
         }
-        let ordered = preferredWatchRoomIDs + roomIDs + lastRows.map(\.roomID)
-        let allowed = Set(RosterPreview.fallbackRoomIDs(
+        let ordered = preferredWatchRoomIDs + roomIDs
+        let priority = RosterPreview.fallbackRoomIDs(
             ordered: ordered, openRoomID: openRoomID, pushedRoomIDs: pendingPushes
-        ))
+        )
+        let allowed = Set(priority)
+        pendingFallbacks.formUnion(allowed.subtracting(eligibleFallbacks))
+        eligibleFallbacks = allowed
         for (id, task) in fallbackTasks where !allowed.contains(id) || resolutions[id]?.needsFallback != true {
             task.cancel()
-            fallbackTasks[id] = nil
         }
         pendingFallbacks = pendingFallbacks.filter {
             allowed.contains($0) && resolutions[$0]?.needsFallback == true && rooms[$0] != nil
         }
-        while fallbackTasks.count < RosterPreview.startupReadConcurrency,
-              let id = pendingFallbacks.first(where: { fallbackTasks[$0] == nil }) {
+        for id in priority where pendingFallbacks.contains(id) && fallbackTasks[id] == nil {
+            guard fallbackTasks.count < RosterPreview.startupReadConcurrency else { break }
+            // An open chat owns timeline construction, even while attaching.
+            if fence.isReading(id) || (id == openRoomID && openTimeline == nil) { continue }
             pendingFallbacks.remove(id)
-            guard let room = rooms[id], room.membership() == .joined else { continue }
-            let attempt = (fallbackAttempts[id] ?? 0) &+ 1
-            fallbackAttempts[id] = attempt
+            guard let room = rooms[id], room.membership() == .joined,
+                  case let .joined(row, _)? = fence.values[id] else { continue }
             let reusedTimeline = id == openRoomID ? openTimeline : nil
             fallbackTasks[id] = Task.detached(priority: .utility) { [weak self] in
-                let window = await Self.snapshotWindow(room, openTimeline: reusedTimeline)
+                let window = await Self.snapshotWindow(room, openTimeline: reusedTimeline,
+                                                       encrypted: row.isEncrypted)
                 guard let self else { return }
                 self.queue.async {
-                    guard self.active, self.fallbackAttempts[id] == attempt else { return }
                     let cancelled = self.fallbackTasks.removeValue(forKey: id)?.isCancelled != false
                     defer { self.reconcileFallbacks() }
-                    guard !cancelled, let window, self.rooms[id]?.membership() == .joined else { return }
+                    guard self.active, !cancelled, !self.pendingFallbacks.contains(id),
+                          let window, self.rooms[id]?.membership() == .joined else { return }
                     self.resolvePreview(for: id, snapshot: window)
                     self.publish()
                 }
@@ -2543,12 +2578,12 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
 
     private func cancelAllFallbacks() {
         pendingFallbacks.removeAll()
+        eligibleFallbacks.removeAll()
         for task in fallbackTasks.values { task.cancel() }
-        fallbackTasks.removeAll()
-        fallbackAttempts.removeAll()
     }
 
-    private static func snapshotWindow(_ room: Room, openTimeline: Timeline?) async -> RosterPreview.Window? {
+    private static func snapshotWindow(_ room: Room, openTimeline: Timeline?,
+                                       encrypted: Bool?) async -> RosterPreview.Window? {
         guard !Task.isCancelled, room.membership() == .joined else { return nil }
         let timeline: Timeline?
         if let openTimeline {
@@ -2558,20 +2593,21 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         }
         guard !Task.isCancelled, let timeline,
               let items = await RosterTimelineSnapshot.read(timeline), !Task.isCancelled else { return nil }
-        return rosterPreview(from: items)
+        return rosterPreview(from: items, encrypted: encrypted == false ? Self.encrypted(room.encryptionState()) : encrypted)
     }
 
     private func resolvePreview(for id: String, snapshot: RosterPreview.Window? = nil) {
         guard let room = rooms[id], case let .joined(value, native)? = fence.values[id] else { return }
         guard room.membership() == .joined else { removePreview(for: id); return }
-        var result = previews.resolve(roomID: id, joined: true, window: snapshot ?? .init(), native: native)
+        var result = previews.resolve(roomID: id, joined: true, window: snapshot ?? .init(),
+                                      native: native, requiresShield: value.isEncrypted != false)
         if let snapshot { result.suppressedUnread = snapshot.suppressedUnread(value.unreadCount) }
         resolutions[id] = result
         if snapshot == nil, result.needsFallback {
             pendingFallbacks.insert(id)
         } else if !result.needsFallback {
             pendingFallbacks.remove(id)
-            fallbackTasks.removeValue(forKey: id)?.cancel()
+            fallbackTasks[id]?.cancel()
         }
     }
 
@@ -2582,8 +2618,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         pendingPushes.removeAll { $0 == id }
         awaitingPushRead.remove(id)
         pendingFallbacks.remove(id)
-        fallbackTasks.removeValue(forKey: id)?.cancel()
-        fallbackAttempts[id] = nil
+        fallbackTasks[id]?.cancel()
         memberRefreshes.remove(id)
         resolutions[id] = nil
         if openRoomID == id {
@@ -2696,7 +2731,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             let native = nativeSummary(await latest)
             var row = await Self.row(from: room, info: info)
             var policy = sharedPolicy
-            let initial = policy.resolve(roomID: info.id, joined: true, native: native)
+            let initial = policy.resolve(roomID: info.id, joined: true, native: native,
+                                         requiresShield: row.isEncrypted != false)
             row.applyRosterPreview(initial)
             guard room.membership() == .joined, !Task.isCancelled else { return nil }
             return (row, initial.entry)
@@ -2738,7 +2774,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         async let captureMarker = hasCachedCapture
             ? true
             : (info.activeMembersCount <= 1 ? LiveMatrixSession.hasCaptureRoomMarker(from: room) : false)
-        async let botData = info.activeMembersCount <= 2 ? appBotAccountData(from: room) : (nil, nil)
+        async let botData: (hiddenAt: UInt64?, move: MobileLegacyAppBotMove?) =
+            info.activeMembersCount <= 2 ? appBotAccountData(from: room) : (nil, nil)
         async let privateTitleData = try? await room.accountDataRaw(eventType: ChatPrivateTitle.eventType)
         async let tagData = info.isFavourite ? (try? await room.accountDataRaw(eventType: "m.tag")) : nil
 
@@ -2764,9 +2801,14 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                                                         memberCount: info.activeMembersCount)
         }
         let profiles = members ?? []
-        let liveEncrypted = Self.encrypted(info.encryptionState)
-        let effectiveEncrypted: Bool? = (metadata?.confirmedEncrypted == true || liveEncrypted == true)
-            ? true : liveEncrypted
+        // An encryption state event may have arrived during the member read.
+        let latestEncryption = room.encryptionState()
+        let effectiveEncrypted: Bool?
+        if metadata?.confirmedEncrypted == true || info.encryptionState == .encrypted || latestEncryption == .encrypted {
+            effectiveEncrypted = true
+        } else {
+            effectiveEncrypted = info.encryptionState == .notEncrypted && latestEncryption == .notEncrypted ? false : nil
+        }
         var row = LiveMatrixRoomRow(
             roomID: info.id, displayName: name, avatarURL: info.avatarUrl,
             heroAvatarURL: heroAvatarURL(from: info, ownUserID: ownUserID, members: profiles),
@@ -2873,7 +2915,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         }
     }
 
-    nonisolated fileprivate static func rosterPreview(from items: [TimelineItem],
+    nonisolated fileprivate static func rosterPreview(from items: [TimelineItem], encrypted: Bool?,
                                                       hitStart: Bool = false) -> RosterPreview.Window {
         var reachesStart = hitStart
         var redactedIDs = Set<String>()
@@ -2886,7 +2928,11 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 redactedIDs.insert(target)
             }
             guard case let .msgLike(message) = event.content else { continue }
-            if case .redacted = message.kind {
+            if encrypted != false, case .red(code: .sentInClear) = event.lazyProvider.getShields(strict: false),
+               !MobilePlaintextEventPolicy.shows(roomEncrypted: encrypted, sentInClear: true) {
+                // Invalidate an earlier unshielded version as well as skipping the body.
+                if let id = rosterEventID(event) { redactedIDs.insert(id) }
+            } else if case .redacted = message.kind {
                 redactedIDs.formUnion(RosterPreview.backingEventIDs(originalID: rosterEventID(event), latestEditJSON: nil))
             } else {
                 events.append(event)
@@ -2912,7 +2958,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 original: debug.originalJson, latest: event.lazyProvider.latestJson(),
                 backingEventIDs: RosterPreview.backingEventIDs(originalID: rosterEventID(event),
                                                                latestEditJSON: edited ? debug.latestEditJson : nil),
-                local: !event.isRemote
+                local: !event.isRemote, shieldChecked: encrypted != false
             )
         }
     }
@@ -2974,8 +3020,12 @@ private final class RosterTimelineSnapshot: TimelineListener {
     static func read(_ timeline: Timeline) async -> [TimelineItem]? {
         let (stream, continuation) = AsyncStream<[TimelineItem]>.makeStream()
         let handle = await timeline.addListener(listener: RosterTimelineSnapshot(continuation: continuation))
-        defer { handle.cancel() }
-        continuation.finish()
+        // The initial reset can arrive just after addListener returns.
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(2))
+            continuation.finish()
+        }
+        defer { timeout.cancel(); continuation.finish(); handle.cancel() }
         return await stream.first(where: { _ in true })
     }
 

@@ -52,8 +52,9 @@ public enum RowPreview {
 
             public init(preview: LatestEvent, redactedJSON: String?, fallbackNotice: Bool = false,
                         workProtocolHidden: Bool = false, voiceTranscriptHidden: Bool = false,
-                        backingEventIDs: Set<String> = [], isLocalEcho: Bool = false) {
-                entry = .init(preview, backingEventIDs: backingEventIDs, isLocalEcho: isLocalEcho)
+                        backingEventIDs: Set<String> = [], isLocalEcho: Bool = false, shieldChecked: Bool = false) {
+                entry = .init(preview, backingEventIDs: backingEventIDs, isLocalEcho: isLocalEcho,
+                              shieldChecked: shieldChecked)
                 self.redactedJSON = redactedJSON
                 self.fallbackNotice = fallbackNotice
                 self.workProtocolHidden = workProtocolHidden
@@ -62,7 +63,7 @@ public enum RowPreview {
             }
 
             public init(preview: LatestEvent, originalJSON: String?, backingEventIDs: Set<String>,
-                        isLocalEcho: Bool = false) {
+                        isLocalEcho: Bool = false, shieldChecked: Bool = false) {
                 self.init(
                     preview: preview,
                     redactedJSON: preview.content == .redacted ? originalJSON : nil,
@@ -74,7 +75,7 @@ public enum RowPreview {
                         || WorkProtocolFilter.isHiddenFirstRunGreetingSeed(json: originalJSON, isOwn: preview.isOwn),
                     voiceTranscriptHidden: WorkProtocolFilter.isHiddenVoiceTranscriptEvent(json: originalJSON),
                     backingEventIDs: backingEventIDs,
-                    isLocalEcho: isLocalEcho
+                    isLocalEcho: isLocalEcho, shieldChecked: shieldChecked
                 )
             }
 
@@ -132,13 +133,13 @@ public enum RowPreview {
         /// True when `Room.latestEvent()` needs bounded local timeline fallback
         /// (suppressed delivery/voice-transcript/protocol notices, invisible
         /// receipts, redactions, greeting seeds, or missing previews).
-        public var needsRawInspection: Bool { !isDisplayable || isInvisibleReceipt || (isNotice && !isOwn) }
+        public var needsRawInspection: Bool { !isDisplayable || isNotice }
 
         var isDisplayable: Bool {
             switch content {
             case .none, .redacted: return false
             case let .text(body):
-                return !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                return !isInvisibleReceipt && !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && !RowPreview.suppressesPreview(body: body, isOwn: isOwn, isNotice: isNotice)
                     && !isHiddenFirstRunGreetingSeed
             default: return true

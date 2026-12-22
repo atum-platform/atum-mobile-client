@@ -78,6 +78,14 @@ final class ChatListSnapshotTests: XCTestCase {
                      "another sign-in must never read a previous account's rows")
     }
 
+    func testLegacyUnshieldedSnapshotCannotPaintBeforeRoomInfoArrives() throws {
+        try store.save(accountID: "owner", rooms: [row("!room:test", preview: "unverified")])
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [String: Any])
+        json["schemaVersion"] = 1
+        try JSONSerialization.data(withJSONObject: json).write(to: store.fileURL)
+        XCTAssertNil(store.load(accountID: "owner"))
+    }
+
     func testStaleAndCorruptSnapshotsAreAbsent() throws {
         try store.save(accountID: "@owner:atum.test", rooms: [row("a")],
                        savedAt: Date(timeIntervalSince1970: 1_000))
