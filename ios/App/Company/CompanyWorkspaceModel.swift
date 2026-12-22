@@ -711,7 +711,7 @@ final class CompanyWorkspaceModel {
                 hideForDowngrade()
                 return nil
             case let .v1_1(value):
-                guard value.members.first(where: \.isSelf)?.state == .active else {
+                guard value.company.id == id, value.members.first(where: \.isSelf)?.state == .active else {
                     revokeMembership(id)
                     return nil
                 }

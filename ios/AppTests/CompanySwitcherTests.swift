@@ -790,7 +790,9 @@ final class CompanySwitcherTests: XCTestCase {
         await model.refresh()
         XCTAssertEqual(model.phase, .hidden)
         XCTAssertTrue(model.retainedCompanyIDs.isEmpty)
-        XCTAssertTrue(model.isWithheldTeamSpaceRoom(roomA))
+        guard case .company = model.roomClassification(roomA) else {
+            return XCTFail("v1 downgrade must preserve validated company room classification")
+        }
     }
 
     @MainActor
