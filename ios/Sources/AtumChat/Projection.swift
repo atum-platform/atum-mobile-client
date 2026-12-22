@@ -1,23 +1,11 @@
 import Foundation
 
-/// Which SDK virtual items the projection shows and which S1 rules it runs.
-/// S1a hides all three virtual items (§2.3 rule 4); S1 shows day dividers
-/// (B14), the read marker (B15) and the start header (B5), and adds the S1
-/// rules below. The S1 fields default to off, so an S1a call is unchanged.
 public struct ProjectionOptions: Equatable, Sendable {
     public var showsDayDividers: Bool
     public var showsReadMarker: Bool
     public var showsTimelineStart: Bool
-    /// B7 in S1: "Đã xem" (the readers' faces) on each message of mine a
-    /// receipt names (`Delivery.marks(for:context:)`); no Sent tick (desktop
-    /// #89). Off: the S1a clock and warning only.
     public var marksSeen: Bool
-    /// B16 in S1: the sender line only at the start of a run (5-minute gap,
-    /// day boundary, divider; `Grouping`). Off: the S1a rule, a sender line
-    /// wherever the sender changes.
     public var groupsRuns: Bool
-    /// B10: the no-answer line after this many seconds; nil turns it off.
-    /// The projection needs `now` for it.
     public var noAnswerAfter: TimeInterval?
 
     public init(showsDayDividers: Bool, showsReadMarker: Bool, showsTimelineStart: Bool,
@@ -31,52 +19,25 @@ public struct ProjectionOptions: Equatable, Sendable {
         self.noAnswerAfter = noAnswerAfter
     }
 
-    /// The demo build: no virtual items at all.
     public static let s1a = ProjectionOptions(showsDayDividers: false, showsReadMarker: false,
                                               showsTimelineStart: false)
 
-    /// The first build (S1): every virtual item, Seen, runs, and the
-    /// 2-minute no-answer line in assistant rooms.
     public static let s1 = ProjectionOptions(showsDayDividers: true, showsReadMarker: true,
                                              showsTimelineStart: true, marksSeen: true,
                                              groupsRuns: true, noAnswerAfter: Delivery.noAnswerAfter)
 }
 
-/// One display row: a buffer item (or a synthetic row) plus what the
-/// projection decided about it. `Equatable`, so SwiftUI skips unchanged rows.
 public struct ChatRow: Identifiable, Equatable, Hashable, Sendable {
     public var item: ChatItem
-    /// B16: the sender's name above this row. The view reads this flag: with
-    /// `ProjectionOptions.groupsRuns` (S1) it is `grouping.showsSender`, at
-    /// the start of a run; without, wherever the sender changes (S1a).
     public var showsSender: Bool
-    /// B21: whether this row draws a quote of what it replies to, judged
-    /// after hiding (desktop's rule). The quote view reads it.
     public var showsQuote: Bool
     public var delivery: DeliveryMark
-    /// The newest event row (accessibility ID `row.latest`).
     public var isLatest: Bool
-    /// B10: the quiet no-answer line (copy key `phone.noAnswer`) under my
-    /// newest message in my assistant's chat after two minutes with no
-    /// answer, while no one is typing. A flag of its own, not a
-    /// `DeliveryMark`, because it shows together with that message's
-    /// time or "Đã xem".
     public var showsNoAnswer: Bool
-    /// B16: run position (corner shape, spacing), the run time and the edit
-    /// mark under this row (TL-4, TL-5). `.none` for rows that
-    /// are not bubbles and for a projection that has not laid out runs.
     public var grouping: RowGrouping
-    /// B21: what the quote view draws, for a row that replies to an event
-    /// (contract amendment, S1 day 1). Nil when the row replies to nothing
-    /// or the source has no details yet.
     public var replyDetails: ChatReplyDetails?
-    /// §9.1 Seen: who read this message of mine, in receipt order, with the
-    /// profile their messages carry (`Delivery.readers`). Set with a `.seen`
-    /// mark; empty otherwise.
     public var readers: [ChatReader]
-    /// Live SDK identities in typing order. Names and avatars are display-safe.
     public var typingParticipants: [TypingParticipant]
-    /// A working line may stay visible during a retry with its dots hidden.
     public var showsTypingDots: Bool
 
     public var typingAccessibilityLine: TypingLine {
@@ -109,13 +70,9 @@ public struct ChatRow: Identifiable, Equatable, Hashable, Sendable {
     }
 
     public var id: String { item.id }
-
     public var accessibilityID: String { AccessibilityID.row(self) }
 }
 
-/// What the store publishes to the view in one step (plan §2.3 data flow).
-/// `generation` lets the main actor drop a snapshot that a newer timeline
-/// (a reopen or a renewed session) has already replaced.
 public struct Snapshot: Equatable, Sendable {
     public var rows: [ChatRow]
     public var change: SnapshotChange
@@ -130,11 +87,7 @@ public struct Snapshot: Equatable, Sendable {
     public static let empty = Snapshot(rows: [], change: .reset, generation: 0)
 }
 
-/// Buffer → display rows (plan §2.3 rule 4). A full pass over plain values:
-/// cheap at these sizes and simpler than tracking touched indices.
 public enum Projection {
-    /// IDs of the synthetic rows. They cannot collide with SDK unique IDs,
-    /// which never carry the `atum.` prefix.
     public static let typingRowID = "atum.typing"
     public static let loadingEarlierRowID = "atum.loading-earlier"
 
@@ -152,19 +105,6 @@ public enum Projection {
                  change: change, generation: generation)
     }
 
-    /// - Hidden: transient working-line events; a day divider whose day has
-    ///   no visible event row (B14); the read marker when it would be the
-    ///   last row (B15); virtual items `options` turns off; room-state
-    ///   events, always; a second item with an ID already shown.
-    /// - Added: the loading row (first) and one typing/working footer (last).
-    /// - Per row: the sender line (B16: on a sender change in S1a, at the
-    ///   start of a run with `groupsRuns`), the quote flag judged after hiding
-    ///   (B21), the delivery mark (B7: S1a, or Seen with `marksSeen`;
-    ///   no Sent tick, desktop #89), the no-answer flag (B10, with `noAnswerAfter`
-    ///   and `now`), the run layout (B16, `ChatRow.grouping`, always) and the
-    ///   quote details (B21, `ChatRow.replyDetails`, from `replyDetails` by
-    ///   item ID).
-    /// `typingNames` and participants are prepared by the room observer.
     public static func rows(_ items: [ChatItem], context: RoomContext, typingNames: [String] = [],
                             typingParticipants: [TypingParticipant] = [],
                             isLoadingEarlier: Bool = false,
@@ -183,11 +123,7 @@ public enum Projection {
                                           isLoadingEarlier: Bool, replyDetails: [String: ChatReplyDetails],
                                           options: ProjectionOptions, now: Date?, calendar: Calendar,
                                           settledSchedules: Set<ChatScheduleExecution> = [])
-        -> (rows: [ChatRow], scheduleExpires: Date?) {
-        // agent-turns/1.4 A7: an agent's working line lives only while its
-        // turn works, and a redacted agent message shows nothing. Both rules
-        // run before answer detection, so a hidden line never is the newest
-        // thing the agent said.
+        -> (rows: [ChatRow], scheduleExpires: Date?, profiles: [String: ChatReader], hadDuplicates: Bool) {
         let companyAgent = context.activeCompanyBinding?.agentUserID
         let agents = context.companyView ? Set([companyAgent].compactMap { $0 }) : context.transientAgentUserIDs
         let shownItems = TransientLines.visibleItems(items, agents: agents, now: now,
@@ -199,16 +135,10 @@ public enum Projection {
                 && (context.workingLineSenderID == nil || item.sender == context.workingLineSenderID)
                 && item.threadRoot == nil
         }
-        // agent-turns/1.7: a fallback notice is never a row; it marks the
-        // answer it replies to (desktop `matrixFoldSubscriptionFallbacks`).
-        // Folded after the filter so the notice's event ID lands on a row that
-        // stays, for the read receipt (`ChatItem.foldedNoticeEventID`).
         var visible = shownItems
         visible.removeAll { item in
             if item.isSuppressedVoiceTranscript || item.voiceTranscriptNotice != nil { return false }
             if context.showsGroupThreads, item.isGroupThreadReply { return true }
-            // Every transient event leaves the transcript, including older live
-            // lines from legacy publishers. Only the selected line feeds the footer.
             if TransientLines.isTransientLine(item, agents: agents) { return true }
             switch item.kind {
             case .dayDivider: return !options.showsDayDividers
@@ -220,23 +150,18 @@ public enum Projection {
         }
         visible = VoiceTranscriptContract.fold(visible, allBufferItems: shownItems)
         visible = ChatSubscriptionFallback.fold(visible)
-        // Two items can share a display ID for a moment (an echo and its
-        // remote copy, or two dividers of one day while the SDK moves them;
-        // `DisplayIdentityTable`): the first stays, so a view never sees one
-        // ID twice.
         var seenIDs = Set<String>()
-        visible.removeAll { !seenIDs.insert($0.id).inserted }
-        // B14: a day whose rows are all hidden (room creation, name, power
-        // levels, encryption) shows no divider of its own.
+        var hadDuplicates = false
+        visible.removeAll {
+            if seenIDs.insert($0.id).inserted { return false }
+            hadDuplicates = true
+            return true
+        }
         if options.showsDayDividers { visible = dropEmptyDays(visible) }
-        // B15: a read marker with nothing after it is noise.
         if case .readMarker? = visible.last?.kind { visible.removeLast() }
 
         let latestIndex = visible.lastIndex(where: { $0.kind.isEventContent })
-        // B7 and B10 read the whole buffer: receipts on hidden rows count.
         let marks = options.marksSeen ? Delivery.marks(for: items, context: context) : nil
-        // B10: a real typing signal is the room saying an answer is coming;
-        // the quiet line waits until it ends, never sits beside the dots.
         let personalAssistant = context.kind == .assistant && !context.companyView
         let retryActive: Bool = if let latestIndex, visible[latestIndex].isOwn,
                                    case .failed = visible[latestIndex].delivery { true } else { false }
@@ -252,11 +177,8 @@ public enum Projection {
         if isLoadingEarlier {
             rows.append(ChatRow(item: ChatItem(id: loadingEarlierRowID, kind: .loadingEarlier)))
         }
-        // The sender line restarts after a day divider; quotes look at the
-        // previous event row and ignore virtual rows, as desktop's entries do.
         var previousForSender: ChatItem?
         var previousForQuote: ChatItem?
-        // Built on the first Seen row only, then shared by every other one.
         var profileIndex: [String: ChatReader]?
         func senderProfileIndex() -> [String: ChatReader] {
             if let profileIndex { return profileIndex }
@@ -291,8 +213,6 @@ public enum Projection {
                                 readers: readers))
             previousForQuote = item
         }
-        // Desktop's loadingIndicator: one stable synthetic row, never the
-        // progress event itself (no quote, delivery, or edited mark).
         let showsDots = !retryActive && noAnswerID == nil
         if context.isJoined, working != nil || (hasActivity && showsDots) {
             let participants = showsDots ? typingParticipants : []
@@ -306,8 +226,6 @@ public enum Projection {
                     if working.eventID?.hasPrefix("$") != true || working.sender != context.workingLineSenderID {
                         footer.progress?.schedule = nil
                     } else {
-                        // Stop uses this event time to distinguish newly
-                        // finished replies from older history loaded later.
                         footer.timestamp = working.timestamp
                     }
                 case .sending, .failed:
@@ -317,13 +235,11 @@ public enum Projection {
             rows.append(ChatRow(item: footer, typingParticipants: participants, showsTypingDots: showsDots))
         }
         return (Grouping.apply(to: rows, context: context, groupsRuns: options.groupsRuns, calendar: calendar),
-                working.flatMap(TransientLines.scheduleExpiry))
+                working.flatMap(TransientLines.scheduleExpiry),
+                profileIndex ?? Delivery.senderProfiles(items),
+                hadDuplicates)
     }
 
-    /// B21, desktop's rule (`D194: apps/desktop/src/matrix/app.tsx:498-505`):
-    /// a reply shows its quote unless it sits directly under the event it
-    /// answers and comes from the room's agent or bot (or carries a result).
-    /// Thread messages always quote. Deleted and undecryptable rows never do.
     static func showsQuote(_ item: ChatItem, previous: ChatItem?, context: RoomContext) -> Bool {
         guard let replyTo = item.replyTo else { return false }
         switch item.kind {
@@ -337,8 +253,6 @@ public enum Projection {
         return !consecutiveReply || item.threadRoot != nil || (!fromAgent && item.resultFor == nil)
     }
 
-    /// Drops each day divider with no event row before the next divider or
-    /// the end. Read markers and the start item do not make a day visible.
     private static func dropEmptyDays(_ items: [ChatItem]) -> [ChatItem] {
         var emptyDividers = IndexSet()
         var dayHasEvent = false
@@ -355,52 +269,53 @@ public enum Projection {
     }
 }
 
-/// What one projection pass publishes (plan §2.3 data flow): the snapshot
-/// (run layout and quote details are on its rows) and when to project again.
 public struct ProjectedTimeline: Equatable, Sendable {
     public var snapshot: Snapshot
-    /// When the no-answer flag (B10) next changes on its own. The store
-    /// re-projects at that time; nil when nothing is waiting.
     public var nextNoAnswerChange: Date?
-    /// Grows with every pass of one projector, so the main actor can drop a
-    /// pass that arrives after a newer one.
     public var sequence: UInt64
-    /// The items the source sent a new value for in this pass (inserted or
-    /// set by its batch, `ChatDiff.carriedItems`), even when the value equals
-    /// the old one. Empty for passes no batch caused (typing, the loading
-    /// row, the clock). The core reads it as "the source's next state" for a
-    /// send it shows as retrying (U5, coordinator decision 9).
     public var touchedItemIDs: Set<String>
+    /// Non-nil when the pass updated only these existing row IDs in place (row order unchanged).
+    public var changedRowIDs: Set<String>?
 
     public init(snapshot: Snapshot, nextNoAnswerChange: Date?, sequence: UInt64,
-                touchedItemIDs: Set<String> = []) {
+                touchedItemIDs: Set<String> = [], changedRowIDs: Set<String>? = nil) {
         self.snapshot = snapshot
         self.nextNoAnswerChange = nextNoAnswerChange
         self.sequence = sequence
         self.touchedItemIDs = touchedItemIDs
+        self.changedRowIDs = changedRowIDs
     }
 }
 
-/// The projector of one open timeline (plan §2.3): the buffer, the inputs
-/// that are not diffs, and the generation of the timeline it belongs to.
-/// One per `TimelineController`, owned by its projector task off the main
-/// actor. It applies every batch verbatim and re-projects after a non-diff
-/// input changes (typing names, the loading row, the clock).
+/// Incremental projector of one open timeline: applies hot-path `.set` and `.pushBack`
+/// diffs in O(1) with neighbor-only `Grouping` and falls back to full projection on
+/// structural or folding-sensitive batches.
 public struct TimelineProjector: Sendable {
     public private(set) var buffer = TimelineBuffer()
     private var companyTurns = CompanyTurnMemory()
     public let generation: UInt64
-    public var context: RoomContext
-    public var options: ProjectionOptions
-    public var calendar: Calendar
+    public var context: RoomContext {
+        didSet { if oldValue != context { invalidateCache() } }
+    }
+    public var options: ProjectionOptions {
+        didSet { if oldValue != options { invalidateCache() } }
+    }
+    public var calendar: Calendar {
+        didSet { if oldValue != calendar { invalidateCache() } }
+    }
     public var typingNames: [String] = []
     public var typingParticipants: [TypingParticipant] = []
     public var settledSchedules = Set<ChatScheduleExecution>()
     public var isLoadingEarlier = false
-    /// B21 quote details by item ID, from the source's batches
-    /// (`ChatTimelineBatch.replyDetails`).
     public var replyDetails = [String: ChatReplyDetails]()
     public private(set) var sequence: UInt64 = 0
+
+    private var cachedRows = [ChatRow]()
+    private var rowIndexByID = [String: Int]()
+    private var cachedProfiles = [String: ChatReader]()
+    private var cachedRefresh: Date?
+    private var hadDuplicates = false
+    private var hasCache = false
 
     public init(generation: UInt64, context: RoomContext, options: ProjectionOptions = .s1,
                 calendar: Calendar = .current) {
@@ -410,21 +325,22 @@ public struct TimelineProjector: Sendable {
         self.calendar = calendar
     }
 
-    /// Applies one SDK batch. On an out-of-range index the buffer is left as
-    /// it was and the error is thrown: the caller rebuilds the timeline.
     public mutating func apply(_ diffs: [ChatDiff], now: Date) throws -> ProjectedTimeline {
+        if hasCache, !hadDuplicates, diffs.count == 1, cachedRefresh.map({ now < $0 }) ?? true {
+            if let incremental = try applyIncremental(diffs[0], now: now) {
+                return incremental
+            }
+        }
         let change = try buffer.apply(diffs, hidesGroupThreadReplies: context.showsGroupThreads)
         var projected = project(change: change, now: now)
         projected.touchedItemIDs = Set(diffs.lazy.flatMap(\.carriedItems).map(\.id))
         return projected
     }
 
-    /// One pass over the current buffer. `change` describes what the buffer
-    /// did since the last pass (`.inPlace` for typing, loading and the clock).
     public mutating func project(change: SnapshotChange = .inPlace, now: Date) -> ProjectedTimeline {
         sequence &+= 1
         let company = companyTurns.prepare(buffer.items, context: context, now: now)
-        let (rows, scheduleExpires) = Projection.projectedRows(
+        let (rows, scheduleExpires, profiles, duplicates) = Projection.projectedRows(
             company.items, context: context, typingNames: typingNames, typingParticipants: typingParticipants,
             isLoadingEarlier: isLoadingEarlier,
             replyDetails: replyDetails, options: options, now: now, calendar: calendar,
@@ -436,7 +352,202 @@ public struct TimelineProjector: Sendable {
             nil
         }
         let refresh = [deadline, company.expires, scheduleExpires].compactMap { $0 }.min()
+        cachedRows = rows
+        cachedProfiles = profiles
+        cachedRefresh = refresh
+        hadDuplicates = duplicates
+        hasCache = true
+        rowIndexByID = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
         return ProjectedTimeline(snapshot: Snapshot(rows: rows, change: change, generation: generation),
                                  nextNoAnswerChange: refresh, sequence: sequence)
+    }
+
+    private mutating func invalidateCache() {
+        hasCache = false
+        rowIndexByID.removeAll(keepingCapacity: false)
+    }
+
+    private mutating func applyIncremental(_ diff: ChatDiff, now: Date) throws -> ProjectedTimeline? {
+        let companyAgent = context.activeCompanyBinding?.agentUserID
+        let agents = context.companyView ? Set([companyAgent].compactMap { $0 }) : context.transientAgentUserIDs
+        switch diff {
+        case let .set(bufIndex, newItem):
+            guard buffer.items.indices.contains(bufIndex) else {
+                throw TimelineReducerError.indexOutOfRange(diffIndex: 0)
+            }
+            let oldItem = buffer.items[bufIndex]
+            guard oldItem.id == newItem.id,
+                  let rowIdx = rowIndexByID[newItem.id],
+                  cachedRows.indices.contains(rowIdx),
+                  cachedRows[rowIdx].id == newItem.id,
+                  isIncrementalSimpleEvent(oldItem, agents: agents),
+                  isIncrementalSimpleEvent(newItem, agents: agents),
+                  oldItem.sender == newItem.sender,
+                  oldItem.isOwn == newItem.isOwn,
+                  oldItem.threadRoot == newItem.threadRoot,
+                  oldItem.timestamp == newItem.timestamp,
+                  oldItem.senderName == newItem.senderName,
+                  oldItem.senderAvatarURI == newItem.senderAvatarURI,
+                  cachedRows[rowIdx].item.foldedNoticeEventID == nil,
+                  cachedRows[rowIdx].item.voiceTranscript == nil,
+                  cachedRows[rowIdx].item.subscriptionFallback == nil else {
+                return nil
+            }
+            if context.kind == .assistant, !context.companyView, options.noAnswerAfter != nil,
+               oldItem.delivery != newItem.delivery || oldItem.kind != newItem.kind {
+                return nil
+            }
+            _ = try buffer.apply([diff], hidesGroupThreadReplies: context.showsGroupThreads)
+            let delivery = deliveryMark(for: newItem)
+            let readers = deliveryReaders(for: newItem, delivery: delivery)
+            var row = cachedRows[rowIdx]
+            row.item = newItem
+            row.delivery = delivery
+            row.readers = readers
+            row.replyDetails = newItem.replyTo == nil ? nil : replyDetails[newItem.id]
+            row.showsQuote = Projection.showsQuote(newItem, previous: previousEventItem(before: rowIdx), context: context)
+            if !options.groupsRuns {
+                row.showsSender = showsSenderUnGrouped(newItem, at: rowIdx)
+            }
+            cachedRows[rowIdx] = row
+            var changedIDs: Set<String> = [newItem.id]
+            for idx in Grouping.updateNeighbors(in: &cachedRows, around: rowIdx, context: context,
+                                                groupsRuns: options.groupsRuns, calendar: calendar) {
+                changedIDs.insert(cachedRows[idx].id)
+            }
+            if oldItem.eventID != newItem.eventID, let nextIdx = nextEventRowIndex(after: rowIdx) {
+                let updated = Projection.showsQuote(cachedRows[nextIdx].item, previous: newItem, context: context)
+                if cachedRows[nextIdx].showsQuote != updated {
+                    cachedRows[nextIdx].showsQuote = updated
+                    changedIDs.insert(cachedRows[nextIdx].id)
+                }
+            }
+            sequence &+= 1
+            return ProjectedTimeline(
+                snapshot: Snapshot(rows: cachedRows, change: .inPlace, generation: generation),
+                nextNoAnswerChange: cachedRefresh,
+                sequence: sequence,
+                touchedItemIDs: [newItem.id],
+                changedRowIDs: changedIDs
+            )
+
+        case let .pushBack(newItem):
+            guard rowIndexByID[newItem.id] == nil,
+                  !(context.kind == .assistant && !context.companyView && options.noAnswerAfter != nil),
+                  cachedRows.last?.id != Projection.typingRowID,
+                  cachedRows.last?.item.kind != .readMarker,
+                  newItem.kind != .notice,
+                  isIncrementalSimpleEvent(newItem, agents: agents),
+                  profileMatchesCache(newItem) else {
+                return nil
+            }
+            let change = try buffer.apply([diff], hidesGroupThreadReplies: context.showsGroupThreads)
+            if let prevLatest = previousEventRowIndex(before: cachedRows.count) {
+                cachedRows[prevLatest].isLatest = false
+            }
+            let prevForQuote = previousEventItem(before: cachedRows.count)
+            let delivery = deliveryMark(for: newItem)
+            let readers = deliveryReaders(for: newItem, delivery: delivery)
+            let newIndex = cachedRows.count
+            let newRow = ChatRow(
+                item: newItem,
+                showsSender: options.groupsRuns ? false : showsSenderUnGrouped(newItem, at: newIndex),
+                showsQuote: Projection.showsQuote(newItem, previous: prevForQuote, context: context),
+                delivery: delivery,
+                isLatest: true,
+                showsNoAnswer: false,
+                replyDetails: newItem.replyTo == nil ? nil : replyDetails[newItem.id],
+                readers: readers
+            )
+            cachedRows.append(newRow)
+            rowIndexByID[newItem.id] = newIndex
+            Grouping.updateNeighbors(in: &cachedRows, around: newIndex, context: context,
+                                     groupsRuns: options.groupsRuns, calendar: calendar)
+            sequence &+= 1
+            return ProjectedTimeline(
+                snapshot: Snapshot(rows: cachedRows, change: change, generation: generation),
+                nextNoAnswerChange: cachedRefresh,
+                sequence: sequence,
+                touchedItemIDs: [newItem.id]
+            )
+
+        default:
+            return nil
+        }
+    }
+
+    private func isIncrementalSimpleEvent(_ item: ChatItem, agents: Set<String>) -> Bool {
+        guard item.kind.isEventContent, item.kind != .roomState,
+              !item.isSuppressedVoiceTranscript, item.voiceTranscriptNotice == nil,
+              item.subscriptionFallback == nil, item.companyTurn == nil,
+              !item.interim, item.progress == nil, item.turnStatus == nil,
+              item.workConsentPrompt == nil, item.macCompanionPrompt == nil,
+              !item.isRedacted,
+              !(context.showsGroupThreads && item.isGroupThreadReply),
+              !TransientLines.isTransientLine(item, agents: agents) else {
+            return false
+        }
+        return true
+    }
+
+    private func profileMatchesCache(_ item: ChatItem) -> Bool {
+        let name = item.senderName.flatMap { $0.isEmpty ? nil : $0 }
+        let avatar = item.senderAvatarURI.flatMap { $0.isEmpty ? nil : $0 }
+        guard name != nil || avatar != nil else { return true }
+        guard let existing = cachedProfiles[item.sender] else { return !options.marksSeen }
+        return existing.name == name && existing.avatarURI == avatar
+    }
+
+    private func deliveryMark(for item: ChatItem) -> DeliveryMark {
+        var mark = Delivery.mark(for: item)
+        guard options.marksSeen, item.isOwn else { return mark }
+        switch item.kind {
+        case .message, .image, .file:
+            var readers = Set(item.receiptUserIDs)
+            readers.remove(context.ownUserID)
+            if !readers.isEmpty { mark = .seen(readerCount: readers.count) }
+        default:
+            break
+        }
+        return mark
+    }
+
+    private func deliveryReaders(for item: ChatItem, delivery: DeliveryMark) -> [ChatReader] {
+        guard case .seen = delivery else { return [] }
+        return Delivery.readers(of: item, profiles: cachedProfiles, context: context)
+    }
+
+    private func previousEventRowIndex(before index: Int) -> Int? {
+        var cursor = index - 1
+        while cursor >= 0 {
+            if cachedRows[cursor].item.kind.isEventContent { return cursor }
+            cursor -= 1
+        }
+        return nil
+    }
+
+    private func nextEventRowIndex(after index: Int) -> Int? {
+        var cursor = index + 1
+        while cursor < cachedRows.count {
+            if cachedRows[cursor].item.kind.isEventContent { return cursor }
+            cursor += 1
+        }
+        return nil
+    }
+
+    private func previousEventItem(before index: Int) -> ChatItem? {
+        previousEventRowIndex(before: index).map { cachedRows[$0].item }
+    }
+
+    private func showsSenderUnGrouped(_ item: ChatItem, at index: Int) -> Bool {
+        guard item.kind != .notice, context.kind.showsSenderLine, !item.isOwn else { return false }
+        var cursor = index - 1
+        while cursor >= 0 {
+            let prior = cachedRows[cursor].item
+            if case .dayDivider = prior.kind { return true }
+            if prior.kind.isEventContent, prior.kind != .notice { return prior.sender != item.sender }
+            cursor -= 1
+        }
+        return true
     }
 }

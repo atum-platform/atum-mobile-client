@@ -1197,6 +1197,18 @@ struct TranscriptDerived: Equatable, Sendable {
         self.botReplyRowID = botReplyRowID(content); contentRows = content
     }
 
+    /// Reuses unchanged `rowIDs` on in-place `.set` updates without rebuilding the ID list.
+    @MainActor init(inPlaceFrom previous: TranscriptDerived, rows: [ChatRow], kind: RoomKind,
+                    botReplyRowID: ([ChatRow]) -> String?) {
+        let content = TranscriptRows.content(rows)
+        loadingEarlier = content.count != rows.count
+        rowIDs = content.count == previous.rowIDs.count ? previous.rowIDs : content.map(\.id)
+        growingIDs = MessageFold.growingIDs(in: content)
+        seenSlotRowID = DeliveryLine.seenSlotRowID(in: content, kind: kind, flat: false)
+        self.botReplyRowID = botReplyRowID(content)
+        contentRows = content
+    }
+
     func seenSlot(flat: Bool) -> String? { flat ? nil : seenSlotRowID }
 }
 

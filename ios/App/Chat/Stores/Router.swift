@@ -1449,3 +1449,26 @@ final class Router: RouterOpening {
         retainedCompanyID = nil
     }
 }
+
+/// Plain, SDK-free roster input projected by `RosterProjection`.
+struct RosterSnapshot: Equatable, Sendable {
+    var rooms: [RosterProjection.Room]
+    var assistants: [RosterProjection.Assistant]
+    var apps: [RosterProjection.App]
+    var founderRoomID: String?
+
+    init(rooms: [RosterProjection.Room] = [],
+         assistants: [RosterProjection.Assistant] = [],
+         apps: [RosterProjection.App] = [],
+         founderRoomID: String? = nil) {
+        self.rooms = rooms
+        self.assistants = assistants
+        self.apps = apps
+        self.founderRoomID = founderRoomID
+    }
+
+    var projectionInput: RosterProjection.Input {
+        RosterProjection.Input(assistants: assistants, rooms: rooms, apps: apps,
+                               founderRoomID: founderRoomID)
+    }
+}

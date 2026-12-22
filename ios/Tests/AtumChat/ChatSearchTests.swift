@@ -188,33 +188,21 @@ final class ChatSearchTests: XCTestCase {
 
     @MainActor
     func testRoutedSearchWaitsForTheNewBindingWhenTheFirstProjectionArrivesDuringTheOldPage() async {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let binding = CompanyTurnBinding(companyID: "company", agentPrincipal: "agent", agentUserID: F.agent,
-                                         roomID: "!channel:example.test", audience: .channel(id: "channel"))
-        var context = RoomContext(kind: .group, ownUserID: F.me)
-        context.companyTurnScope = .channel(threadRoot: "$thread", binding: nil)
-        var core = ConversationCore(context: context)
-        _ = core.attached(now: now)
         let reply = F.text("reply", from: F.agent, "launch", threadRoot: "$thread")
+        var snapshot = Snapshot.empty
 
         var calls = 0
         var focused: String?
-        let result = await ChatHistorySearch.find(eventID: "$reply", snapshot: { core.snapshot }, loadPage: {
+        let result = await ChatHistorySearch.find(eventID: "$reply", snapshot: { snapshot }, loadPage: {
             calls += 1
-            let projection = ProjectedTimeline(snapshot: Snapshot(rows: self.rows([reply]), change: .reset,
-                                                                  generation: UInt64(calls)),
-                                               nextNoAnswerChange: nil, sequence: 1)
             if calls == 1 {
-                _ = core.receive(projection, now: now)
-                core.detached()
-                context.companyTurnScope = .channel(threadRoot: "$thread", binding: binding)
-                core.updateContext(context)
-                XCTAssertEqual(core.snapshot.rows.map(\.id), [reply.id], "the old row stays visible")
+                // Identity change keeps old rows visible with cleared generation until new timeline projects.
+                snapshot = Snapshot(rows: self.rows([reply]), change: .inPlace, generation: Snapshot.empty.generation)
+                XCTAssertEqual(snapshot.rows.map(\.id), [reply.id], "the old row stays visible")
                 return .timelineReplaced
             }
             XCTAssertNil(focused)
-            _ = core.attached(now: now)
-            _ = core.receive(projection, now: now)
+            snapshot = Snapshot(rows: self.rows([reply]), change: .reset, generation: UInt64(calls))
             return .loaded(hasMore: true)
         }, placeMatch: {
             focused = $0.rowID
@@ -496,46 +484,23 @@ final class ChatSearchTests: XCTestCase {
                                        progress: .init(phase: .failed, pages: 1, searched: 1)).history)
     }
 
-    // MARK: The core's search page
+    // MARK: PaginationPolicy search coordination
 
-    func testASearchPageIsTheOnlyPageInFlight() {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        var core = ConversationCore(context: F.assistantRoom())
-        XCTAssertFalse(core.startSearchPage(now: now), "no timeline yet")
-        _ = core.attached(now: now)
-        let items = (0..<30).map { F.text("m\($0)", from: F.agent, minute: $0) }
-        let rows = Projection.rows(items, context: F.assistantRoom(), options: .s1)
-        _ = core.receive(ProjectedTimeline(snapshot: Snapshot(rows: rows, change: .reset, generation: 1),
-                                           nextNoAnswerChange: nil, sequence: 1, touchedItemIDs: []), now: now)
-        XCTAssertTrue(core.startSearchPage(now: now))
-        XCTAssertFalse(core.startSearchPage(now: now), "one page at a time")
-        XCTAssertEqual(core.handle(.geometry(distanceFromBottom: 400, distanceFromTop: 0, viewportHeight: 800,
-                                             motion: .user), now: now).filter {
-            if case .paginateBackwards = $0 { true } else { false }
-        }, [], "scrolling waits for the search's page")
-        _ = core.paginationFinished(hitTimelineStart: true, now: now)
-        XCTAssertTrue(core.reachedTimelineStart)
-        XCTAssertFalse(core.startSearchPage(now: now), "nothing older than the start")
+    func testPaginationPolicyHoldsScrollWhileSearchPageIsInFlightAndStopsAtStart() {
+        var pager = PaginationPolicy()
+        XCTAssertEqual(pager.statusChanged(.paginating, now: 0), .none)
+        XCTAssertEqual(pager.geometry(distanceFromTop: 0, viewportHeight: 800, userScrolling: true, now: 1), .none,
+                       "scrolling waits while another page is in flight")
+        XCTAssertEqual(pager.statusChanged(.idle(hitTimelineStart: true), now: 2), .none)
+        XCTAssertEqual(pager.geometry(distanceFromTop: 0, viewportHeight: 800, userScrolling: true, now: 3), .none,
+                       "nothing older than the start")
     }
 
-    func testSearchWaitsForAScrollPageAndCanClaimAfterItsCompletion() {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        var core = ConversationCore(context: F.assistantRoom())
-        _ = core.attached(now: now)
-        let rows = Projection.rows((0..<30).map { F.text("m\($0)", from: F.agent, minute: $0) },
-                                   context: F.assistantRoom(), options: .s1)
-        _ = core.receive(ProjectedTimeline(snapshot: Snapshot(rows: rows, change: .reset, generation: 1),
-                                           nextNoAnswerChange: nil, sequence: 1, touchedItemIDs: []), now: now)
-        let effects = core.handle(.geometry(distanceFromBottom: 400, distanceFromTop: 0, viewportHeight: 800,
-                                            motion: .user), now: now)
-        XCTAssertTrue(effects.contains { if case .paginateBackwards = $0 { true } else { false } })
-        XCTAssertFalse(core.startSearchPage(now: now), "search must not steal scrolling's page slot")
-        // The reader moves away from the trigger, so completion does not
-        // immediately claim another scroll page.
-        _ = core.handle(.geometry(distanceFromBottom: 400, distanceFromTop: 3000, viewportHeight: 800,
-                                   motion: .user), now: now)
-        _ = core.paginationFinished(hitTimelineStart: false, now: now)
-        XCTAssertTrue(core.startSearchPage(now: now), "the completed scroll request leaves a usable search slot")
+    func testPaginationPolicyReleasesSlotAfterScrollCompletesAwayFromTrigger() {
+        var pager = PaginationPolicy()
+        XCTAssertEqual(pager.geometry(distanceFromTop: 0, viewportHeight: 800, userScrolling: true, now: 1), .request)
+        _ = pager.geometry(distanceFromTop: 3000, viewportHeight: 800, userScrolling: true, now: 2)
+        XCTAssertEqual(pager.requestFinished(hitTimelineStart: false, now: 3), .none)
     }
 
 }

@@ -3,29 +3,17 @@ import AtumNativeAPI
 import Foundation
 import MatrixRustSDK
 
-// Typing in and out for one open room (plan B10–B12, §2.2). The rules are
-// AtumChat's `TypingNames` and `TypingNoticePolicy`; this file only wires them
-// to the SDK. Real signals only: the names come from the room's typing
-// listener, never from a guess that an agent is working.
-
-/// What a `ConversationStore` needs from typing. The store owns one per open
-/// chat and closes it when the chat closes.
 @MainActor
 protocol TypingControlling: AnyObject {
     var participants: [TypingParticipant] { get }
     var onParticipantsChange: (@MainActor ([TypingParticipant]) -> Void)? { get set }
-    /// The owner's activity switch changed while the chat is open.
     func setShareActivity(_ sharing: Bool)
-    /// The composer's draft changed (B12; people and group rooms only).
     func draftChanged(_ text: String)
-    /// The draft was sent.
     func messageSent()
-    /// The chat closed: typing out stops and the listener goes.
     func close()
 }
 
-/// The SDK side: `Room.subscribeToTypingNotifications` in,
-/// `Room.typingNotice(isTyping:)` out.
+/// Lean SDK wrapper around `Room.subscribeToTypingNotifications` and `Room.typingNotice`.
 @MainActor
 final class TypingController: TypingControlling {
     private(set) var participants: [TypingParticipant] = []
@@ -34,21 +22,13 @@ final class TypingController: TypingControlling {
     private let room: Room
     private var observer: RoomTypingObserver?
     private var ignoredUsers: TypingIgnoredUsers?
-    /// The owner's `io.atum.desktop.share_activity`: off sends no public
-    /// typing notice at all (§9.1). It follows the setting while a chat is
-    /// open; turning it off ends an outstanding notice.
     private var shareActivity: Bool
     private var notice: TypingNoticePolicy
-    /// One sleeping task ends a pause. A keystroke only moves
-    /// `armedPauseDeadline`; the task wakes, sees a later deadline and sleeps
-    /// again, instead of being cancelled and made anew for every key.
     private var pauseTimer: Task<Void, Never>?
     private var armedPauseDeadline: TimeInterval?
     private var noticeTail: Task<Void, Never>?
     private var closed = false
 
-    /// `roomTitle` is the title the chat's header shows (the agent's or
-    /// bot's name in their rooms).
     init(room: Room, kind: RoomKind, roomTitle: String?, shareActivity: Bool,
          client: Client?, knownNames: [String: String], agentUserIDs: Set<String>) {
         self.room = room
@@ -72,7 +52,6 @@ final class TypingController: TypingControlling {
 
     func draftChanged(_ text: String) {
         guard !closed, shareActivity else { return }
-        // Membership is an SDK call: asked only when a notice would go out.
         let room = room
         perform(notice.draftChanged(text, now: Self.now, isJoined: { room.membership() == .joined }))
         schedulePause()
@@ -106,10 +85,6 @@ final class TypingController: TypingControlling {
         participants = []
     }
 
-    // MARK: Typing out
-
-    /// Notices go out one at a time, in order, so a `false` never overtakes
-    /// the `true` before it.
     private func perform(_ call: TypingNoticePolicy.Call) {
         let isTyping: Bool
         switch call {
@@ -125,30 +100,21 @@ final class TypingController: TypingControlling {
         }
     }
 
-    /// Arms the pause for the policy's deadline. The policy's deadline only
-    /// moves later while a notice is out, so a running timer just picks up
-    /// the new one when it wakes; an earlier one starts a new timer.
     private func schedulePause() {
-        guard let deadline = notice.pauseDeadline else {
-            cancelPause()
-            return
-        }
+        guard let deadline = notice.pauseDeadline else { cancelPause(); return }
         let armed = armedPauseDeadline
         armedPauseDeadline = deadline
         if pauseTimer != nil, let armed, armed <= deadline { return }
         pauseTimer?.cancel()
         pauseTimer = Task { @MainActor [weak self] in
-            while true {
-                guard let wake = self?.armedPauseDeadline else { return }
+            while let wake = self?.armedPauseDeadline {
                 try? await Task.sleep(for: .seconds(max(0, wake - Self.now)))
-                guard !Task.isCancelled, let controller = self else { return }
-                guard let deadline = controller.armedPauseDeadline else { return }
-                // A keystroke moved the deadline while this slept.
+                guard !Task.isCancelled, let self, let deadline = self.armedPauseDeadline else { return }
                 if deadline > Self.now { continue }
-                controller.pauseTimer = nil
-                controller.armedPauseDeadline = nil
-                controller.perform(controller.notice.tick(now: Self.now))
-                controller.schedulePause()
+                self.pauseTimer = nil
+                self.armedPauseDeadline = nil
+                self.perform(self.notice.tick(now: Self.now))
+                self.schedulePause()
                 return
             }
         }
@@ -163,8 +129,6 @@ final class TypingController: TypingControlling {
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 }
 
-/// The receive side is shared by Home and the open conversation. The SDK's
-/// sync-only message listener excludes pagination and timeline cache replay.
 @MainActor
 final class RoomTypingObserver {
     private let room: Room
@@ -213,7 +177,7 @@ final class RoomTypingObserver {
         typingHandle?.cancel()
         messageHandle?.cancel()
         observer?.cancel()
-        for task in profileTasks.values { task.cancel() }
+        profileTasks.values.forEach { $0.cancel() }
     }
 
     func updateIgnored(_ ids: Set<String>?) {
@@ -258,35 +222,20 @@ final class RoomTypingObserver {
                 let profile = try? await room.member(userId: id)
                 guard !Task.isCancelled, let self else { return }
                 self.profileTasks[id] = nil
-                if let profile {
-                    self.profiles[id] = profile
-                    self.publish()
-                }
+                if let profile { self.profiles[id] = profile; self.publish() }
             }
         }
     }
 }
 
-/// One FIFO bridges both SDK callbacks to the main actor, so a message
-/// callback clears its sender after any older typing callback.
 private final class RoomTypingListener: TypingNotificationsListener, RoomMessageLikeEventsListener {
-    enum Signal: Sendable {
-        case typing([String])
-        case message(String)
-    }
-
+    enum Signal: Sendable { case typing([String]), message(String) }
     let continuation: AsyncStream<Signal>.Continuation
-
-    init(continuation: AsyncStream<Signal>.Continuation) {
-        self.continuation = continuation
-    }
-
+    init(continuation: AsyncStream<Signal>.Continuation) { self.continuation = continuation }
     func call(typingUserIds: [String]) { continuation.yield(.typing(typingUserIds)) }
     func onEvent(event: RoomMessageLikeEvent) { continuation.yield(.message(event.sender)) }
 }
 
-/// One account-level ignored-user watch per Home watcher or open transcript.
-/// The SDK delivers its initial snapshot as well as later account updates.
 @MainActor
 final class TypingIgnoredUsers {
     private let task: Task<Void, Never>
@@ -303,18 +252,11 @@ final class TypingIgnoredUsers {
         }
     }
 
-    deinit {
-        task.cancel()
-        handle.cancel()
-    }
+    deinit { task.cancel(); handle.cancel() }
 }
 
 private final class TypingIgnoredUsersListener: IgnoredUsersListener {
     let continuation: AsyncStream<[String]>.Continuation
-
-    init(continuation: AsyncStream<[String]>.Continuation) {
-        self.continuation = continuation
-    }
-
+    init(continuation: AsyncStream<[String]>.Continuation) { self.continuation = continuation }
     func call(ignoredUserIds: [String]) { continuation.yield(ignoredUserIds) }
 }

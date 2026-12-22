@@ -1,52 +1,22 @@
 import Foundation
 
-/// Where a bubble sits in its sender run (B16): it picks the corner shape and
-/// the spacing above it. Runs are a layout fact, so they are computed on the
-/// display rows, after the projection has hidden what it hides.
+/// Where a bubble sits in its sender run (B16): picks corner shape and spacing.
 public enum RunPosition: Equatable, Hashable, Sendable {
-    /// The only bubble of its run.
     case single
     case first
     case middle
     case last
 
-    /// The sender line (in rooms that show one) sits above the first bubble.
     public var startsRun: Bool { self == .single || self == .first }
-    /// Normal spacing follows the last bubble; inside a run it is tighter.
-    /// In a group, the sender's face sits beside this bubble (owner,
-    /// 2026-11-05).
     public var endsRun: Bool { self == .single || self == .last }
 }
 
-/// What grouping decided about one display row (B16).
+/// Grouping layout decided for one display row (B16).
 public struct RowGrouping: Equatable, Hashable, Sendable {
-    /// The row's place in its run. Nil for rows that are not bubbles: notices,
-    /// virtual rows (day divider, read marker, start header) and the typing
-    /// and loading rows.
     public var position: RunPosition?
-    /// The sender's name above this row: only at the start of a run, never
-    /// on my own messages, and only in rooms whose kind shows sender lines
-    /// (`RoomKind.showsSenderLine`).
     public var showsSender: Bool
-    /// The sender's face beside this row, aligned to the bubble's bottom:
-    /// only on the last bubble of a run, never on my own messages, and only
-    /// in rooms whose kind shows faces (`RoomKind.showsSenderFace`: groups).
-    /// The other bubbles of the run keep an empty face-wide gutter, so the
-/** Preserve user-visible identity, state and recovery behavior across connection changes. */
     public var showsFace: Bool
-    /// The clock in this bubble's trailing corner (Polish P7, UX audit issue
-    /// 4, owner 2026-11-28). Desktop draws it on every settled bubble since
-    /// 1b035c601 (2026-11-18, `timeEligible` in `src/matrix/app.tsx`), so the
-    /// phone does too: every bubble of a run carries its own time, mine and
-    /// my agent's answers included. Never on a message still sending (its
-    /// corner draws the time with the sending clock instead, `BubbleMeta`),
-    /// failed, or undecryptable, never on notices. A team space's flat runs
-    /// ignore it and keep the run header's time. Every bubble's
-    /// accessibility label carries its time either way.
     public var showsTime: Bool
-    /// TL-5: "đã sửa" sits beside that clock in the bubble (desktop
-    /// `personEdited`), on every edited bubble: people's edits, mine
-    /// included; an agent's or bot's edits (a streamed answer) say nothing.
     public var showsEdited: Bool
 
     public init(position: RunPosition? = nil, showsSender: Bool = false, showsFace: Bool = false,
@@ -61,40 +31,15 @@ public struct RowGrouping: Equatable, Hashable, Sendable {
     public static let none = RowGrouping()
 }
 
-/// Sender runs, sender lines, sender faces, run times and edit marks (B16,
-/// TL-4, TL-5), on plain values.
-///
-/// The Matrix SDK's timeline gives each event its sender, `isOwn`, the
-/// sender's profile and a timestamp, and inserts the day dividers, the read
-/// marker and the timeline start as virtual items (`SDKTimelineSource`,
-/// `dateDividerMode: .daily`). It says nothing about runs: no first or last
-/// in a group. Runs are derived here, on the display rows.
-///
-/// - A run is consecutive bubbles from one sender, with no visible divider
-///   between them (day divider, read marker, start header), on the same
-///   calendar day, each within 5 minutes of the previous one (desktop
-///   `MESSAGE_RUN_MS`). My own messages form runs too, whichever device sent
-///   them: the Mac and the phone are the same sender.
-/// - Notices are quiet centred lines, not bubbles: they are not in a run and,
-///   as in S0, they do not break one either (a working line between two
-///   answers does not repeat the agent's name).
-/// - Every settled bubble carries its clock in its corner (desktop
-///   `timeEligible`, Polish P7, 2026-11-28). It replaced the run-end time
-///   under the bubble (TL-4, 2026-11-11), which replaced the centred label
-///   the phone drew after a 60-minute gap.
-/// - In a group, the sender's name opens a run and the sender's face closes
-///   it (beside the last bubble, as in Messages and WhatsApp). A 1:1 chat
-// Preserve user-visible identity, state and recovery behavior across connection changes.
+/// Sender runs, sender lines, sender faces, run times and edit marks (B16, TL-4, TL-5).
 public enum Grouping {
-    /// Desktop `MESSAGE_RUN_MS`: the most time between two bubbles of a run.
+    /// Desktop `MESSAGE_RUN_MS`: max gap between consecutive bubbles in a run.
     public static let runGap: TimeInterval = 5 * 60
 
     /// One `RowGrouping` per row, aligned with `rows`.
     public static func layout(_ rows: [ChatRow], context: RoomContext,
                               calendar: Calendar = .current) -> [RowGrouping] {
         var result = [RowGrouping](repeating: .none, count: rows.count)
-
-        // Runs: walk the bubbles; a visible divider or synthetic row breaks.
         var previousBubble: Int?
         var day: DateInterval?
         for (index, row) in rows.enumerated() {
@@ -112,24 +57,13 @@ public enum Grouping {
             }
             previousBubble = index
         }
-
-        // Positions are final. Apply the room's sender, face, time and edit rules together.
         for index in rows.indices {
             guard let position = result[index].position else { continue }
-            let item = rows[index].item
-            result[index].showsSender = context.kind.showsSenderLine && !item.isOwn && position.startsRun
-            result[index].showsFace = context.kind.showsSenderFace && !item.isOwn && position.endsRun
-            result[index].showsTime = showsTime(item)
-            result[index].showsEdited = showsEdited(item, context: context)
+            result[index] = grouping(for: rows[index].item, position: position, context: context)
         }
         return result
     }
 
-    /// The rows with their run layout set (`ChatRow.grouping`). With
-    /// `groupsRuns` the sender line follows the layout too (S1: only at the
-    /// start of a run); without, each row keeps the sender line it has.
-    /// Used by the projection, and by the store's core whenever it composes
-    /// rows the projection did not lay out (held sends, a renewal handover).
     public static func apply(to rows: [ChatRow], context: RoomContext, groupsRuns: Bool,
                              calendar: Calendar = .current) -> [ChatRow] {
         let layout = layout(rows, context: context, calendar: calendar)
@@ -141,22 +75,79 @@ public enum Grouping {
         return rows
     }
 
-    /// Whether `next` continues the run that `previous` (the bubble before it)
-    /// belongs to: same sender, same calendar day, at most 5 minutes later.
-    /// A clock that runs backwards (a local echo next to server times) never
-    /// splits a run.
+    /// O(1) incremental neighbor-only grouping update for one modified or appended row.
+    /// Returns the row IDs whose `grouping` or `showsSender` changed (including `rows[index]`).
+    @discardableResult
+    public static func updateNeighbors(in rows: inout [ChatRow], around index: Int,
+                                       context: RoomContext, groupsRuns: Bool,
+                                       calendar: Calendar = .current) -> [Int] {
+        guard rows.indices.contains(index) else { return [] }
+        var targets = [Int]()
+        if let prev = adjacentBubble(from: index, step: -1, in: rows) { targets.append(prev) }
+        targets.append(index)
+        if let next = adjacentBubble(from: index, step: 1, in: rows) { targets.append(next) }
+
+        var touched = [Int]()
+        for target in targets {
+            let oldGrouping = rows[target].grouping
+            let oldShowsSender = rows[target].showsSender
+            let item = rows[target].item
+            if isBubble(item.kind) {
+                let prev = adjacentBubble(from: target, step: -1, in: rows)
+                let next = adjacentBubble(from: target, step: 1, in: rows)
+                let contPrev = prev.map { continuesRun(rows[$0].item, item, calendar: calendar) } ?? false
+                let contNext = next.map { continuesRun(item, rows[$0].item, calendar: calendar) } ?? false
+                let position: RunPosition = switch (contPrev, contNext) {
+                case (false, false): .single
+                case (false, true): .first
+                case (true, true): .middle
+                case (true, false): .last
+                }
+                let updated = grouping(for: item, position: position, context: context)
+                rows[target].grouping = updated
+                if groupsRuns { rows[target].showsSender = updated.showsSender }
+            } else {
+                rows[target].grouping = .none
+                if groupsRuns { rows[target].showsSender = false }
+            }
+            if target == index || rows[target].grouping != oldGrouping || rows[target].showsSender != oldShowsSender {
+                touched.append(target)
+            }
+        }
+        return touched
+    }
+
     public static func continuesRun(_ previous: ChatItem, _ next: ChatItem,
                                     calendar: Calendar = .current) -> Bool {
         var day: DateInterval?
         return continuesRun(previous, next, calendar: calendar, day: &day)
     }
 
+    private static func adjacentBubble(from index: Int, step: Int, in rows: [ChatRow]) -> Int? {
+        var cursor = index + step
+        while rows.indices.contains(cursor) {
+            let kind = rows[cursor].item.kind
+            if isBubble(kind) { return cursor }
+            if kind != .notice { return nil }
+            cursor += step
+        }
+        return nil
+    }
+
+    private static func grouping(for item: ChatItem, position: RunPosition, context: RoomContext) -> RowGrouping {
+        RowGrouping(
+            position: position,
+            showsSender: context.kind.showsSenderLine && !item.isOwn && position.startsRun,
+            showsFace: context.kind.showsSenderFace && !item.isOwn && position.endsRun,
+            showsTime: showsTime(item),
+            showsEdited: showsEdited(item, context: context)
+        )
+    }
+
     private static func continuesRun(_ previous: ChatItem, _ next: ChatItem,
                                      calendar: Calendar, day: inout DateInterval?) -> Bool {
         guard previous.sender == next.sender, !next.sender.isEmpty,
               next.timestamp.timeIntervalSince(previous.timestamp) <= runGap else { return false }
-        // Calendar supplies the actual day boundaries, including short and long DST days.
-        // The next midnight belongs to the following day (DateInterval.contains includes it).
         if let day, previous.timestamp >= day.start, previous.timestamp < day.end {
             return next.timestamp >= day.start && next.timestamp < day.end
         }
@@ -164,9 +155,6 @@ public enum Grouping {
         return calendar.isDate(previous.timestamp, inSameDayAs: next.timestamp)
     }
 
-    /// Desktop `timeEligible`: settled (not sending, not failed, not
-    /// undecryptable). A deleted message keeps its time, mine included
-    /// (desktop draws the corner after `MatrixDeletedMessage`).
     static func showsTime(_ item: ChatItem) -> Bool {
         switch item.kind {
         case .placeholder(.undecryptable), .placeholder(.undecryptableOldHistory): return false
@@ -178,8 +166,6 @@ public enum Grouping {
         }
     }
 
-    /// Desktop `personEdited`: an edited message from a person (me
-    /// included), never from an agent or a bot, never once deleted.
     public static func showsEdited(_ item: ChatItem, context: RoomContext) -> Bool {
         guard item.isEdited, item.kind != .placeholder(.redacted) else { return false }
         if item.isOwn { return true }
@@ -187,7 +173,6 @@ public enum Grouping {
             && !context.transientAgentUserIDs.contains(item.sender)
     }
 
-    /// Rows drawn as bubbles (or bare answers) that take part in runs.
     public static func isBubble(_ kind: ChatItem.Kind) -> Bool {
         switch kind {
         case .message, .image, .file, .placeholder: true

@@ -257,18 +257,18 @@ final class ComposerAntiBlipTests: XCTestCase {
     }
 
     func testMissedEchoGraceReleasesOnlyItsSendAndExpiresFlushedRowsWithoutAnotherDiff() {
-        var core = ConversationCore(context: F.assistantRoom(), history: .onScroll)
-        core.draft = "one"
-        _ = core.send(now: F.at(0))
-        _ = core.attached(now: F.at(0))
+        var state = DraftState(draft: "one")
+        _ = state.prepareSend(isAttached: false, editItem: nil, kind: .assistant, now: F.at(0))
+        _ = state.flushPending(isAppBot: false, displayRows: [], now: F.at(0))
         var handoff = ComposerSendHandoff()
         let missed = handoff.began()
-        handoff.dispatch(missed, rows: core.snapshot.rows)
-        XCTAssertTrue(P.sendInFlight(core.snapshot.rows))
+        let before = state.heldRows(ownUserID: F.me)
+        handoff.dispatch(missed, rows: before)
+        XCTAssertTrue(P.sendInFlight(before))
         let next = handoff.began()
-        core.expireHanding(now: F.at(0).addingTimeInterval(ConversationCore.handingGrace))
+        state.expireHanding(now: F.at(0).addingTimeInterval(ConversationCore.handingGrace))
         handoff.finish(missed)
-        XCTAssertFalse(P.sendInFlight(core.snapshot.rows))
+        XCTAssertFalse(P.sendInFlight(state.heldRows(ownUserID: F.me)))
         XCTAssertTrue(handoff.contains(next))
         handoff.finish(next)
         XCTAssertFalse(handoff.isPending)

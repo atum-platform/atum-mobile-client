@@ -441,35 +441,35 @@ final class BotAPIRichMessageTests: XCTestCase {
     }
 
     func testABotReplySendsWithoutTouchingTheDraftOrReplyTarget() {
-        var core = ConversationCore(context: RoomContext(kind: .appBot, ownUserID: F.me, agentUserIDs: [botUserID]))
-        _ = core.attached(now: F.at(0))
-        core.draft = "half-typed"
-        XCTAssertEqual(core.sendBotReply("  Explain this  "), [.sendBotReply(text: "Explain this")])
-        XCTAssertEqual(core.draft, "half-typed")
-        XCTAssertEqual(core.sendBotReply("   "), [])
-        core.detached()
-        XCTAssertEqual(core.sendBotReply("Later", now: F.at(1)), [])
-        XCTAssertEqual(core.pendingSends.map(\.text), ["Later"], "held like any send while detached")
-        XCTAssertEqual(core.pendingSends.map(\.isBotReply), [true], "bot-reply constraint survives holding")
-        XCTAssertEqual(core.attached(now: F.at(2)), [.sendBotReply(text: "Later")],
-                       "reattach in the same bot DM keeps .sendBotReply for dispatch re-verification")
+        var state = DraftState(draft: "half-typed")
+        XCTAssertEqual(state.prepareBotReply("  Explain this  ", isAppBot: true, isAttached: true, now: F.at(0)),
+                       .send(text: "Explain this", replyToEventID: nil))
+        XCTAssertEqual(state.draft, "half-typed")
+        XCTAssertEqual(state.prepareBotReply("   ", isAppBot: true, isAttached: true, now: F.at(0)), .none)
+        XCTAssertEqual(state.prepareBotReply("Later", isAppBot: true, isAttached: false, now: F.at(1)), .held)
+        XCTAssertEqual(state.pendingSends.map(\.text), ["Later"], "held like any send while detached")
+        XCTAssertEqual(state.pendingSends.map(\.isBotReply), [true], "bot-reply constraint survives holding")
+        let flushed = state.flushPending(isAppBot: true, displayRows: [], now: F.at(2))
+        XCTAssertEqual(flushed.map(\.text), ["Later"])
+        XCTAssertEqual(flushed.map(\.isBotReply), [true],
+                       "reattach in the same bot DM keeps bot-reply flag for dispatch re-verification")
     }
 
     func testDetachedBotReplyIsDroppedWhenRoomTransitionsToGroupBeforeReattach() {
-        var core = ConversationCore(context: RoomContext(kind: .appBot, ownUserID: F.me, agentUserIDs: [botUserID]))
-        _ = core.attached(now: F.at(0))
-        core.draft = "my draft"
-        core.detached()
-        XCTAssertEqual(core.sendBotReply("Private bot prompt", now: F.at(1)), [])
-        XCTAssertEqual(core.pendingSends.count, 1)
+        var state = DraftState(draft: "my draft")
+        XCTAssertEqual(state.prepareBotReply("Private bot prompt", isAppBot: true, isAttached: false, now: F.at(1)), .held)
+        XCTAssertEqual(state.pendingSends.count, 1)
 
         // Room membership refresh reclassifies the former DM as a group before reattach.
-        core.updateContext(RoomContext(kind: .group, ownUserID: F.me), replacingMapping: true)
-        XCTAssertTrue(core.pendingSends.isEmpty, "held bot replies are purged on group transition")
-        XCTAssertEqual(core.attached(now: F.at(2)), [], "reattach must never flush a held bot reply into a group")
-        XCTAssertEqual(core.draft, "my draft", "sensitive bot reply text must not leak into a group composer")
-        XCTAssertEqual(core.requeue(text: "Private bot prompt", replyToEventID: nil, isBotReply: true, now: F.at(3)), [],
-                       "in-flight bot reply requeue after group transition is also dropped")
+        state.dropBotReplies()
+        XCTAssertTrue(state.pendingSends.isEmpty, "held bot replies are purged on group transition")
+        XCTAssertEqual(state.flushPending(isAppBot: false, displayRows: [], now: F.at(2)), [],
+                       "reattach must never flush a held bot reply into a group")
+        XCTAssertEqual(state.draft, "my draft", "sensitive bot reply text must not leak into a group composer")
+        state.holdSend(text: "Private bot prompt", replyToEventID: nil, isBotReply: true,
+                       requeueFront: true, isAppBot: false, now: F.at(3))
+        XCTAssertTrue(state.pendingSends.isEmpty,
+                      "in-flight bot reply requeue after group transition is also dropped")
     }
 
     // MARK: R6 push controls
