@@ -1,18 +1,8 @@
 import AtumChat
 import SwiftUI
 
-/// The transcript's one typing footer in every joined chat, drawn as
-/// desktop's `MatrixTypingIndicator` (`src/matrix/typing-indicator.tsx`):
-/// an incoming three-dot bubble. A group or Team Space room also shows up to
-/// three typers' faces beside it and their compact names above it
-/// ("Lan, Minh +2"). While my assistant has a live `io.atum.progress` line,
-/// the current step and its quiet step card sit under the bubble
-/// (`WorkingLineSteps`), and Watch stays at the line's end. A retry or the
-/// no-answer line hides the dots (`ChatRow.showsTypingDots`) and leaves only
-/// the working line.
-///
-/// One status element, `AccessibilityID.rowTyping`, says who is typing with
-/// the exported typing copy, then the working line's words.
+/// Transcript typing footer: three-dot bubble, optional group/Team Space typer
+/// faces & compact names, inline `WorkingLineSteps`, and optional Watch button.
 struct TypingRow: View {
     let row: ChatRow
     let kind: RoomKind
@@ -26,6 +16,8 @@ struct TypingRow: View {
     @Environment(\.agentScreenWatch) private var watch
     @Environment(\.colorScheme) private var scheme
 
+    static let faceGap: CGFloat = 8
+
     var body: some View {
         if let theme {
             let kit = theme.design.kit
@@ -35,12 +27,16 @@ struct TypingRow: View {
                 VStack(alignment: .leading, spacing: kit.space(.s1)) {
                     if row.showsTypingDots {
                         if !faces.isEmpty, !row.typingCompactNames.isEmpty {
-                            namesLine(kit, faceCount: faces.count)
+                            Text(verbatim: row.typingCompactNames)
+                                .font(kit.font(.caption).weight(.medium))
+                                .foregroundStyle(theme.color("soft", scheme))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .padding(.leading, faces.count == 1
+                                    ? TypingFaces.width(count: 1) + Self.faceGap + kit.space(.s2) : kit.space(.s1))
                         }
                         HStack(alignment: faces.count == 1 ? .bottom : .center, spacing: Self.faceGap) {
-                            if !faces.isEmpty {
-                                TypingFaces(faces: faces)
-                            }
+                            if !faces.isEmpty { TypingFaces(faces: faces) }
                             TypingBubble()
                         }
                     }
@@ -57,8 +53,6 @@ struct TypingRow: View {
                 .accessibilityAddTraits(.updatesFrequently)
                 .accessibilityIdentifier(AccessibilityID.rowTyping)
                 .modifier(TypingDebugValue(faces: faces.count, names: row.typingCompactNames))
-                // Watch sits at the line's end, outside the status element
-                // (desktop `typing-indicator.tsx`), level with the bubble.
                 if watch != nil {
                     AgentScreenWatchButton()
                         .frame(minHeight: TypingBubble.minHeight)
@@ -68,36 +62,15 @@ struct TypingRow: View {
         }
     }
 
-    /// Desktop's `gap-2` between the faces and the bubble.
-    static let faceGap: CGFloat = 8
-
-    /// Senders show in groups and in Team Space's flat runs only. Faces come
-    /// from the first three live typers; a 1:1 chat, an app bot or my
-    /// assistant shows the bubble alone.
     private var typingFaces: [ChatFace] {
         guard row.showsTypingDots, kind.showsSenderFace || flat else { return [] }
         return row.typingParticipants.prefix(TypingFaces.maximum).map {
             var face = ChatFace.typing($0, kind: kind, roomTitle: roomTitle, roomFace: roomFace, members: members)
             if neutralPeerFace {
-                face.matrixAvatarURI = nil
-                face.avatar = nil
-                face.sha256 = nil
-                face.candidates = []
+                face.matrixAvatarURI = nil; face.avatar = nil; face.sha256 = nil; face.candidates = []
             }
             return face
         }
-    }
-
-    /// Above the bubble: past a single face at the bubble's inner edge, or
-    /// over a cluster of faces, as desktop insets it (`ps-11` / `ps-1`).
-    private func namesLine(_ kit: AtumKit, faceCount: Int) -> some View {
-        Text(verbatim: row.typingCompactNames)
-            .font(kit.font(.caption).weight(.medium))
-            .foregroundStyle(theme?.color("soft", scheme) ?? .secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.leading, faceCount == 1
-                ? TypingFaces.width(count: 1) + Self.faceGap + kit.space(.s2) : kit.space(.s1))
     }
 
     private func accessibilityLabel(_ theme: ChatTheme, working: WorkingLineText?) -> String {
@@ -110,46 +83,30 @@ struct TypingRow: View {
         return parts.joined(separator: ", ")
     }
 
-    /// Desktop's `roomTyping` rule: a 1:1 chat, an app bot or my assistant
-    /// says the one other side is typing; a group names its typers with the
-    /// one/some/many copy (`ChatRow.typingAccessibilityLine`).
     private func typingLabel(_ theme: ChatTheme) -> String? {
-        let design = theme.design
         guard kind.showsSenderFace || flat else {
-            let name = row.typingParticipants.first?.name ?? typingNames.first ?? roomTitle
-            return ChatCopy.text(design, ChatCopy.Key.typingOne, [.text(name)])
+            let names: [String] = if case let .typing(values) = row.item.kind { values } else { [] }
+            let name = row.typingParticipants.first?.name ?? names.first ?? roomTitle
+            return ChatCopy.text(theme.design, .typingOne, [.text(name)])
         }
-        return TypingCopyText.text(row.typingAccessibilityLine, design: design)
-    }
-
-    private var typingNames: [String] {
-        if case let .typing(names) = row.item.kind { return names }
-        return []
+        return TypingCopyText.text(row.typingAccessibilityLine, design: theme.design)
     }
 }
 
-/// The exported typing sentences for a `TypingLine` (B11): one name, two or
-/// three joined in the app's language, or "many". Nil for nobody.
 @MainActor
 enum TypingCopyText {
     static func text(_ line: TypingLine, design: LiveDesign) -> String? {
-        guard let copy = ComposerRules.typingCopy(line, locale: Locale(identifier: design.locale)) else {
-            return nil
-        }
+        guard let copy = ComposerRules.typingCopy(line, locale: Locale(identifier: design.locale)) else { return nil }
         switch copy {
-        case let .one(name): return ChatCopy.text(design, ChatCopy.Key.typingOne, [.text(name)])
-        case let .some(names): return ChatCopy.text(design, ChatCopy.Key.typingSome, [.text(names)])
-        case .many: return ChatCopy.text(design, ChatCopy.Key.typingMany)
+        case let .one(name): return ChatCopy.text(design, .typingOne, [.text(name)])
+        case let .some(names): return ChatCopy.text(design, .typingSome, [.text(names)])
+        case .many: return ChatCopy.text(design, .typingMany)
         }
     }
 }
 
-/// Up to three typers' faces (desktop `data-matrix-typing-avatars`): one
-/// 28 pt face, or 24 pt faces overlapping by 8 pt, each ringed in the chat's
-/// ground so the overlap reads. Decorative: the row's label names them.
 struct TypingFaces: View {
     let faces: [ChatFace]
-
     @Environment(\.chatTheme) private var theme
     @Environment(\.colorScheme) private var scheme
 
@@ -172,9 +129,7 @@ struct TypingFaces: View {
                 ChatFaceView(face: face, size: size)
                     .background {
                         if faces.count > 1 {
-                            Circle()
-                                .fill(ground)
-                                .frame(width: size + 2 * Self.ring, height: size + 2 * Self.ring)
+                            Circle().fill(ground).frame(width: size + 2 * Self.ring, height: size + 2 * Self.ring)
                         }
                     }
             }
@@ -183,10 +138,6 @@ struct TypingFaces: View {
     }
 }
 
-/// Desktop `TypingBubble` (`.atum-typing-bubble`): an incoming bubble just
-/// big enough for the dots: 18 pt continuous corners, at least 36 pt tall,
-/// 10 pt by 14 pt inside, the incoming bubble's fill and lift, dots in muted
-/// ink.
 struct TypingBubble: View {
     @Environment(\.chatTheme) private var theme
     @Environment(\.colorScheme) private var scheme
@@ -210,21 +161,15 @@ struct TypingBubble: View {
     }
 }
 
-/// Desktop `TypingDots`: three dots in a staggered wave (`TypingDotsMotion`).
-/// `md` is the transcript's (6 pt dots, 4 pt apart), `sm` the roster's (4 pt,
-/// 3 pt apart). Reduce Motion, and Debug UI tests (`-AtumUITestNoAnimations`,
-/// so XCUITest sees an idle app), hold them still.
 struct TypingDots: View {
     enum Size {
         case sm, md
-
         var diameter: CGFloat { self == .md ? 6 : 4 }
         var gap: CGFloat { self == .md ? 4 : 3 }
     }
 
     let size: Size
     let color: Color
-
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -253,27 +198,21 @@ struct TypingDots: View {
                     .opacity(frames[index].opacity)
             }
         }
-        // The peak's 2 pt rise stays inside the row's own height.
         .frame(height: size.diameter + 2 * CGFloat(abs(TypingDotsMotion.Frame.peak.offsetY)))
     }
 }
 
-/// Desktop `RosterTypingIndicator`: the roster's small dots in place of the
-/// preview line, then a group's compact typer names ("Lan, Minh +1"),
-/// truncated. Decorative: the row's own label says who is typing.
 struct RosterTypingIndicator: View {
     let design: LiveDesign
     let typing: RosterTypingState
     var lineLimit = 1
-
     @Environment(\.colorScheme) private var scheme
+    static let gap: CGFloat = 6
 
     var body: some View {
         let muted = AtumVisualSystem(design: design).color(.muted, scheme: scheme)
         HStack(alignment: .center, spacing: Self.gap) {
-            TypingDots(size: .sm, color: muted)
-                .fixedSize()
-            // A blank keeps the preview line's height when no names show.
+            TypingDots(size: .sm, color: muted).fixedSize()
             Text(verbatim: typing.compactNames ?? " ")
                 .font(.subheadline)
                 .foregroundStyle(muted)
@@ -282,15 +221,11 @@ struct RosterTypingIndicator: View {
         }
         .accessibilityHidden(true)
     }
-
-    /// Desktop's `gap-1.5`.
-    static let gap: CGFloat = 6
 }
 
 private struct TypingDebugValue: ViewModifier {
     let faces: Int
     let names: String
-
     @ViewBuilder func body(content: Content) -> some View {
         #if DEBUG
         content.accessibilityValue("faces:\(faces);names:\(names)")

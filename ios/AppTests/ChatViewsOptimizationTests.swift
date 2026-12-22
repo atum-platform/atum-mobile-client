@@ -110,7 +110,7 @@ final class ChatViewsOptimizationTests: XCTestCase {
             "Dòng \(index): kế hoạch tuần tới gồm các cuộc họp quan trọng và việc cần chuẩn bị."
         }.joined(separator: " ")
         func bubble(folded: Bool) -> some View {
-            BubbleStack(tightens: MessageFold.tightensBubble(showsToggle: true)) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
                     .messageFold(folded, size: .large)
                     .padding(.horizontal, 14)
