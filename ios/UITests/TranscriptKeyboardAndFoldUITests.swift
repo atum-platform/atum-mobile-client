@@ -67,7 +67,10 @@ final class TranscriptKeyboardAndFoldUITests: WS3UITestCase {
         XCTAssertNotEqual(element(app, AccessibilityID.transcript).value as? String, "following",
                           "the chat still follows the bottom after Show more")
         keepScreenshot("fold-expanded", of: app)
-        if !toggle.isHittable { app.swipeUp() }
+        for _ in 0..<8 where !toggle.isHittable {
+            element(app, AccessibilityID.transcript).swipeUp(velocity: .fast)
+            pause(0.3)
+        }
         toggle.tap()
         XCTAssertTrue(eventually { toggle.label == "Xem thêm" }, "Show less did not fold it")
         // The collapse scrolls the folded footer back into view; wait for it to settle.
