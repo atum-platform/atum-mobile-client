@@ -122,7 +122,7 @@ extension View {
     /// A SwiftUI Button can share the hosting view with the message text.
     /// Exclude its bounds even when UIKit has no UIControl at the touch.
     func messageControl() -> some View {
-        background(MessageGestureRegion(isControl: true))
+        background(MessageGestureRegion(isControl: true).accessibilityHidden(true))
     }
 
     /// Stateless VoiceOver actions for an event row (`MessageMenuAccessibilityModifier`).
@@ -130,7 +130,7 @@ extension View {
     func chatRowMenu(_ row: ChatRow, kind: RoomKind, roomTitle: String,
                      parsedBody: AttributedString?) -> some View {
         modifier(ChatRowMenu(row: row, kind: kind, roomTitle: roomTitle, parsedBody: parsedBody))
-            .background(MessageGestureRegion(isControl: false))
+            .background(MessageGestureRegion(isControl: false).accessibilityHidden(true))
     }
 }
 
@@ -144,6 +144,7 @@ struct MessageGestureRegion: UIViewRepresentable {
         let marker = Marker()
         marker.isUserInteractionEnabled = false
         marker.isAccessibilityElement = false
+        marker.accessibilityElementsHidden = true
         return marker
     }
 

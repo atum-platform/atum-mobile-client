@@ -65,26 +65,45 @@ final class ChatKindsUITests: TranscriptUITestCase {
         let app = launchChat(ScriptedScenarios.chatKinds)
         wait(1)
         keepScreenshot("kinds-bottom", of: app)
-        for text in ["Tin nhắn đã bị xóa.", "Tin nhắn cũ không có trên iPhone này.", "Không mở được tin nhắn này.",
-                     "Chưa hiển thị được loại tin nhắn này.", "Đã xem · 2", "đã sửa", "Tin nhắn mới"] {
+        // Bottom viewport on open: recent replies, edit tag, read receipt and read marker.
+        for text in ["Đã xem · 2", "đã sửa", "Tin nhắn mới"] {
             XCTAssertTrue(labelled(app, text).firstMatch.exists, "missing \(text)")
         }
-        // One bubble says "unsupported" (its label also names the sender and
-        // the time): the room-state events stay hidden.
-        let unsupported = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@ AND label CONTAINS ', '", "Chưa hiển thị được loại tin nhắn này."))
-        XCTAssertEqual(unsupported.count, 1, "room state must stay hidden, not show as unsupported")
-        // Yesterday's rows: images and files, at the top.
-        for _ in 0..<4 { transcript(app).swipeDown(velocity: .fast) }
-        wait(1)
-        keepScreenshot("kinds-top", of: app)
-        for name in ["bao-cao-quy-3.pdf", "clip-buoi-hop.mp4", "ghi-am.m4a"] {
+        // Recycled UICollectionView only mounts cells near the viewport: walk
+        // monotonically upward through the four placeholders, then yesterday's files & photos.
+        for text in ["Chưa hiển thị được loại tin nhắn này.", "Không mở được tin nhắn này.",
+                     "Tin nhắn cũ không có trên iPhone này.", "Tin nhắn đã bị xóa."] {
+            for _ in 0..<3 where !labelled(app, text).firstMatch.exists {
+                transcript(app).swipeDown(velocity: .slow)
+                wait(0.4)
+            }
+            XCTAssertTrue(labelled(app, text).firstMatch.exists, "missing \(text)")
+            if text == "Chưa hiển thị được loại tin nhắn này." {
+                // One bubble says "unsupported" (its label also names the sender and
+                // the time): the room-state events stay hidden.
+                let unsupported = app.descendants(matching: .any).matching(
+                    NSPredicate(format: "label CONTAINS %@ AND label CONTAINS ', '", text))
+                XCTAssertEqual(unsupported.count, 1, "room state must stay hidden, not show as unsupported")
+            }
+        }
+        // Yesterday's rows: files and images, walking up to the top.
+        for name in ["ghi-am.m4a", "clip-buoi-hop.mp4", "bao-cao-quy-3.pdf"] {
+            for _ in 0..<4 where !labelled(app, name).firstMatch.exists {
+                transcript(app).swipeDown(velocity: .slow)
+                wait(0.4)
+            }
             XCTAssertTrue(labelled(app, name).firstMatch.exists, "missing file row \(name)")
         }
         // Image boxes: the bubbles whose label (sender, time, content) says
         // "Ảnh".
         let photos = app.descendants(matching: .any).matching(
             NSPredicate(format: "label CONTAINS %@ AND label CONTAINS ', '", "Ảnh"))
+        for _ in 0..<4 where photos.count < 2 {
+            transcript(app).swipeDown(velocity: .fast)
+            wait(0.4)
+        }
+        wait(0.5)
+        keepScreenshot("kinds-top", of: app)
         XCTAssertGreaterThanOrEqual(photos.count, 2, "missing image boxes")
         for index in 0..<photos.count {
             let frame = photos.element(boundBy: index).frame

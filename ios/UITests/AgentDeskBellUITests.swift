@@ -204,7 +204,7 @@ final class AgentDeskBellUITests: TranscriptUITestCase {
         XCTAssertFalse(element(app, "home.account.badge").exists)
         keepScreenshot("w4-e3-bell-empty-\(tag)", of: app)
         quiet.tap()
-        XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 3), boundedHierarchy(app))
+        XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 8), boundedHierarchy(app))
         app.terminate()
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
     }

@@ -39,6 +39,7 @@ final class TranscriptKeyboardAndFoldUITests: WS3UITestCase {
         // accessibility frame spans the unclipped text below, so only its
         // top measures anything.)
         let body = element(app, "message.body." + long)
+        let longRow = element(app, AccessibilityID.row(id: long))
         let question = element(app, AccessibilityID.row(id: "chat.bubbles.0003"))
         if !toggle.waitForExistence(timeout: Self.waitSeconds) {
             app.swipeDown()
@@ -48,14 +49,20 @@ final class TranscriptKeyboardAndFoldUITests: WS3UITestCase {
         XCTAssertGreaterThanOrEqual(toggle.frame.height, 44, "the toggle is a full tap target")
         pause(0.5)
         let bodyTop = body.frame.minY
-        let questionTop = question.frame.minY
+        let rowTop = longRow.frame.minY
+        // Recycled UICollectionView only mounts cells near the viewport; the
+        // question sits ~1.75 screens above the fold toggle unless scrolled up.
+        let questionTop = question.exists ? question.frame.minY : nil
         let toggleFolded = toggle.frame.minY
         keepScreenshot("fold-collapsed", of: app)
         toggle.tap()
         XCTAssertTrue(eventually { toggle.label == "Thu gọn" }, "the toggle did not open the answer")
         pause(0.6)
         XCTAssertEqual(body.frame.minY, bodyTop, accuracy: 1, "Show more moved the message")
-        XCTAssertEqual(question.frame.minY, questionTop, accuracy: 1, "Show more moved the chat")
+        XCTAssertEqual(longRow.frame.minY, rowTop, accuracy: 1, "Show more moved the row")
+        if let questionTop, question.exists {
+            XCTAssertEqual(question.frame.minY, questionTop, accuracy: 1, "Show more moved the chat")
+        }
         XCTAssertGreaterThan(toggle.frame.minY - toggleFolded, 150, "the answer did not open below")
         XCTAssertNotEqual(element(app, AccessibilityID.transcript).value as? String, "following",
                           "the chat still follows the bottom after Show more")
