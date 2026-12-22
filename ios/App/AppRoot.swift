@@ -1349,7 +1349,7 @@ struct AppRoot: View {
                 confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs,
                 membersLoading: model.companyWorkspace.membersLoading
             )) { _, key in
-                if router.spaceSwitchEnabled, key.phase == .ready || key.phase == .hidden {
+                if router.spaceSwitchEnabled, key.phase == .ready || key.phase == .hidden || key.phase == .unavailable {
                     let openCompanyRoom = router.teamSpaceRoomID
                     let wasCompany = router.spaceScope.isCompany
                     router.reconcileSpaceScope(confirmedCompanyIDs: key.retainedCompanyIDs)
