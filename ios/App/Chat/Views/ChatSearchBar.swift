@@ -2,14 +2,8 @@ import AtumChat
 import Observation
 import SwiftUI
 
-/// HC-6: the open chat's search (desktop `MatrixChatSearch`, `m/chat-search.tsx`),
-/// one per chat screen. It finds the words of the loaded messages, newest
-/// first, highlights them in the transcript and steps older and newer. When
-/// nothing loaded matches it walks older history one bounded page at a time
-/// (`ChatHistorySearch`, desktop `searchOlderMatrixHistory`).
-///
-/// The transcript scrolls only when the person asks (typing, stepping, a
-/// walk that found something), never because rows changed under them.
+/// Open-chat search state: matches loaded rows newest-first and walks older
+/// history on demand without unsolicited scroll jumps.
 @MainActor
 @Observable
 final class ChatSearchSession {
@@ -24,8 +18,6 @@ final class ChatSearchSession {
     private(set) var current = 0
     private(set) var progress: ChatHistorySearch.Progress?
     private(set) var highlights = [String: ChatSearchHighlight]()
-    /// The row the transcript brings to its middle; the sequence grows with
-    /// every request.
     private(set) var focus: Focus?
 
     @ObservationIgnored private var index = ChatSearchIndex()
@@ -33,38 +25,23 @@ final class ChatSearchSession {
     @ObservationIgnored private var focusSequence: UInt64 = 0
 
     var searching: Bool { isOpen && ChatSearchText.needle(query) != nil }
-
-    var readout: ChatSearchReadout {
-        ChatSearchReadout(matches: matches.count, current: current, progress: progress)
-    }
+    var readout: ChatSearchReadout { ChatSearchReadout(matches: matches.count, current: current, progress: progress) }
 
     func open() { isOpen = true }
 
     func close() {
-        walk?.cancel()
-        walk = nil
-        isOpen = false
-        query = ""
-        matches = []
-        current = 0
-        progress = nil
-        highlights = [:]
-        focus = nil
-        index = ChatSearchIndex()
+        walk?.cancel(); walk = nil
+        isOpen = false; query = ""; matches = []; current = 0
+        progress = nil; highlights = [:]; focus = nil; index = ChatSearchIndex()
     }
 
-    /// The field changed: a new query starts at the newest match, and walks
-    /// older history when nothing loaded matches.
     func setQuery(_ value: String, store: LiveConversationStore) {
         guard value != query else { return }
         query = value
         matches = index.matches(in: store.snapshot.rows, query: value)
-        current = 0
-        progress = nil
-        publishHighlights()
-        requestFocus()
-        walk?.cancel()
-        walk = nil
+        current = 0; progress = nil
+        publishHighlights(); requestFocus()
+        walk?.cancel(); walk = nil
         guard searching, matches.isEmpty else { return }
         walk = Task { [weak self, weak store] in
             try? await Task.sleep(for: ChatHistorySearch.debounce)
@@ -92,9 +69,6 @@ final class ChatSearchSession {
         }
     }
 
-    /// New rows (a page, a message, an edit) while searching: the counts
-    /// follow and the match you are on stays the one you are on. Nothing
-    /// scrolls.
     func rowsChanged(_ rows: [ChatRow]) {
         guard searching else { return }
         let next = index.matches(in: rows, query: query)
@@ -124,9 +98,7 @@ final class ChatSearchSession {
     }
 }
 
-/// The search bar, where the composer sits while a search is open: the field
-/// and Close, then the count and the older/newer steps (desktop's header
-/// field, laid out as iOS find bars are: above the keyboard).
+/// Bottom search bar shown in place of the composer while chat search is open.
 struct ChatSearchBar: View {
     let session: ChatSearchSession
     let store: LiveConversationStore
@@ -142,12 +114,8 @@ struct ChatSearchBar: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 field
-                Button {
-                    session.close()
-                } label: {
-                    Image(atum.symbol(.close))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                Button { session.close() } label: {
+                    Image(atum.symbol(.close)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(atum.color(.ink, scheme: scheme))
@@ -170,12 +138,8 @@ struct ChatSearchBar: View {
             .accessibilityHidden(!session.searching)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
-        // Solid, so the transcript never reads through the field or the count.
+        .padding(.vertical, 8)
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea(edges: .bottom))
-        // Focus set while the bar is first appearing can be dropped: ask
-        // again once it is on screen.
         .task {
             fieldFocused = true
             try? await Task.sleep(for: .milliseconds(150))
@@ -195,30 +159,25 @@ struct ChatSearchBar: View {
                 .font(.system(size: 16, weight: .light))
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                 .accessibilityHidden(true)
-            // Vertical, so the prompt wraps instead of clipping at large text
-            // sizes; Return steps to the older match and never adds a line.
-            TextField(text: Binding(get: { session.query },
-                                    set: { value in
-                                        if value.contains("\n") {
-                                            session.setQuery(value.replacingOccurrences(of: "\n", with: ""),
-                                                             store: store)
-                                            session.step(.older)
-                                        } else {
-                                            session.setQuery(value, store: store)
-                                        }
-                                    }),
-                      prompt: Text(verbatim: copy.text(.searchChat))
-                          .foregroundStyle(atum.color(.muted, scheme: scheme)),
-                      axis: .vertical) {
-                EmptyView()
-            }
-            .lineLimit(1...3)
-            .focused($fieldFocused)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .submitLabel(.search)
-            .accessibilityLabel(copy.text(.searchChat))
-            .accessibilityIdentifier("chat.search.field")
+            TextField(text: Binding(
+                get: { session.query },
+                set: { value in
+                    if value.contains("\n") {
+                        session.setQuery(value.replacingOccurrences(of: "\n", with: ""), store: store)
+                        session.step(.older)
+                    } else {
+                        session.setQuery(value, store: store)
+                    }
+                }
+            ), prompt: Text(verbatim: copy.text(.searchChat)).foregroundStyle(atum.color(.muted, scheme: scheme)),
+               axis: .vertical) { EmptyView() }
+                .lineLimit(1...3)
+                .focused($fieldFocused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .accessibilityLabel(copy.text(.searchChat))
+                .accessibilityIdentifier("chat.search.field")
         }
         .font(.body)
         .foregroundStyle(atum.color(.ink, scheme: scheme))
@@ -228,9 +187,7 @@ struct ChatSearchBar: View {
     }
 
     private func stepButton(_ direction: ChatSearch.Direction) -> some View {
-        Button {
-            session.step(direction)
-        } label: {
+        Button { session.step(direction) } label: {
             Image(atum.symbol(.chevronDown))
                 .rotationEffect(direction == .older ? .degrees(180) : .zero)
                 .frame(minWidth: 44, minHeight: 44)
@@ -243,18 +200,13 @@ struct ChatSearchBar: View {
         .accessibilityIdentifier(direction == .older ? "chat.search.older" : "chat.search.newer")
     }
 
-    /// "2/5", or "No results", then " · Searched n of N" while or after a
-    /// walk (desktop's long counter; the bar has room for its words).
     private var readoutText: String {
         guard session.searching else { return "" }
         let readout = session.readout
         let position = readout.position.map { "\($0.index)/\($0.count)" } ?? copy.text(.searchNoResults)
-        guard let history = historyLine(readout.history) else { return position }
-        return position + " · " + history
+        return [position, historyLine(readout.history)].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// Desktop's live announcement: "Result 2 of 5", or "No results", then
-    /// the history line.
     private var announcement: String {
         guard session.searching else { return "" }
         let readout = session.readout
@@ -266,24 +218,17 @@ struct ChatSearchBar: View {
 
     private func historyLine(_ history: ChatSearchReadout.History?) -> String? {
         switch history {
-        case let .searching(searched, bound)?:
-            copy.text(.searchSearching, .number(Int64(searched)), .number(Int64(bound)))
-        case let .searched(searched, bound)?:
-            copy.text(.searchSearched, .number(Int64(searched)), .number(Int64(bound)))
-        case nil:
-            nil
+        case let .searching(searched, bound)?: copy.text(.searchSearching, .number(Int64(searched)), .number(Int64(bound)))
+        case let .searched(searched, bound)?: copy.text(.searchSearched, .number(Int64(searched)), .number(Int64(bound)))
+        case nil: nil
         }
     }
 }
 
-/// Paints a search's matches into a message's text: every match a soft ink
-/// wash, the one you are on in ink (desktop `::highlight(atum-chat-search)`),
-/// in the bubble's own colours.
 enum ChatSearchPaint {
     static func paint(_ text: AttributedString, highlight: ChatSearchHighlight,
                       wash: Color, current: Color, onCurrent: Color) -> AttributedString {
-        let plain = String(text.characters)
-        let ranges = ChatSearchText.occurrences(of: highlight.needle, in: plain)
+        let ranges = ChatSearchText.occurrences(of: highlight.needle, in: String(text.characters))
         guard !ranges.isEmpty else { return text }
         var result = text
         for (number, range) in ranges.enumerated() {

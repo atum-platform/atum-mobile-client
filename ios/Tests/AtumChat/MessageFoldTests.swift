@@ -45,10 +45,12 @@ final class MessageFoldTests: XCTestCase {
         XCTAssertEqual(MessageFold.rule(screenHeight: 0, lineHeight: 0), tiny, "no window yet: the floor")
     }
 
-    func testAFoldableBubbleKeepsTheWidthItsTextSets() {
-        XCTAssertFalse(MessageFold.tightensBubble(showsToggle: true),
-                       "a trim probe passes any width for a folded body's fixed clip")
-        XCTAssertTrue(MessageFold.tightensBubble(showsToggle: false))
+    func testEstimatedLinesCountsNewlinesAndWrappingWithoutTextKit() {
+        XCTAssertEqual(MessageFold.estimatedLines(in: "", width: 300, fontSize: 17), 0)
+        XCTAssertEqual(MessageFold.estimatedLines(in: "Hello", width: 300, fontSize: 17), 1)
+        XCTAssertEqual(MessageFold.estimatedLines(in: "a\nb\nc", width: 300, fontSize: 17), 3)
+        let long = String(repeating: "word ", count: 200)
+        XCTAssertGreaterThan(MessageFold.estimatedLines(in: long, width: 280, fontSize: 17), 20)
     }
 
     /// Show more must not reflow what was read (owner, 2026-12-11). The fold
