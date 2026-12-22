@@ -482,6 +482,6 @@ final class ChatListSnapshotTests: XCTestCase {
                                       window: .init(candidates: [ownSeedCandidate], reachesStart: true))
         XCTAssertNil(resolved.entry)
         XCTAssertEqual(resolved.state, .confirmedEmpty)
-        XCTAssertFalse(resolved.needsBackfill)
+        XCTAssertFalse(resolved.needsFallback)
     }
 }
