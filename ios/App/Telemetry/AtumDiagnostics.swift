@@ -143,6 +143,9 @@ struct DiagnosticScreenReader: View {
         if router.isAccountPresented { return .settings }
         switch router.selectedTab {
         case .home:
+            if router.spaceSwitchEnabled && router.spaceScope.isCompany {
+                return router.teamSpaceRoomID == nil ? .teamSpace : .chat(.company)
+            }
             guard router.homeRoomID != nil else { return .home }
             return .chat(AtumDiagnostics.chatKind(model.conversation?.kind, company: false))
         case .teamSpace:

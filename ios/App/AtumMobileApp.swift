@@ -315,6 +315,26 @@ final class LiveRemoteNotificationRelay {
 }
 
 final class AtumAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    private weak var storedWindow: UIWindow?
+
+    /// React Native's `RCTKeyWindow()` sends `-window` to `UIApplication.shared.delegate`
+    /// when orientation changes without a foreground-active scene (for example right after
+    /// backgrounding or locking) on pure SwiftUI apps without `UIApplicationSceneManifest`.
+    /// Implementing `UIApplicationDelegate.window` satisfies both `-window` and `-setWindow:`.
+    var window: UIWindow? {
+        get {
+            if let storedWindow { return storedWindow }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let preferred = scenes.first(where: { $0.activationState == .foregroundActive })
+                ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+                ?? scenes.first
+            return preferred?.keyWindow ?? preferred?.windows.first
+        }
+        set {
+            storedWindow = newValue
+        }
+    }
+
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         let center = UNUserNotificationCenter.current()

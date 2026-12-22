@@ -103,9 +103,10 @@ enum RoomPushDecision {
 }
 
 /// Triggers retained-company reconciliation and pending push validation
-/// whenever the company workspace readiness or confirmed memberships change.
+/// whenever the company workspace readiness or retained/confirmed memberships change.
 private struct CompanyMembershipReconciliationKey: Equatable {
     let phase: CompanyWorkspaceModel.Phase
+    let retainedCompanyIDs: Set<String>
     let confirmedCompanyIDs: Set<String>
     let membersLoading: Set<String>
 }
@@ -128,7 +129,7 @@ private struct CompanyWorkContextKey: Equatable {
     let spaceScope: SpaceScope
     let selectedTab: Router.Tab
     let activeCompanyID: String?
-    let confirmedCompanyIDs: Set<String>
+    let retainedCompanyIDs: Set<String>
     let leavePending: Set<String>
     let departedCompanies: Set<String>
 }
@@ -230,7 +231,7 @@ private struct RootShell {
             guard let router, let model, !router.hidesTeamSpace else { return nil }
             if router.spaceSwitchEnabled {
                 guard let companyID = router.spaceScope.companyID,
-                      model.companyWorkspace.confirmedCompanyIDs.contains(companyID) else { return nil }
+                      model.companyWorkspace.retainedCompanyIDs.contains(companyID) else { return nil }
                 return companyID
             }
             guard router.selectedTab == .teamSpace else { return nil }
@@ -1344,13 +1345,14 @@ struct AppRoot: View {
             .background { RoomClassificationObserver(shell: shell) }
             .onChange(of: CompanyMembershipReconciliationKey(
                 phase: model.companyWorkspace.phase,
+                retainedCompanyIDs: model.companyWorkspace.retainedCompanyIDs,
                 confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs,
                 membersLoading: model.companyWorkspace.membersLoading
             )) { _, key in
-                if router.spaceSwitchEnabled, key.phase == .ready || key.phase == .hidden {
+                if router.spaceSwitchEnabled, key.phase == .ready || key.phase == .hidden || key.phase == .unavailable {
                     let openCompanyRoom = router.teamSpaceRoomID
                     let wasCompany = router.spaceScope.isCompany
-                    router.reconcileSpaceScope(confirmedCompanyIDs: key.confirmedCompanyIDs)
+                    router.reconcileSpaceScope(confirmedCompanyIDs: key.retainedCompanyIDs)
                     if wasCompany, !router.spaceScope.isCompany {
                         AccessibilityNotification.Announcement(
                             RedesignCopy.text(.spaceMembershipRevokedFallback, design: design)).post()
@@ -2070,7 +2072,7 @@ private struct RootTabsHost: View {
             spaceScope: router.spaceScope,
             selectedTab: router.selectedTab,
             activeCompanyID: model.companyWorkspace.activeCompanyID,
-            confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs,
+            retainedCompanyIDs: model.companyWorkspace.retainedCompanyIDs,
             leavePending: model.companyWorkspace.leavePending,
             departedCompanies: model.companyWorkspace.departedCompanies
         ), initial: true) { _, _ in
@@ -2145,7 +2147,7 @@ private struct CompanyBarObserver: View {
     var body: some View {
         let router = shell.router
         let companyID: String? = if router.spaceSwitchEnabled, let scopedID = router.spaceScope.companyID,
-                                    shell.model.companyWorkspace.confirmedCompanyIDs.contains(scopedID) {
+                                    shell.model.companyWorkspace.retainedCompanyIDs.contains(scopedID) {
             scopedID
         } else {
             nil
@@ -2523,12 +2525,13 @@ private struct TeamSpaceTabHost: View {
         }
         let home = shell.home.value.home
         // RD-5 (Sol R2 P1 #3): in a scoped company space, build presentation
-        // strictly from the router's company ID while it remains confirmed so
-        // a directory refresh cannot flash another company under A's scope.
+        // strictly from the router's company ID while it remains retained so
+        // a directory refresh cannot flash another company under A's scope or
+        // blank the screen during a transient refresh error.
         // The legacy Team Space tab keeps using `activeCompanyID`.
         let displayedCompanyID: String? = if router.spaceSwitchEnabled,
                                              let scopedID = router.spaceScope.companyID {
-            model.companyWorkspace.confirmedCompanyIDs.contains(scopedID) ? scopedID : nil
+            model.companyWorkspace.retainedCompanyIDs.contains(scopedID) ? scopedID : nil
         } else {
             model.companyWorkspace.activeCompanyID
         }
@@ -3144,14 +3147,18 @@ private struct LiveChatHost: View {
                     guard !teamSpaceGate.isHidden else { return }
                     if router.spaceSwitchEnabled {
                         // Sol R1 P1 #3: the board's company becomes the scope
-                        // and the workspace together, and only when it is a
-                        // confirmed membership; otherwise nothing moves.
-                        let confirmed = model.companyWorkspace.confirmedCompanyIDs
-                        guard confirmed.contains(target.companyID),
+                        // and the workspace together. Staying inside the
+                        // already-active company survives transient staleness;
+                        // switching into another company requires fresh confirmation.
+                        let eligibleCompanyIDs = router.spaceScope.companyID == target.companyID
+                            ? model.companyWorkspace.retainedCompanyIDs
+                            : model.companyWorkspace.confirmedCompanyIDs
+                        guard eligibleCompanyIDs.contains(target.companyID),
                               model.companyWorkspace.requestBoardLink(target) else { return }
                         // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the company's Board tab,
                         // whose root opens the card; the chat stays under Chats.
-                        router.showCompanyPage(.board, companyID: target.companyID, confirmedCompanyIDs: confirmed)
+                        router.showCompanyPage(.board, companyID: target.companyID,
+                                               confirmedCompanyIDs: eligibleCompanyIDs)
                     } else if model.companyWorkspace.requestBoardLink(target) {
                         router.showTeamSpaceRoot()
                     }

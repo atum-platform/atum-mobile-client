@@ -74,6 +74,8 @@ final class ConversationTests: XCTestCase {
         var leaveResult: Result<CompanyLeaveAcknowledgement, Error> = .failure(StubFailure.unavailable)
         /// Per-company conversation directories; falls back to `conversations`.
         var directoryFor: ((String) -> Result<CompanyConversationDirectory, Error>)?
+        /// Per-company snapshots; falls back to `snapshot`.
+        var snapshotFor: ((String) throws -> CompanySnapshot)?
         var expandResults: [Result<CompanyConversationAnswer, Error>] = []
         var hideResults: [Result<CompanyConversationHiddenAnswer, Error>] = []
 
@@ -86,7 +88,10 @@ final class ConversationTests: XCTestCase {
         }
 
         func companyList() async throws -> CompanyRead<CompanyList> { listRead ?? .v1_1(list) }
-        func companySnapshot(companyID: NativeID) async throws -> CompanyRead<CompanySnapshot> { .v1_1(snapshot) }
+        func companySnapshot(companyID: NativeID) async throws -> CompanyRead<CompanySnapshot> {
+            if let snapshotFor { return .v1_1(try snapshotFor(companyID.rawValue)) }
+            return .v1_1(snapshot)
+        }
         func companyChannels(companyID: NativeID) async throws -> CompanyRead<CompanyChannelDirectory> { .v1_1(channels) }
         func acceptCompanyInvitation(companyID: NativeID, requestID: NativeID,
                                      invitationID: NativeID) async throws -> CompanySnapshot { throw StubFailure.unavailable }
@@ -168,7 +173,8 @@ final class ConversationTests: XCTestCase {
     }
 
     /// The caller is Anh; Bảo, Chi and a person not yet active are the company's others.
-    private func companySnapshot() throws -> CompanySnapshot {
+    private func companySnapshot(companyID: String? = nil) throws -> CompanySnapshot {
+        let targetID = companyID ?? company
         func member(_ ref: String, _ name: String, state: String = "active", isSelf: Bool = false) -> [String: Any] {
             ["memberRef": ref, "role": "member", "state": state, "self": isSelf,
              "handle": name.lowercased().folding(options: .diacriticInsensitive, locale: nil),
@@ -176,7 +182,7 @@ final class ConversationTests: XCTestCase {
         }
         return try NativeAPI.decode(CompanySnapshot.self, from: json([
             "schemaVersion": 2,
-            "company": ["id": company, "displayName": "Acme", "role": "admin", "authorityGeneration": 1],
+            "company": ["id": targetID, "displayName": "Acme", "role": "admin", "authorityGeneration": 1],
             "members": [member(anh, "Anh", isSelf: true), member(bao, "Bảo"), member(chi, "Chi"),
                         member("BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ", "Dung", state: "invited")],
             "projects": [], "defaultChannelId": channel,
@@ -227,6 +233,7 @@ final class ConversationTests: XCTestCase {
     private func api(on: Bool = true, items: [[String: Any]]? = nil) throws -> API {
         let stub = API(list: try companyList(), channels: try channelDirectory(), snapshot: try companySnapshot(),
                        capabilities: .success(try capabilities(feature: on, active: on)))
+        stub.snapshotFor = { [self] id in try companySnapshot(companyID: id) }
         stub.conversations = [.success(try directory(items ?? [
             conversation(id: dmID, kind: .dm, people: dmPeople, roomID: dmRoom),
         ]))]

@@ -144,9 +144,14 @@ public struct CompanyInvitation: Decodable, Equatable, Sendable {
 
 public struct CompanyList: Decodable, Equatable, Sendable {
     public let schemaVersion: Int
-    public let companies: [CompanySummary]
+    public private(set) var companies: [CompanySummary]
     public let invitations: [CompanyInvitation]
     public let canCreate: Bool
+
+    /// A newer membership refusal overrides this company's older list entry.
+    public mutating func removeCompany(_ id: NativeID) {
+        companies.removeAll { $0.id == id }
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)

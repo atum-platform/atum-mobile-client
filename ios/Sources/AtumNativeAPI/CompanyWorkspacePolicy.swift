@@ -500,6 +500,27 @@ public struct CompanySnapshotCache: Equatable, Sendable {
         }
         return ids
     }
+
+    /// Listed companies whose cached member snapshot still confirms the viewer
+    /// is `.active` and not leaving, even when a transient refresh failure has
+    /// marked the snapshot stale. Used to retain an already-active company
+    /// space across transient network failures while still evicting immediately
+    /// on authoritative removal, `403 denied`, non-active member state, or a
+    /// pending leave.
+    public func retainedActiveCompanyIDs(
+        listedCompanyIDs: [String],
+        leavingCompanyIDs: Set<String>
+    ) -> Set<String> {
+        var ids = Set<String>()
+        for companyID in listedCompanyIDs {
+            guard SpaceScope.isValidCompanyID(companyID),
+                  !leavingCompanyIDs.contains(companyID),
+                  let me = snapshots[companyID]?.members.first(where: \.isSelf),
+                  me.state == .active else { continue }
+            ids.insert(companyID)
+        }
+        return ids
+    }
 }
 
 /// Pure active-member eligibility rules for Team Space rosters and channel pickers.
