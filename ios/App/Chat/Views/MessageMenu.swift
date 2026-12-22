@@ -457,7 +457,7 @@ struct ReportSheet: View {
                     TextField(ReportCopy.text(design, .reportReason), text: $reason)
                         .focused($reasonFocused).submitLabel(.send).onSubmit(submit).disabled(status != .idle)
                         .padding(.horizontal, kit.space(.s3)).frame(minHeight: kit.phoneControlHeight(.regular))
-                        .background(atum.color(.cell, scheme: scheme), in: RoundedRectangle(cornerRadius: kit.phoneRadius(.md), style: .continuous))
+                        .background(atum.color(.cell, scheme: scheme), in: RoundedRectangle(cornerRadius: kit.phoneRadius(.sm), style: .continuous))
                         .onChange(of: reason) { _, new in if new.count > ReportPolicy.reasonLimit { reason = String(new.prefix(ReportPolicy.reasonLimit)) } }
                         .accessibilityIdentifier("report.reason")
                     if failed {

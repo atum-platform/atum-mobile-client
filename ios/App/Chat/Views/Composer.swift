@@ -407,7 +407,7 @@ struct ChatComposer: View {
         }
         guard appBot.hasProviderDirectIntake else { return routes }
         let setup = AttachMenuContent.AppAction(id: "native.setup", label: ChatCopy.text(design, .appBotFillIn),
-                                                icon: "checklist", action: openSetup)
+                                                icon: "checklist", run: openSetup)
         return [setup] + routes
     }
 

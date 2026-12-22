@@ -297,10 +297,14 @@ final class ItemMapper {
 
     private func botMetadata(_ event: EventTimelineItem, uniqueID: String, content: RowContent, kind: ChatItem.Kind,
                              versionJSON: String?, latestJSON: () -> String?) -> ItemMapperBotParseCache.Value {
+        let acceptsBotMetadata: Bool = switch kind {
+        case .notice, .message, .image: true
+        default: false
+        }
         guard room.isEncrypted == false,
               room.context.kind != .appBot || room.confirmedAppBot == event.sender,
               room.catalogBotUserIDs.contains(event.sender),
-              kind == .notice || kind == .message || kind == .image,
+              acceptsBotMetadata,
               let versionJSON else { return .init(botAPI: nil, appBotMeta: nil) }
         let key = ItemMapperBotParseCache.Key(
             uniqueID: uniqueID, body: content.body, isEdited: content.isEdited, roomIsEncrypted: room.isEncrypted,
