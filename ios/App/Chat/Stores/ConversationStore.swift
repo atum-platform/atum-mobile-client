@@ -49,6 +49,16 @@ struct ConversationRoomInfo: Sendable {
     /// while membership is unknown, and also consider senders in loaded history.
     var confirmedMemberUserIDs: Set<String>? = nil
 
+    fileprivate var confirmedBot: String? {
+        guard context.agentUserIDs.count == 1, let bot = context.agentUserIDs.first,
+              catalogBotUserIDs.contains(bot),
+              BotAPIRichMessage.isConfirmedOneToOneBotRoom(
+                kind: context.kind, ownUserID: context.ownUserID, expectedBotUserID: bot,
+                confirmedMemberUserIDs: confirmedMemberUserIDs, isThread: threadRootID != nil
+              ) else { return nil }
+        return bot
+    }
+
     fileprivate var mappingContext: RoomContext {
         var context = context
         context.knownAgentUserIDs = nil
@@ -586,14 +596,16 @@ final class LiveConversationStore: ConversationStore {
     /// when their values change, keeping `ChatComposer` and chips lifecycle
     /// isolated from per-token `snapshot` mutations.
     private func refreshChatChipsMirrors(forceRowScan: Bool = false) {
-        let zeroOwn = !isClosed && core.isAttached && core.reachedTimelineStart
-            && core.pendingSends.isEmpty && !snapshotHasOwnMessage
+        let zeroOwn = !isClosed && core.hasCurrentHistory
+            && core.pendingSends.isEmpty && !sendHandoff.isPending && !snapshotHasOwnMessage
         if zeroOwn != confirmedZeroOwnMessages { confirmedZeroOwnMessages = zeroOwn }
-        let bot = isClosed ? nil : confirmedOneToOneBotUserID
+        let bot = isClosed || !core.isAttached ? nil : confirmedOneToOneBotUserID
         if forceRowScan || bot != cachedChatChipsBotUserID {
             cachedChatChipsBotUserID = bot
             let botRowID = bot.flatMap { botID in
-                snapshot.rows.last { !$0.item.isOwn && $0.item.sender == botID }?.id
+                snapshot.rows.last {
+                    !$0.item.isOwn && !$0.item.isRedacted && $0.item.kind.isEventContent && $0.item.sender == botID
+                }?.id
             }
             if botRowID != latestChatChipsBotRowID { latestChatChipsBotRowID = botRowID }
         }
@@ -775,7 +787,8 @@ final class LiveConversationStore: ConversationStore {
         kind = info.context.kind
         originalTitle = info.title
         ownUserID = info.context.ownUserID
-        roomIsEncrypted = info.roomIsEncrypted
+        // Roster rows can carry forward a previous session's plain flag.
+        roomIsEncrypted = info.roomIsEncrypted == true ? true : nil
         agentUserIDs = info.context.agentUserIDs
         shareActivity = info.shareActivity
         self.info = info
@@ -823,9 +836,14 @@ final class LiveConversationStore: ConversationStore {
         let changedSenders = mapperInfo.mappingAgentUserIDs.symmetricDifference(updated.mappingAgentUserIDs)
             .union(mapperInfo.catalogBotUserIDs.symmetricDifference(updated.catalogBotUserIDs))
         let relevantSenders = updated.confirmedMemberUserIDs?.union(mappedSenderIDs)
-        let effectiveUpdatedEncryption = updated.roomIsEncrypted
-            ?? (room != nil && roomIsEncrypted == false ? false : nil)
+        // Positive evidence is permanent for this room. A roster update
+        // cannot grant plain privileges or overrule a live SDK check.
+        let encrypted = roomIsEncrypted == true || updated.roomIsEncrypted == true
+            || room.map { TimelineController.cachedEncryption(of: $0) == true } == true
+        let effectiveUpdatedEncryption: Bool? = encrypted ? true
+            : (room == nil ? updated.roomIsEncrypted : roomIsEncrypted)
         let mappingChanged = mapperInfo.mappingContext != updated.mappingContext
+            || mapperInfo.confirmedBot != updated.confirmedBot
             || (mapperInfo.roomIsEncrypted == false) != (effectiveUpdatedEncryption == false)
             || (mapperInfo.languageCode != updated.languageCode
                 && updated.context.kind == .appBot)
@@ -838,11 +856,9 @@ final class LiveConversationStore: ConversationStore {
         }
         // Positive encryption evidence applies at once (fail closed): the
         // chips strip and its cache must not wait for a reattach.
-        if updated.roomIsEncrypted == true, roomIsEncrypted != true { roomIsEncrypted = true }
+        if encrypted, roomIsEncrypted != true { roomIsEncrypted = true }
         info = updated
-        if effectiveUpdatedEncryption == false, info.roomIsEncrypted == nil {
-            info.roomIsEncrypted = false
-        }
+        if encrypted { info.roomIsEncrypted = true }
         if scopeChanged || mappingChanged { refreshAwaitingAnswer() }
         if scopeChanged || mappingChanged { contextRevision &+= 1 }
         if let makeTyping { self.makeTyping = makeTyping }
@@ -863,7 +879,8 @@ final class LiveConversationStore: ConversationStore {
         // Withdraw protected rows before retaining anything for handover.
         core.updateContext(updated.context, replacingMapping: true)
         detach()
-        mapperInfo = updated
+        mapperInfo = info
+        mapperInfo.roomIsEncrypted = effectiveUpdatedEncryption
         if kind != updated.context.kind { hasTurnStopSnapshot = false }
         kind = updated.context.kind
         agentUserIDs = updated.context.agentUserIDs
@@ -1005,22 +1022,12 @@ final class LiveConversationStore: ConversationStore {
     /// The catalog bot user ID when this store has confirmed one-to-one
     /// membership with exactly that catalog bot (non-thread `.appBot` room).
     private var confirmedOneToOneBotUserID: String? {
-        guard info.context.agentUserIDs.count == 1,
-              let bot = info.context.agentUserIDs.first,
-              info.catalogBotUserIDs.contains(bot) else { return nil }
-        guard BotAPIRichMessage.isConfirmedOneToOneBotRoom(
-            kind: kind,
-            ownUserID: info.context.ownUserID,
-            expectedBotUserID: bot,
-            confirmedMemberUserIDs: info.confirmedMemberUserIDs,
-            isThread: info.threadRootID != nil
-        ) else { return nil }
-        return bot
+        roomIsEncrypted == false ? info.confirmedBot : nil
     }
 
     /// Bot API 1.3 composer chips: the catalog bot this open, non-thread
     /// room is a confirmed one-to-one chat with (nil otherwise, and once the
-    /// store is closed). Encryption is judged separately (`roomIsEncrypted`).
+    /// store is closed or the active timeline lacks plain-room proof).
     var chatChipsBotUserID: String? {
         _ = chatChipsFactsRevision
         return isClosed ? nil : confirmedOneToOneBotUserID
@@ -1032,7 +1039,7 @@ final class LiveConversationStore: ConversationStore {
 
     /// Bot API 1.3 chips: what the live facts say about this room for the
     /// app's expected bot (`AppBotChatChipsPolicy.roomEvidence`). Cached
-    /// chips render only while it is `.unknown`; `.disproven` drops them.
+    /// chips require `.verified` to render. `.disproven` drops them.
     func chatChipsRoomEvidence(expectedBotUserID: String) -> AppBotChatChipsPolicy.RoomEvidence {
         _ = chatChipsFactsRevision
         return AppBotChatChipsPolicy.roomEvidence(
@@ -1347,39 +1354,40 @@ final class LiveConversationStore: ConversationStore {
         turnStop.announce = announce
     }
 
-    /// Resolves the room's initial encryption state before attaching the first
-    /// `Timeline`. Seeds from the live SDK's cached state, then the session's
-    /// known `ConversationRoomInfo.roomIsEncrypted`; for app-bot rooms where
-    /// both are still unknown (`nil`), awaits the SDK's local encryption check
-    /// up front so plain app-bot rooms never mount encrypted-stripped and
-    /// double-attach. Strictly fail-closed: encrypted (`true`) and unknown
-    /// (`nil`) never grant plain-room privileges.
+    /// A positive signal always wins. A historical roster negative never
+    /// authorizes a mapper. Verify app chats before creating the timeline.
     static func resolveInitialEncryption(
         kind: RoomKind,
         cachedEncryption: Bool?,
         infoEncryption: Bool?,
         loadLatestEncryption: () async -> Bool?
     ) async -> Bool? {
-        if let cachedEncryption { return cachedEncryption }
-        if let infoEncryption { return infoEncryption }
-        guard kind == .appBot else { return nil }
+        if cachedEncryption == true || infoEncryption == true { return true }
+        guard kind == .appBot else { return cachedEncryption }
         return await loadLatestEncryption()
     }
 
     /// Opens the room's timeline on the current session. Called on open and
     /// after every session renewal; a previous timeline is closed first.
     func attach(room: Room, isCurrent: @escaping @MainActor () -> Bool = { true }) async {
+        await attachVerifiedRoom(room, isCurrent: isCurrent, verifiedPlain: false)
+    }
+
+    private func attachVerifiedRoom(_ room: Room, isCurrent: @escaping @MainActor () -> Bool,
+                                    verifiedPlain: Bool) async {
         guard !isClosed, !Task.isCancelled, room.membership() == .joined, isCurrent() else { return }
         if initialTimelineState == .unavailable { initialTimelineState = .waiting }
         detach()
         self.room = room
         roomIsCurrent = isCurrent
+        mapperInfo = info
+        mapperInfo.roomIsEncrypted = roomIsEncrypted
         generation &+= 1
         let generation = generation
         // Before the timeline (and before the chips read can land), so a
         // chips signal sent while the chat opens is never missed.
         observeChatChipsSignals(in: room, generation: generation)
-        let isEncrypted = await Self.resolveInitialEncryption(
+        let resolved = verifiedPlain ? false : await Self.resolveInitialEncryption(
             kind: info.context.kind,
             cachedEncryption: TimelineController.cachedEncryption(of: room),
             infoEncryption: info.roomIsEncrypted,
@@ -1387,8 +1395,12 @@ final class LiveConversationStore: ConversationStore {
         )
         guard generation == self.generation, !isClosed, !Task.isCancelled, isCurrent(),
               room.membership() == .joined else { return }
+        // Re-check after suspension. An encryption update may have landed
+        // before this task resumed, even when the old mapper was unknown.
+        let isEncrypted = roomIsEncrypted == true || info.roomIsEncrypted == true
+            || TimelineController.cachedEncryption(of: room) == true ? true : resolved
         roomIsEncrypted = isEncrypted
-        if info.roomIsEncrypted == nil, let isEncrypted { info.roomIsEncrypted = isEncrypted }
+        if isEncrypted == true { info.roomIsEncrypted = true }
         mapperInfo = info
         mapperInfo.roomIsEncrypted = isEncrypted
         // Keep SDK profile labels as fallbacks in the buffer. Account names
@@ -1396,7 +1408,8 @@ final class LiveConversationStore: ConversationStore {
         let mapperRoom = ItemMapperRoom(roomID: roomID, context: info.context, isEncrypted: isEncrypted,
                                         knownNames: [:],
                                         catalogBotUserIDs: info.catalogBotUserIDs,
-                                        languageCode: info.languageCode)
+                                        languageCode: info.languageCode,
+                                        confirmedAppBot: info.confirmedBot)
         do {
             let controller = try await TimelineController.make(room: room, mapperRoom: mapperRoom,
                                                                generation: generation, aliases: identityAliases,
@@ -1409,14 +1422,37 @@ final class LiveConversationStore: ConversationStore {
                 controller.close()
                 return
             }
-            roomMembershipHandle = room.subscribeToRoomInfoUpdates(listener: RoomMembershipLossListener {
-                [weak self] in
-                guard let self, self.generation == generation, !self.isClosed, room.membership() != .joined else { return }
-                self.detach()
+            let initialSDKState = TimelineController.cachedEncryption(of: room)
+            roomMembershipHandle = room.subscribeToRoomInfoUpdates(listener: ConversationRoomListener {
+                [weak self] encrypted in
+                guard let self, self.generation == generation, !self.isClosed else { return }
+                guard room.membership() == .joined else { self.detach(); return }
+                guard isCurrent(), self.roomIsEncrypted != true else { return }
+                if encrypted == true {
+                    self.info.roomIsEncrypted = true
+                    self.roomIsEncrypted = true
+                    guard isEncrypted == false else { return }
+                } else if encrypted == nil {
+                    guard isEncrypted == false, initialSDKState == false,
+                          TimelineController.cachedEncryption(of: room) == nil else { return }
+                } else {
+                    // An immediate replay of a cached negative cannot restart
+                    // a failed latest-state check on every subscription.
+                    guard isEncrypted == nil, initialSDKState == nil,
+                          TimelineController.cachedEncryption(of: room) == false else { return }
+                }
+                await self.attach(room: room, isCurrent: isCurrent)
             })
             guard room.membership() == .joined else {
                 controller.close()
                 detach()
+                return
+            }
+            // The room may have encrypted while TimelineController.make suspended.
+            if isEncrypted == false, initialSDKState == true {
+                controller.close()
+                info.roomIsEncrypted = true
+                await attach(room: room, isCurrent: isCurrent)
                 return
             }
             startTyping(on: room)
@@ -1424,7 +1460,9 @@ final class LiveConversationStore: ConversationStore {
             guard generation == self.generation, !isClosed, !Task.isCancelled, isCurrent() else { return }
             if let timeline = controller.rosterTimeline { onRosterTimeline?(timeline) }
             observeRoomMentionPermission(in: room, generation: generation)
-            if isEncrypted == nil { refreshUnknownEncryption(in: room, generation: generation, isCurrent: isCurrent) }
+            if isEncrypted == nil, kind != .appBot || initialSDKState == false {
+                refreshUnknownEncryption(in: room, generation: generation, isCurrent: isCurrent)
+            }
         } catch {
             guard generation == self.generation, !isClosed, isCurrent() else { return }
             attachFailed(outcome: "open_failed")
@@ -1438,10 +1476,16 @@ final class LiveConversationStore: ConversationStore {
             guard let self, !Task.isCancelled, self.generation == generation,
                   !self.isClosed, isCurrent(), let encryption else { return }
             self.encryptionRefresh = nil
-            self.roomIsEncrypted = encryption
+            guard self.roomIsEncrypted != true, self.info.roomIsEncrypted != true else { return }
+            if encryption {
+                self.roomIsEncrypted = true
+                self.info.roomIsEncrypted = true
+            }
             // Unknown and encrypted both use the same mapping rule. Only a
             // positively plain room needs to replay the SDK's reset.
-            if !encryption { await self.attach(room: room, isCurrent: isCurrent) }
+            if !encryption {
+                await self.attachVerifiedRoom(room, isCurrent: isCurrent, verifiedPlain: true)
+            }
         }
         encryptionRefresh = task
     }
@@ -1455,6 +1499,9 @@ final class LiveConversationStore: ConversationStore {
         detach()
         room = nil
         roomIsCurrent = nil
+        // Scripted sources supply their own trusted fixture facts.
+        roomIsEncrypted = info.roomIsEncrypted
+        mapperInfo = info
         generation &+= 1
         let controller = TimelineController(source: source, roomID: roomID, context: info.context,
                                             generation: generation, echoAliases: identityAliases, clock: clock)
@@ -1529,6 +1576,8 @@ final class LiveConversationStore: ConversationStore {
         roomMentionPowerTask = nil
         closeTimeline()
         stopTyping()
+        if mapperInfo.roomIsEncrypted == false { core.withdrawBotMetadata() }
+        if roomIsEncrypted == false { roomIsEncrypted = nil }
         core.detached()
         sync()
     }
@@ -1553,6 +1602,9 @@ final class LiveConversationStore: ConversationStore {
         let heldReply = core.pendingSends.lazy.compactMap(\.replyToEventID).first
         let leaving = core.leaving()
         isClosed = true
+        chatChipsFactsRevision &+= 1
+        roomMembershipHandle?.cancel()
+        roomMembershipHandle = nil
         sendHandoff = ComposerSendHandoff()
         isAwaitingAnswer = false
         heldRetry?.cancel()
@@ -2172,7 +2224,10 @@ final class LiveConversationStore: ConversationStore {
 
     private func refreshSendInFlight() {
         let inFlight = !isClosed && (rowsSendInFlight || sendHandoff.isPending)
-        if inFlight != hasSendInFlight { hasSendInFlight = inFlight }
+        if inFlight != hasSendInFlight {
+            hasSendInFlight = inFlight
+            refreshChatChipsMirrors()
+        }
     }
 
     /// A send leaves the composer: `sending` holds until its row lands.
@@ -2241,5 +2296,24 @@ private final class ChatChipsSignalListener: RoomMessageLikeEventsListener {
     func onEvent(event: RoomMessageLikeEvent) {
         continuation.yield(Signal(sender: event.sender, encrypted: event.encryptionInfo != nil,
                                   contentJSON: event.contentJson))
+    }
+}
+
+/// Observe encryption on the open Room itself, including when roster delivery
+/// lags behind the timeline. Main-actor work is fenced by attach generation.
+private final class ConversationRoomListener: RoomInfoListener {
+    private let update: @MainActor @Sendable (Bool?) async -> Void
+
+    init(_ update: @escaping @MainActor @Sendable (Bool?) async -> Void) {
+        self.update = update
+    }
+
+    func call(roomInfo: RoomInfo) {
+        let encrypted: Bool? = switch roomInfo.encryptionState {
+        case .encrypted: true
+        case .notEncrypted: false
+        case .unknown: nil
+        }
+        Task { @MainActor in await update(encrypted) }
     }
 }

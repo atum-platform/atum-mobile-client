@@ -1,0 +1,9 @@
+# Chat C1 verification and handover
+
+REQ-CHAT-NATIVE-ELEMENTX-CUT-50-01, Slice C1. Local review of 4950053c.
+
+- A retained roster negative is insufficient to authorize app chat. Verify live SDK encryption before constructing its mapper, preserve positive encryption across refreshes, and fence asynchronous results by generation. The open room listener handles encryption changes even if the roster lags. Direct app chat metadata needs confirmed membership. Session handover withdraws bot payloads without discarding text, drafts or queued sends.
+- Chip mirrors exclude redactions and account for the interval from Send to local echo. Starter eligibility waits for the current timeline's first projection and history boundary. Cached chips wait for live room evidence. Expiry re-arms on a wall clock adjustment. A deferred scroll and inset change in the same geometry callback now issue one bottom command.
+- A server can replace a bot room without changing Matrix state. A warm canonical-room hint permits parallel status and chips GETs. This saves the serial wait while keeping the status request. Writes wait for fresh status. Invalidation fences pending status reads, and forbidden or missing rooms lose their cached chip state.
+- Edited events use the exact latest envelope in the bounded parse key, including edits that change actions alone. Notice projection retains at most 256 notice rows and still evaluates the entire set together. Holding inserts only a rounded shadow background to preserve the original bubble's state.
+- Local checks before the checkpoint included the SwiftPM handover regression, Swift parsing, design lint and isolated Swift 6 type checks of the cache, chip transport, lifecycle, loader and shadow code. The coordinator needs the app target and device checks for Matrix SDK integration, gesture identity and visual bottom-follow. SwiftPM excludes AppTests.

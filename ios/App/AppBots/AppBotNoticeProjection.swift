@@ -23,12 +23,13 @@ struct AppBotNoticeProjectionInput: Equatable, Sendable {
 /// the first frame with zero post-render `Task.detached` pop-in.
 @MainActor
 final class AppBotNoticeProjectionCache {
+    private let maximumCachedNotices = 256
     private var lastInput: AppBotNoticeProjectionInput?
     private var lastDisplays = [String: AppBotNoticeDisplay]()
 
     func displays(rows: [ChatRow], catalog: AppBotCatalogPresentation,
                   roomID: String, roomIsEncrypted: Bool?) -> [String: AppBotNoticeDisplay] {
-        guard !catalog.appsByBotUserID.isEmpty else {
+        guard roomIsEncrypted == false, !catalog.appsByBotUserID.isEmpty else {
             lastInput = nil
             if !lastDisplays.isEmpty { lastDisplays = [:] }
             return [:]
@@ -47,14 +48,21 @@ final class AppBotNoticeProjectionCache {
         )
         if input == lastInput { return lastDisplays }
         let projected = AppBotNoticeProjection.displays(input)
-        lastInput = input
-        lastDisplays = projected
+        // Project all notices together for newest-action-wins semantics.
+        // A very long history must not be retained by the memo.
+        if noticeRows.count <= maximumCachedNotices {
+            lastInput = input
+            lastDisplays = projected
+        } else {
+            lastInput = nil
+            lastDisplays = [:]
+        }
         return projected
     }
 }
 
 enum AppBotNoticeProjection {
-    /// Parse and project outside the main actor. Input rows are immutable
+    /// Parse and project the authenticated notices. Input rows are immutable
     /// values, so a later snapshot simply replaces this result by row ID.
     static func displays(_ input: AppBotNoticeProjectionInput) -> [String: AppBotNoticeDisplay] {
         guard !input.catalog.appsByBotUserID.isEmpty else { return [:] }

@@ -1,6 +1,7 @@
 import AtumChat
 import AtumNativeAPI
 import SwiftUI
+import UIKit
 
 // Bot API 1.3 composer nudge chips (`atum.chat-chips/1`). A row of the app
 // bot's suggestions directly above the composer, in a plain (unencrypted),
@@ -57,11 +58,20 @@ struct AppBotChatChipsLifecycleHost: View {
     }
 
     private var eligibleScope: AppBotChatChipsController.Scope? {
-        guard evidence == .verified,
+        guard context.scope.roomID == store.roomID,
+              context.controller.accountGeneration == context.scope.accountGeneration,
+              evidence == .verified,
               AppBotChatChipsPolicy.fetchEligible(
                   verifiedOneToOneAppBot: store.chatChipsBotUserID == context.botUserID,
                   roomIsEncrypted: store.roomIsEncrypted) else { return nil }
         return context.scope
+    }
+
+    private struct LoadKey: Equatable {
+        let scope: AppBotChatChipsController.Scope?
+        let bot: String
+        let store: ObjectIdentifier
+        let controller: ObjectIdentifier
     }
 
     private var dropCheck: DropCheck {
@@ -80,20 +90,22 @@ struct AppBotChatChipsLifecycleHost: View {
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .task(id: scope) {
-                guard let scope else { return }
+            .task(id: LoadKey(scope: scope, bot: botUserID, store: ObjectIdentifier(store),
+                              controller: ObjectIdentifier(controller))) {
+                guard let scope, !Task.isCancelled, eligibleScope == scope else { return }
                 // Verified live: remember it (with the chips, on disk) so the
                 // next open renders at once, then read quietly.
                 controller.confirmRoom(scope, botUserID: botUserID)
                 await controller.refresh(scope)
                 // Replay a signal heard while the room was still being
                 // verified, or while that first read was in flight.
-                if !Task.isCancelled, let held = store.chatChipsSignalRevision(from: botUserID) {
+                if !Task.isCancelled, eligibleScope == scope, let held = store.chatChipsSignalRevision(from: botUserID) {
                     controller.noteSignal(scope, revision: held)
                 }
             }
             .onChange(of: dropCheck, initial: true) { _, check in
-                guard check.drop else { return }
+                guard check.drop, evidence == .disproven
+                    || controller.verifiedBots[check.scope].map({ $0 != botUserID }) == true else { return }
                 controller.forgetRoom(check.scope)
             }
             .onChange(of: heldSignal) { _, revision in
@@ -103,7 +115,9 @@ struct AppBotChatChipsLifecycleHost: View {
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active, let scope else { return }
                 Task { @MainActor in
+                    guard eligibleScope == scope else { return }
                     await controller.refresh(scope)
+                    guard eligibleScope == scope else { return }
                     await controller.reconcilePendingDismissals()
                 }
             }
@@ -133,9 +147,12 @@ struct AppBotChatChipsStrip: View {
     /// Bumped once by the single one-shot expiry timer when the earliest
     /// visible dynamic chip expires (zero periodic wakeups).
     @State private var expiryTick: UInt64 = 0
+    private struct ExpiryKey: Equatable {
+        let deadline: Int64?
+        let tick: UInt64
+    }
 
     var body: some View {
-        let _ = expiryTick
         if AppBotChatChipsPolicy.stripVisible(facts) {
             let nowMs = Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
             let state = context.controller.state(for: context.scope)
@@ -150,12 +167,19 @@ struct AppBotChatChipsStrip: View {
             // Expired chips leave on their own via one-shot sleep to the
             // earliest visible expiry; cancelled automatically on empty,
             // change, or disappear.
-            .task(id: nextExpiry) {
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                expiryTick &+= 1
+            }
+            .task(id: ExpiryKey(deadline: nextExpiry, tick: expiryTick)) {
                 guard let nextExpiry else { return }
                 let currentMs = Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
-                let waitMs = max(0, nextExpiry - currentMs) + 1
-                try? await Task.sleep(for: .milliseconds(waitMs))
+                if nextExpiry > currentMs {
+                    // Bound very distant wire dates to a representable sleep.
+                    let delay = min(nextExpiry - currentMs, 31_536_000_000)
+                    do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                }
                 guard !Task.isCancelled else { return }
+                // Re-arm even if a clock rollback left the same deadline.
                 expiryTick &+= 1
             }
         }
@@ -275,7 +299,12 @@ struct AppBotChatChipsStrip: View {
     /// Re-judged at the tap: a reply only fills an empty draft; a route
     /// only opens through the app's signed launch, for this chat's own app.
     private func perform(_ chip: AppBotChatChipDisplay) {
-        guard AppBotChatChipsPolicy.stripVisible(facts) else { return }
+        guard AppBotChatChipsPolicy.stripVisible(facts),
+              store.chatChipsRoomEvidence(expectedBotUserID: context.botUserID) == .verified,
+              context.controller.accountGeneration == context.scope.accountGeneration,
+              store.roomID == context.scope.roomID,
+              visibleChips(state: context.controller.state(for: context.scope),
+                           nowMs: Int64(Date().timeIntervalSince1970 * 1000)).contains(chip) else { return }
         switch chip.action {
         case let .fillDraft(text):
             guard store.draft.isEmpty else { return }

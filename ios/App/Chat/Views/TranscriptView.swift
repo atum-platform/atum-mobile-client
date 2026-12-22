@@ -74,7 +74,10 @@ struct TranscriptView: View {
         // content row. As a row it added ~38 pt above the anchored content
         // and took it away again, around every page; it is drawn in a fixed
         // overlay instead (`loadingEarlierOverlay`).
-        let derived = viewport.held?.transcript ?? store.transcript
+        // A drag may freeze layout, never the previous session's bot authority.
+        let derived = viewport.held.flatMap {
+            $0.scope == StoreRevisionKey(store, store.timelineGeneration) ? $0.transcript : nil
+        } ?? store.transcript
         let rows = derived.contentRows
         let target = store.searchTargetEventID
         let _ = relayHandlers()
@@ -120,7 +123,7 @@ struct TranscriptView: View {
         let appBotNotices = appBotNoticeCache.displays(rows: derived.contentRows, catalog: appBotCatalog,
                                                        roomID: store.roomID, roomIsEncrypted: store.roomIsEncrypted)
         let scroll = scrollBody(derived.contentRows, following: following, growing: growing,
-                                botReplyRowID: derived.botReplyRowID, appBotNotices: appBotNotices)
+                                botReplyRowID: store.transcript.botReplyRowID, appBotNotices: appBotNotices)
             .overlay(alignment: .top) { loadingEarlierOverlay(derived.loadingEarlier && nearTop) }
         let observed = observingChanges(scroll, derived: derived)
         withRowInteractions(observed)
@@ -369,6 +372,9 @@ struct TranscriptView: View {
                 #if DEBUG
                 ChatBlipProbe.record("scroll-applied reason=deferred")
                 #endif
+                scratch.pendingHold = nil
+                updateBottomVisible()
+                return
             }
         }
         if scratch.placingSearchMatch {
@@ -683,7 +689,8 @@ struct TranscriptView: View {
                                        scratch: TranscriptScratch) {
         let holds = scratch.motion == .user && !store.follow.isFollowing
         if holds, viewport.held == nil {
-            viewport.held = HeldTranscript(transcript: store.transcript, rowOrderRevision: store.rowOrderRevision)
+            viewport.held = HeldTranscript(scope: StoreRevisionKey(store, store.timelineGeneration),
+                                           transcript: store.transcript, rowOrderRevision: store.rowOrderRevision)
         } else if !holds, viewport.held != nil {
             viewport.held = nil
         }
@@ -1189,6 +1196,7 @@ struct StoreRevisionKey: Equatable {
 /// §2.4: the transcript on screen while I drag or fling a detached chat, and
 /// the row order it was taken at (the row-order change waits for the release).
 private struct HeldTranscript: Equatable {
+    let scope: StoreRevisionKey
     let transcript: TranscriptDerived
     let rowOrderRevision: UInt64
 }

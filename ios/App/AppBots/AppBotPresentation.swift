@@ -242,8 +242,8 @@ final class AppBotPresenter {
 }
 
 /// Per-`(accountGeneration, slug)` cache of canonical `appBotStatus.roomID`
-/// values so repeated Bot API 1.3 chips fetches avoid a serial
-/// `GET /apps/{slug}/bot/status` round-trip before every `GET /bot/chips`.
+/// hints. A hit permits parallel reads, never a write or publication
+/// without fresh authority. Invalidation fences late responses.
 /// Invalidated on account change, catalog refresh, room-list membership or
 /// encryption changes, pointer updates, mismatch, or downstream error.
 struct AppBotCanonicalRoomCache: Equatable, Sendable {
@@ -253,6 +253,7 @@ struct AppBotCanonicalRoomCache: Equatable, Sendable {
     }
 
     private var roomIDByKey = [Key: String]()
+    private(set) var revision: UInt64 = 0
 
     func roomID(accountGeneration: UInt64, slug: String) -> String? {
         roomIDByKey[Key(accountGeneration: accountGeneration, slug: slug)]
@@ -264,10 +265,12 @@ struct AppBotCanonicalRoomCache: Equatable, Sendable {
     }
 
     mutating func invalidate(accountGeneration: UInt64, slug: String) {
+        revision &+= 1
         roomIDByKey.removeValue(forKey: Key(accountGeneration: accountGeneration, slug: slug))
     }
 
     mutating func invalidateAll() {
+        revision &+= 1
         roomIDByKey.removeAll()
     }
 }

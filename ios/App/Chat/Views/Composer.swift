@@ -193,22 +193,20 @@ struct ChatComposer: View {
     }
 
     /// What can hide the Bot API 1.3 chips strip (`AppBotChatChipsPolicy.stripVisible`).
-    /// Before the live checks answer, this account's cached chips may show
-    /// in a room the cache verified with the same bot, unless the store has
-    /// disproven it (`AppBotChatChipsPolicy.rendersCached`).
+    /// Disk state supplies chips only after live membership and encryption
+    /// are confirmed. A previous session cannot authorize this one.
     private func chatChipFacts(_ chips: AppBotChatChipsContext) -> AppBotChatChipsPolicy.StripFacts {
-        let evidence = store.chatChipsRoomEvidence(expectedBotUserID: chips.botUserID)
         return AppBotChatChipsPolicy.StripFacts(
-            verifiedOneToOneAppBot: store.chatChipsBotUserID == chips.botUserID,
+            verifiedOneToOneAppBot: store.chatChipsRoomEvidence(expectedBotUserID: chips.botUserID) == .verified
+                && chips.controller.accountGeneration == chips.scope.accountGeneration
+                && chips.scope.roomID == store.roomID
+                && chips.controller.verifiedBots[chips.scope] == chips.botUserID,
             roomIsEncrypted: store.roomIsEncrypted,
             composerReady: store.mediaComposer.refusal == nil && !(mediaPresenter?.covers ?? false),
             replyOrEditActive: store.replyTarget != nil || store.editTarget != nil,
             voiceActive: voiceNoteLedgeShown,
             draftIsEmpty: store.draftIsEmpty,
-            hasAttachments: !store.mediaComposer.items.isEmpty,
-            cachedRoomEligible: AppBotChatChipsPolicy.rendersCached(
-                evidence, cachedBotUserID: chips.controller.verifiedBots[chips.scope],
-                expectedBotUserID: chips.botUserID))
+            hasAttachments: !store.mediaComposer.items.isEmpty)
     }
 
     /// The voice-note ledge replaces the pill (recording, review or send).

@@ -25,6 +25,8 @@ struct ItemMapperRoom: Sendable {
     /// The app's copy language, for a catalog bot's two-language notice
     /// (`MobileAppBotRoomPolicy.noticeLine`, §4.2 item 3).
     let languageCode: String
+    /// Provisional app DMs do not authorize rich actions or setup notices.
+    var confirmedAppBot: String? = nil
 }
 
 /// One mapped SDK item: the row value plus the facts the contract does not
@@ -59,6 +61,12 @@ struct ItemMapperBotParseCache {
         let body: String
         let isEdited: Bool
         let roomIsEncrypted: Bool?
+        let sender: String
+        let event: ChatEventRef
+        let timestamp: UInt64
+        let kind: ChatItem.Kind
+        // Compare exact bytes, including action-only edits and m.new_content.
+        let envelope: Data
     }
 
     struct Value: Equatable, Sendable {
@@ -198,7 +206,7 @@ final class ItemMapper {
                                     originalJSON: content.isEdited ? originalJSON : nil)
             : AtumTurnMarkers()
         let botMetadata = botMetadata(event, uniqueID: uniqueID, content: content, kind: kind,
-                                      latestJSON: latestJSON)
+                                      versionJSON: effectiveLatestForSidecars, latestJSON: latestJSON)
         var item = ChatItem(
             // §2.3 rule 2, the one place a row's ID is chosen; the rule is
             // `DisplayIdentityTable` (AtumChat, tested).
@@ -456,12 +464,13 @@ final class ItemMapper {
 
     /// Memoized `appBotMeta` + `botAPI` decode for a catalog bot's plain-room
     /// messages and notices. Fail-closed on encrypted or unknown rooms;
-    /// read-receipt, reaction, and local send-state `.set` diffs hit the
-    /// bounded cache without crossing UniFFI `latestJson()` or re-decoding JSON.
+    /// unedited remote events reuse the original JSON. Edited events use
+    /// the latest envelope already fetched for the other sidecars.
     private func botMetadata(_ event: EventTimelineItem, uniqueID: String,
                              content: RowContent, kind: ChatItem.Kind,
-                             latestJSON: () -> String?) -> ItemMapperBotParseCache.Value {
+                             versionJSON: String?, latestJSON: () -> String?) -> ItemMapperBotParseCache.Value {
         guard room.isEncrypted == false,
+              room.context.kind != .appBot || room.confirmedAppBot == event.sender,
               room.catalogBotUserIDs.contains(event.sender) else {
             return .init(botAPI: nil, appBotMeta: nil)
         }
@@ -469,13 +478,17 @@ final class ItemMapper {
         case .notice, .message, .image: break
         default: return .init(botAPI: nil, appBotMeta: nil)
         }
+        guard let versionJSON else { return .init(botAPI: nil, appBotMeta: nil) }
         let key = ItemMapperBotParseCache.Key(
             uniqueID: uniqueID,
             body: content.body,
             isEdited: content.isEdited,
-            roomIsEncrypted: room.isEncrypted
+            roomIsEncrypted: room.isEncrypted,
+            sender: event.sender, event: ChatEventRef(event.eventOrTransactionId),
+            timestamp: event.timestamp, kind: kind, envelope: Data(versionJSON.utf8)
         )
         return botParseCache.value(for: key) {
+            // Only the SDK's latest envelope can supply actionable metadata.
             guard let raw = latestJSON() else { return .init(botAPI: nil, appBotMeta: nil) }
             if case .notice = kind {
                 return .init(botAPI: nil, appBotMeta: raw)

@@ -201,7 +201,7 @@ private struct MessageMenuModifier: ViewModifier {
                 // Gate offscreen compositing + dual lift shadows strictly to active
                 // hold so normal scrolling executes zero offscreen CoreAnimation
                 // render passes per bubble.
-                .modifier(HoldLiftModifier(holding: holding))
+                .modifier(HoldLiftModifier(holding: holding, radius: design.kit.phoneRadius(.lg)))
                 // TOUCH2 (spec M1): under Reduce Motion the bubble still lifts,
                 // but at once, with no spring, as Element X does.
                 .scaleEffect(holding ? Self.liftedScale : 1)
@@ -265,16 +265,22 @@ private struct MessageMenuModifier: ViewModifier {
 /// is true so normal scrolling executes zero offscreen CoreAnimation passes.
 private struct HoldLiftModifier: ViewModifier {
     let holding: Bool
+    let radius: CGFloat
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if holding {
-            content
-                // One shadow for the bubble as a whole, not one per part.
-                .compositingGroup()
-                .shadow(color: .black.opacity(0.2), radius: 12)
-                .shadow(color: .black.opacity(0.1), radius: 3)
-        } else {
-            content
+    func body(content: Content) -> some View {
+        // Keep the gesture's target and its state in one structural position.
+        // Only the shadow silhouette enters and leaves the view hierarchy.
+        content.background {
+            if holding {
+                let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+                shape.fill(.black)
+                    .shadow(color: .black.opacity(0.2), radius: 12)
+                    .shadow(color: .black.opacity(0.1), radius: 3)
+                    .overlay { shape.fill(.black).blendMode(.destinationOut) }
+                    .compositingGroup()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
     }
 }

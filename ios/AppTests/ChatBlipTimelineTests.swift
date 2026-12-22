@@ -269,15 +269,20 @@ final class ChatBlipTimelineTests: XCTestCase {
 
     func testInitialEncryptionResolvesPlainAppBotBeforeAttachAndFailsClosed() async {
         var fetches = 0
-        // Plain app-bot seeded from ConversationRoomInfo resolves without blocking.
-        let seededPlain = await LiveConversationStore.resolveInitialEncryption(
+        // Roster plain is historical. It cannot override a live positive,
+        // or grant any privileges when live verification fails.
+        let seeded = await LiveConversationStore.resolveInitialEncryption(
             kind: .appBot, cachedEncryption: nil, infoEncryption: false
-        ) {
-            fetches += 1
-            return false
-        }
-        XCTAssertEqual(seededPlain, false)
-        XCTAssertEqual(fetches, 0)
+        ) { true }
+        XCTAssertEqual(seeded, true)
+        let conflicting = await LiveConversationStore.resolveInitialEncryption(
+            kind: .appBot, cachedEncryption: false, infoEncryption: true
+        ) { XCTFail("Encryption must be sticky"); return false }
+        XCTAssertEqual(conflicting, true)
+        let unverified = await LiveConversationStore.resolveInitialEncryption(
+            kind: .appBot, cachedEncryption: false, infoEncryption: false
+        ) { nil }
+        XCTAssertNil(unverified)
 
         // Plain app-bot with unknown cache & info resolves before initial attach (single attach).
         let fetchedPlain = await LiveConversationStore.resolveInitialEncryption(
@@ -326,7 +331,10 @@ final class ChatBlipTimelineTests: XCTestCase {
         initial.roomIsEncrypted = false
         initial.confirmedMemberUserIDs = [own, agent]
         let store = LiveConversationStore(info: initial)
-        let source = BlipTimelineSource(items: [message("welcome", sender: agent)])
+        XCTAssertNil(store.roomIsEncrypted)
+        var welcome = message("welcome", sender: agent)
+        welcome.botAPI = BotAPIMessage(botID: agent, publicMessageID: 1)
+        let source = BlipTimelineSource(items: [welcome])
         await store.attach(source: source)
         defer { store.close() }
         await eventually { store.snapshot.rows.contains { $0.id == "welcome" } }
@@ -339,6 +347,10 @@ final class ChatBlipTimelineTests: XCTestCase {
         var encrypted = initial
         encrypted.roomIsEncrypted = true
         XCTAssertTrue(store.updateRoomInfo(encrypted))
+        XCTAssertEqual(store.roomIsEncrypted, true)
+        XCTAssertNil(store.snapshot.rows.first { $0.id == "welcome" }?.item.botAPI)
+        XCTAssertNil(store.latestChatChipsBotRowID)
+        XCTAssertFalse(store.updateRoomInfo(initial))
         XCTAssertEqual(store.roomIsEncrypted, true)
     }
 
@@ -379,10 +391,19 @@ final class ChatBlipTimelineTests: XCTestCase {
         await eventually { store.latestChatChipsBotRowID == "bot-2" }
         XCTAssertTrue(store.confirmedZeroOwnMessages)
 
+        var redacted = message("bot-2", sender: agent)
+        redacted.kind = .placeholder(.redacted)
+        await source.replaceLast(with: redacted)
+        await eventually { store.latestChatChipsBotRowID == "bot-1" }
+        store.draft = "Hello"
+        store.send()
+        XCTAssertFalse(store.confirmedZeroOwnMessages, "the tap must not flash starters before local echo")
+
         // An own message flips `confirmedZeroOwnMessages` to false.
         await source.append(message("me-1", sender: own))
-        await eventually { !store.confirmedZeroOwnMessages }
-        XCTAssertEqual(store.latestChatChipsBotRowID, "bot-2")
+        await eventually { store.snapshot.rows.contains { $0.id == "me-1" } }
+        XCTAssertFalse(store.confirmedZeroOwnMessages)
+        XCTAssertEqual(store.latestChatChipsBotRowID, "bot-1")
 
         store.close()
         XCTAssertNil(store.latestChatChipsBotRowID)
@@ -469,12 +490,16 @@ final class ChatBlipTimelineTests: XCTestCase {
         XCTAssertEqual(Set(cardIDs).count, 3)
         XCTAssertEqual(cardIDs, BotAPIRichStableID.cards(dupCards, rowID: "r1").map(\.id))
 
+        let duplicate = BotAPIRichMessage.VisibleButton(button: replyButton, isEnabled: true)
+        let buttons = BotAPIRichStableID.buttons([duplicate, duplicate], scope: "keyboard")
+        XCTAssertEqual(Set(buttons.map(\.id)).count, 2)
+
         // Synchronous AppBotNoticeProjectionCache matches AppBotNoticeProjection.displays 1:1.
         let catalog = AppBotCatalogPresentation(appsByBotUserID: [agent: app], roomIDBySlug: ["sample": room])
         let noticeJSON = """
         {"sender":"\(agent)","type":"m.room.message","content":{"msgtype":"m.notice","body":"Setup needed",
-        "io.atum.app_bot":{"version":"atum.app-bot/1","app_id":"app-1","app":"sample","bot_user_id":"\(agent)",
-        "code":"needs_setup","action":{"kind":"open_setup"}}}}
+        "io.atum.app_bot":{"v":1,"kind":"notice","app_id":"app-1","turn_id":null,
+        "code":"needs_setup","action":{"kind":"open_setup","app":"sample"}}}}
         """
         let noticeItem = ChatItem(id: "n1", kind: .notice, sender: agent, timestamp: Date(),
                                   eventOrTransactionId: .event("$n1"), body: "Setup needed",
@@ -506,7 +531,12 @@ final class ChatBlipTimelineTests: XCTestCase {
         var cache = ItemMapperBotParseCache(capacity: 2)
         var calls = 0
         let expected = BotAPIMessage(botID: agent, publicMessageID: 7, formattedBody: "<b>Hi</b>")
-        let baseKey = ItemMapperBotParseCache.Key(uniqueID: "u1", body: "Hi", isEdited: false, roomIsEncrypted: false)
+        func key(body: String = "Hi", edited: Bool = false, encrypted: Bool = false,
+                 raw: String = "payload") -> ItemMapperBotParseCache.Key {
+            .init(uniqueID: "u1", body: body, isEdited: edited, roomIsEncrypted: encrypted,
+                  sender: agent, event: .event("$u1"), timestamp: 123, kind: .message, envelope: Data(raw.utf8))
+        }
+        let baseKey = key()
 
         let first = cache.value(for: baseKey) {
             calls += 1
@@ -522,7 +552,7 @@ final class ChatBlipTimelineTests: XCTestCase {
         XCTAssertEqual(calls, 1)
 
         // Body change misses cache.
-        let bodyChanged = ItemMapperBotParseCache.Key(uniqueID: "u1", body: "Hi!", isEdited: false, roomIsEncrypted: false)
+        let bodyChanged = key(body: "Hi!")
         _ = cache.value(for: bodyChanged) {
             calls += 1
             return .init(botAPI: expected, appBotMeta: nil)
@@ -530,7 +560,7 @@ final class ChatBlipTimelineTests: XCTestCase {
         XCTAssertEqual(calls, 2)
 
         // Edit flag or encryption change misses cache (and evicts oldest due to capacity = 2).
-        let editedKey = ItemMapperBotParseCache.Key(uniqueID: "u1", body: "Hi", isEdited: true, roomIsEncrypted: false)
+        let editedKey = key(edited: true)
         _ = cache.value(for: editedKey) {
             calls += 1
             return .init(botAPI: expected, appBotMeta: nil)
@@ -538,12 +568,19 @@ final class ChatBlipTimelineTests: XCTestCase {
         XCTAssertEqual(calls, 3)
         XCTAssertEqual(cache.count, 2)
 
-        let encryptedKey = ItemMapperBotParseCache.Key(uniqueID: "u1", body: "Hi", isEdited: true, roomIsEncrypted: true)
+        let encryptedKey = key(edited: true, encrypted: true)
         _ = cache.value(for: encryptedKey) {
             calls += 1
             return .init(botAPI: nil, appBotMeta: nil)
         }
         XCTAssertEqual(calls, 4)
+
+        // Edit #2 changes the action alone. No identity, text or timestamp change.
+        let replacement = cache.value(for: key(edited: true, raw: "new action")) {
+            .init(botAPI: nil, appBotMeta: nil)
+        }
+        XCTAssertNil(replacement.botAPI)
+        XCTAssertEqual(cache.count, 2)
 
         // Clear (on reset) empties cache.
         cache.clear()
@@ -627,6 +664,7 @@ private actor BlipTimelineSource: UnreadFlagTimelineSource {
         continuation.finish()
     }
     func replaceFirst(with item: ChatItem) { continuation.yield(.batch(.init(diffs: [.set(index: 0, item: item)]))) }
+    func replaceLast(with item: ChatItem) { continuation.yield(.batch(.init(diffs: [.set(index: 1, item: item)]))) }
     func append(_ item: ChatItem) { continuation.yield(.batch(.init(diffs: [.pushBack(item)]))) }
     func sendReceipt(_ receipt: ChatReceipt) { receipts.append(receipt) }
     func clearUnreadFlag() throws {

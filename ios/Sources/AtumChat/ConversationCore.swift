@@ -440,6 +440,10 @@ public struct ConversationCore: Sendable {
         return true
     }
 
+    /// Pagination can arrive before the replacement timeline's first reset.
+    /// Neither it nor retained handover rows alone proves an empty history.
+    public var hasCurrentHistory: Bool { isAttached && receivedFirstProjection && reachedTimelineStart }
+
     /// The room's first event is loaded: no older page exists.
     public var reachedTimelineStart: Bool { pagination == .idle(hitTimelineStart: true) }
 
@@ -482,6 +486,22 @@ public struct ConversationCore: Sendable {
         return flushed.map {
             $0.isBotReply ? .sendBotReply(text: $0.text) : .send(text: $0.text, replyToEventID: $0.replyToEventID)
         }
+    }
+
+    /// A mapper's plain-room authorization expires with its timeline. Strip
+    /// privileged payloads from every handover copy, preserving text and sends.
+    public mutating func withdrawBotMetadata() {
+        func stripped(_ rows: [ChatRow]) -> [ChatRow] {
+            var result = rows
+            for index in rows.indices where rows[index].item.appBotMeta != nil || rows[index].item.botAPI != nil {
+                result[index].item.appBotMeta = nil
+                result[index].item.botAPI = nil
+            }
+            return result
+        }
+        if let rows = projected?.snapshot.rows { projected?.snapshot.rows = stripped(rows) }
+        handoverRows = handoverRows.map(stripped)
+        mergedRows = mergedRows.map(stripped)
     }
 
     /// The session is being replaced: the timeline is gone until `attached`.

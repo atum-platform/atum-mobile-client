@@ -46,6 +46,31 @@ final class ConversationCoreTests: XCTestCase {
         .geometry(distanceFromBottom: bottom, distanceFromTop: top, viewportHeight: 800, motion: motion)
     }
 
+    func testBotHandoverRevokesMetadataAndRequiresFreshHistoryProof() {
+        var message = F.text("bot", from: F.bot)
+        message.botAPI = BotAPIMessage(botID: F.bot, publicMessageID: 1)
+        var notice = F.notice("setup", from: F.bot)
+        notice.appBotMeta = "setup"
+        var chat = attachedCore([message, notice], kind: .appBot, context: F.botRoom())
+        _ = chat.paginationChanged(.idle(hitTimelineStart: true), now: now)
+        XCTAssertTrue(chat.hasCurrentHistory)
+        XCTAssertNotNil(chat.row("bot")?.item.botAPI)
+        XCTAssertNotNil(chat.row("setup")?.item.appBotMeta)
+        chat.detached()
+        chat.withdrawBotMetadata()
+        XCTAssertFalse(chat.hasCurrentHistory)
+        XCTAssertNil(chat.row("bot")?.item.botAPI)
+        XCTAssertNil(chat.row("setup")?.item.appBotMeta)
+        _ = chat.attached(now: now)
+        _ = chat.paginationChanged(.idle(hitTimelineStart: true), now: now)
+        XCTAssertFalse(chat.hasCurrentHistory)
+        _ = chat.receive(projection([], context: F.botRoom()), now: now)
+        XCTAssertTrue(chat.hasCurrentHistory)
+        XCTAssertEqual(chat.row("bot")?.item.body, message.body)
+        XCTAssertNil(chat.row("bot")?.item.botAPI)
+        XCTAssertNil(chat.row("setup")?.item.appBotMeta)
+    }
+
     // MARK: Send (B6, B21, B20)
 
     func testSendClearsTheDraftAtOnceAndSendsTheTrimmedTextAsTyped() {
