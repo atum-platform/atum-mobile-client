@@ -233,8 +233,7 @@ final class CompanyWorkspaceModel {
     @ObservationIgnored var privateCosProvider: () -> CompanyPrivateCosAPI? = { nil }
     /// S4 owner-DM onboarding probe and retry (`GET/POST /companies/{id}/onboarding`).
     @ObservationIgnored var onboardingProvider: () -> CompanyOnboardingAPI? = { nil }
-    /// Fires when background S4 onboarding convergence verifies a joined, ready CoS DM room.
-    @ObservationIgnored var onOwnerDmOnboardingReady: ((_ companyID: String, _ roomID: String) -> Void)?
+    typealias OnboardingOpen = @MainActor (String, String, @escaping @MainActor @Sendable () -> Bool) async -> Bool
     /// Truthful S4 CoS DM preparing/retry destination active for a newly created company.
     private(set) var ownerDmOnboarding: CompanyOwnerDmOnboardingDestination?
     /// Server-supplied S4 `agentDisplayName` per company for immediate named-bot display.
@@ -500,7 +499,7 @@ final class CompanyWorkspaceModel {
     /// The same reads keep each company's row state (desktop `loadCompanyPrivateCos`):
     /// a failed read keeps the last view as paused or not available, a refusal that
     /// ends the scope drops it, and a company never served says not available.
-    private func readPrivateCos(companies: [String], scope: UInt64) async {
+    private func readPrivateCos(companies: [String], scope: UInt64, ensureOnVisit: Bool = true) async {
         guard !companies.isEmpty, let api = privateCosProvider(), let account = accountScopeID else { return }
         for company in companies where privateCosStates[company] == nil {
             privateCosDiscovery[company] = .checking
@@ -533,7 +532,7 @@ final class CompanyWorkspaceModel {
         }
         // The desktop's first admitted visit: an uncreated pair of the company on screen is
         // asked for once (`admitCompanyPrivateCosVisit`, trigger `first_company_visit`).
-        if let active = activeCompanyID, companies.contains(active), !privateCosVisited.contains(active),
+        if ensureOnVisit, let active = activeCompanyID, companies.contains(active), !privateCosVisited.contains(active),
            privateCosStates[active]?.isUncreated == true {
             privateCosVisited.insert(active)
             await ensurePrivateCos(companyID: active, trigger: .firstCompanyVisit)
@@ -611,6 +610,7 @@ final class CompanyWorkspaceModel {
     /// The room to open for the Chief of Staff row, after asking for a pair that is still
     /// being set up. Nil while there is no room yet (the row says why).
     func privateCosRoomToOpen(companyID: String) async -> String? {
+        if let pending = ownerDmOnboarding, pending.companyID == companyID, !pending.canSend { return nil }
         if let state = privateCosStates[companyID], state.view.state != "ready" {
             await ensurePrivateCos(companyID: companyID, trigger: .dmOpen)
         }
@@ -1066,7 +1066,7 @@ final class CompanyWorkspaceModel {
     func selectCompany(_ companyID: String) {
         guard list?.companies.contains(where: { $0.id.rawValue == companyID }) == true,
               prefs.activeCompanyID != companyID || prefs.recentCompanyIDs.first != companyID else { return }
-        if let activeOnboarding = ownerDmOnboarding, activeOnboarding.companyID != companyID {
+        if activeCompanyID != companyID {
             cancelOwnerDmOnboarding()
         }
         prefs.use(company: companyID)
@@ -1193,13 +1193,17 @@ final class CompanyWorkspaceModel {
     /// the same request, also after the app was relaunched (the attempt is
     /// kept in the account's prefs until the platform answers or refuses it,
     /// or the person edits the name).
-    func createCompany(named typed: String) async -> CompanyCreateResult {
+    func createCompany(named typed: String,
+                       showCompany: @escaping @MainActor (String) -> Bool = { _ in true },
+                       open: @escaping OnboardingOpen = { _, _, _ in false }) async -> CompanyCreateResult {
         guard phase == .ready, let client = client(), !isCreating else { return .failed(.unavailable) }
         guard let name = CompanyName.normalized(typed) else { return .failed(.invalidName) }
         // The platform's advisory answer is read again at submit: the right can
         // be lost after the form was opened (a list refresh took it away).
         guard list?.canCreate == true else { return .failed(.closed) }
         isCreating = true
+        cancelOwnerDmOnboarding()
+        let selection = ownerDmOnboardingEpoch
         let epoch = accountEpoch
         // Only the scope that started the create may end it: a later account
         // may already be creating.
@@ -1210,14 +1214,17 @@ final class CompanyWorkspaceModel {
             }
         }
         let task = Task { @MainActor in
-            await self.runCreate(name: name, client: client, epoch: epoch)
+            await self.runCreate(name: name, client: client, epoch: epoch, selection: selection,
+                                 showCompany: showCompany, open: open)
         }
         createTask = task
         return await task.value
     }
 
     private func runCreate(name: String, client: CompanyWorkspaceAPI,
-                           epoch: UInt64) async -> CompanyCreateResult {
+                           epoch: UInt64, selection: UInt64,
+                           showCompany: @MainActor (String) -> Bool,
+                           open: @escaping OnboardingOpen) async -> CompanyCreateResult {
         let attempt = createTracker.attempt(for: name) { UUID().uuidString.lowercased() }
         persistPendingCreate()
         guard let requestID = try? NativeID(attempt.requestID) else { return .failed(.unavailable) }
@@ -1230,12 +1237,18 @@ final class CompanyWorkspaceModel {
             snapshotCache.apply(snapshot, companyID: companyID)
             await refresh()
             guard epoch == accountEpoch else { return .failed(.unavailable) }
+            // The create committed even if the person chose another space while it was in flight.
+            guard selection == ownerDmOnboardingEpoch else { return .created(roomID: nil) }
             selectCompany(companyID)
-            let room = await convergeAfterCreate(
-                companyID: companyID,
-                preferredChannelID: snapshot.defaultChannelId?.rawValue,
-                epoch: epoch
-            )
+            let channel = snapshot.defaultChannelId?.rawValue
+            if let api = onboardingProvider() {
+                // Move both selections in the same MainActor turn, before the first status GET.
+                guard activeCompanyID == companyID, showCompany(companyID) else { return .created(roomID: nil) }
+                startOwnerDmOnboarding(company: snapshot.company.id, api: api, retry: false,
+                                       preferredChannelID: channel, open: open)
+                return .created(roomID: nil)
+            }
+            let room = await converge(companyID: companyID, preferredChannelID: channel)
             guard epoch == accountEpoch else { return .failed(.unavailable) }
             return .created(roomID: room)
         } catch is CompanyWireRefusal {
@@ -1268,187 +1281,95 @@ final class CompanyWorkspaceModel {
 
     // MARK: S4 owner-DM onboarding convergence (create-only)
 
-    /// Replaces ONLY post-create convergence: probes S4 `/onboarding` and converges
-    /// directly to the owner's CoS DM when eligible; preserves exact legacy default-channel
-    /// convergence on `404`/`503` or `held_legacy`/`not_applicable`/`suppressed`.
-    private func convergeAfterCreate(companyID: String, preferredChannelID: String?,
-                                     epoch: UInt64) async -> String? {
-        guard let onboardingAPI = onboardingProvider(), let nativeID = try? NativeID(companyID) else {
-            return await converge(companyID: companyID, preferredChannelID: preferredChannelID)
-        }
-        cancelOwnerDmOnboarding()
-        let onboardingScope = ownerDmOnboardingEpoch
-        let isStillFenced: @MainActor () -> Bool = { [weak self] in
-            guard let self else { return false }
-            return self.accountEpoch == epoch
-                && self.ownerDmOnboardingEpoch == onboardingScope
-                && self.activeCompanyID == companyID
-        }
-
-        let initialStatus: CompanyOwnerDmOnboardingStatus?
-        do {
-            initialStatus = try await onboardingAPI.companyOnboardingStatus(companyID: nativeID)
-        } catch is CancellationError {
-            return nil
-        } catch {
-            guard isStillFenced() else { return nil }
-            ownerDmOnboarding = CompanyOwnerDmOnboardingDestination(
-                companyID: companyID,
-                phase: .retryRequired(canRetry: true),
-                status: nil
-            )
-            return nil
-        }
-        guard isStillFenced() else { return nil }
-        if let preferredName = initialStatus?.preferredBotDisplayName {
-            ownerDmAgentDisplayNames[companyID] = preferredName
-        }
-
-        let initialPresence = initialStatus?.roomId.map(presence) ?? .unknown
-        let firstStep = CompanyOwnerDmConvergence.evaluate(
-            status: initialStatus, presence: initialPresence, attempt: 0
-        )
-        switch firstStep {
-        case .fallbackToLegacyChannel:
-            ownerDmOnboarding = nil
-            return await converge(companyID: companyID, preferredChannelID: preferredChannelID)
-        case let .openRoom(roomID, _):
-            await readPrivateCos(companies: [companyID], scope: generation)
-            guard isStillFenced() else { return nil }
-            ownerDmOnboarding = nil
-            return roomID
-        case let .retryRequired(status):
-            ownerDmOnboarding = CompanyOwnerDmOnboardingDestination(
-                companyID: companyID,
-                phase: .retryRequired(canRetry: status?.canRetry ?? true),
-                status: status
-            )
-            return nil
-        case let .joinAndPoll(_, status), let .poll(status):
-            ownerDmOnboarding = CompanyOwnerDmOnboardingDestination(
-                companyID: companyID,
-                phase: .preparing,
-                status: status
-            )
-            startOwnerDmOnboardingPoll(
-                companyID: companyID,
-                nativeID: nativeID,
-                initialStatus: status,
-                api: onboardingAPI,
-                preferredChannelID: preferredChannelID,
-                epoch: epoch,
-                onboardingScope: onboardingScope
-            )
-            return nil
-        }
+    /// A retry belongs to the still-visible destination. It cannot restart a dismissed
+    /// poll or replay the create, even if a button task was queued before switching spaces.
+    func retryOwnerDmOnboarding(companyID: String, open: @escaping OnboardingOpen) async {
+        guard ownerDmOnboarding?.companyID == companyID, ownerDmOnboarding?.isRetryRequired == true,
+              activeCompanyID == companyID, let api = onboardingProvider(),
+              let id = try? NativeID(companyID) else { return }
+        startOwnerDmOnboarding(company: id, api: api, retry: true,
+                               preferredChannelID: snapshotsByCompany[companyID]?.defaultChannelId?.rawValue,
+                               open: open)
+        await ownerDmOnboardingTask?.value
     }
 
-    private func startOwnerDmOnboardingPoll(companyID: String,
-                                            nativeID: NativeID,
-                                            initialStatus: CompanyOwnerDmOnboardingStatus,
-                                            api: CompanyOnboardingAPI,
-                                            preferredChannelID: String?,
-                                            epoch: UInt64,
-                                            onboardingScope: UInt64) {
-        let isStillFenced: @MainActor () -> Bool = { [weak self] in
+    /// The regular DM row and other room entry points must respect the same gate as the card.
+    func isAwaitingOwnerDm(_ roomID: String) -> Bool {
+        guard let destination = ownerDmOnboarding, !destination.canSend else { return false }
+        return destination.roomID == roomID
+            || privateCosBindings.views[destination.companyID]?.binding?.roomId == roomID
+    }
+
+    private func startOwnerDmOnboarding(company: NativeID, api: CompanyOnboardingAPI, retry: Bool,
+                                        preferredChannelID: String?, open: @escaping OnboardingOpen) {
+        let companyID = company.rawValue
+        let previous = ownerDmOnboarding?.status
+        cancelOwnerDmOnboarding()
+        let scope = ownerDmOnboardingEpoch
+        let account = accountEpoch
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
             guard let self else { return false }
-            return self.accountEpoch == epoch
-                && self.ownerDmOnboardingEpoch == onboardingScope
-                && self.activeCompanyID == companyID
+            return !Task.isCancelled && self.accountEpoch == account
+                && self.ownerDmOnboardingEpoch == scope && self.activeCompanyID == companyID
         }
+        ownerDmOnboarding = .init(companyID: companyID, phase: .preparing, status: previous)
         ownerDmOnboardingTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let outcome = await CompanyOwnerDmConvergence.continueConvergence(
-                companyID: nativeID,
-                initialStatus: initialStatus,
-                api: api,
-                presence: { [weak self] roomID in self?.presence(roomID) ?? .unknown },
-                join: { [weak self] roomID in await self?.join(roomID) ?? false },
-                isCurrent: isStillFenced,
-                onStateChange: { [weak self] destination in
-                    guard let self, isStillFenced() else { return }
-                    if let botName = destination.botDisplayName {
-                        self.ownerDmAgentDisplayNames[companyID] = botName
-                    }
-                    self.ownerDmOnboarding = destination
-                }
-            )
-            await self.finishOwnerDmOnboarding(
-                outcome: outcome,
-                companyID: companyID,
-                preferredChannelID: preferredChannelID,
-                isStillFenced: isStillFenced
-            )
-        }
-    }
-
-    /// Retries post-create onboarding ONLY via `retryCompanyOnboarding(companyID:requestID:)`
-    /// with a fresh UUID `requestId` — NEVER re-calling `createCompany`.
-    func retryOwnerDmOnboarding(companyID: String) async {
-        guard let onboardingAPI = onboardingProvider(), let nativeID = try? NativeID(companyID),
-              activeCompanyID == companyID else { return }
-        cancelOwnerDmOnboarding()
-        let epoch = accountEpoch
-        let onboardingScope = ownerDmOnboardingEpoch
-        let preferredChannelID = snapshotsByCompany[companyID]?.defaultChannelId?.rawValue
-        let isStillFenced: @MainActor () -> Bool = { [weak self] in
-            guard let self else { return false }
-            return self.accountEpoch == epoch
-                && self.ownerDmOnboardingEpoch == onboardingScope
-                && self.activeCompanyID == companyID
-        }
-        let task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let outcome = await CompanyOwnerDmConvergence.retryOnboarding(
-                companyID: nativeID,
-                api: onboardingAPI,
-                presence: { [weak self] roomID in self?.presence(roomID) ?? .unknown },
-                join: { [weak self] roomID in await self?.join(roomID) ?? false },
-                isCurrent: isStillFenced,
-                onStateChange: { [weak self] destination in
-                    guard let self, isStillFenced() else { return }
-                    if let botName = destination.botDisplayName {
-                        self.ownerDmAgentDisplayNames[companyID] = botName
-                    }
-                    self.ownerDmOnboarding = destination
-                }
-            )
-            await self.finishOwnerDmOnboarding(
-                outcome: outcome,
-                companyID: companyID,
-                preferredChannelID: preferredChannelID,
-                isStillFenced: isStillFenced
-            )
-        }
-        ownerDmOnboardingTask = task
-        await task.value
-    }
-
-    private func finishOwnerDmOnboarding(outcome: CompanyOwnerDmConvergenceOutcome,
-                                         companyID: String,
-                                         preferredChannelID: String?,
-                                         isStillFenced: @MainActor () -> Bool) async {
-        guard isStillFenced() else { return }
-        ownerDmOnboardingTask = nil
-        switch outcome {
-        case let .openCosDM(roomID, status):
-            if let botName = status.preferredBotDisplayName {
-                ownerDmAgentDisplayNames[companyID] = botName
+            guard let self, current() else { return }
+            defer {
+                if self.ownerDmOnboardingEpoch == scope { self.ownerDmOnboardingTask = nil }
             }
-            await readPrivateCos(companies: [companyID], scope: generation)
-            guard isStillFenced() else { return }
-            ownerDmOnboarding = nil
-            onOwnerDmOnboardingReady?(companyID, roomID)
-        case let .awaitingRetry(destination):
-            ownerDmOnboarding = destination
-        case .fallbackToLegacyChannel:
-            ownerDmOnboarding = nil
-            if let room = await converge(companyID: companyID, preferredChannelID: preferredChannelID),
-               isStillFenced() {
-                onOwnerDmOnboardingReady?(companyID, room)
+            let update: @MainActor (CompanyOwnerDmOnboardingDestination) -> Void = { destination in
+                guard current(), !destination.canSend else { return }
+                if let name = destination.botDisplayName { self.ownerDmAgentDisplayNames[companyID] = name }
+                self.ownerDmOnboarding = .init(companyID: companyID, phase: destination.phase,
+                                               status: destination.status ?? previous)
             }
-        case .cancelled:
-            break
+            let outcome: CompanyOwnerDmConvergenceOutcome
+            if retry {
+                outcome = await CompanyOwnerDmConvergence.retryOnboarding(
+                    companyID: company, api: api, presence: self.presence, join: self.join,
+                    isCurrent: current, onStateChange: update)
+            } else {
+                outcome = await CompanyOwnerDmConvergence.convergeAfterCreate(
+                    companyID: company, api: api, presence: self.presence, join: self.join,
+                    isCurrent: current, onStateChange: update)
+            }
+            guard current() else { return }
+            switch outcome {
+            case let .openCosDM(roomID, status):
+                // A joined S4 room alone is not authority to classify or open it. The
+                // current 1.3 read must agree, including the bot when supplied by S4.
+                update(.init(companyID: companyID, phase: .preparing, status: status))
+                let readScope = self.generation
+                let reader = self.privateCosProvider()
+                await self.readPrivateCos(companies: [companyID], scope: readScope, ensureOnVisit: false)
+                guard current() else { return }
+                let state = self.privateCosStates[companyID]
+                if let reader, self.privateCosProvider() === reader, self.generation == readScope,
+                   self.presence(roomID) == .joined, state?.availability == .ready, state?.loading == false,
+                   let binding = state?.view.binding, binding.roomId == roomID,
+                   self.privateCosBindings.views[companyID]?.binding == binding,
+                   status.agentUserId == nil || status.agentUserId == binding.agentUserId {
+                    self.ownerDmOnboarding = .init(companyID: companyID, phase: .ready(roomID: roomID),
+                                                   status: status)
+                    let opened = await open(companyID, roomID, current)
+                    guard current() else { return }
+                    if opened {
+                        self.ownerDmOnboarding = nil
+                        return
+                    }
+                }
+                update(.init(companyID: companyID, phase: .retryRequired(canRetry: status.canRetry),
+                             status: status))
+            case .fallbackToLegacyChannel:
+                self.ownerDmOnboarding = nil
+                if let room = await self.converge(companyID: companyID, preferredChannelID: preferredChannelID),
+                   current() {
+                    _ = await open(companyID, room, current)
+                }
+            case .awaitingRetry, .cancelled:
+                break
+            }
         }
     }
 

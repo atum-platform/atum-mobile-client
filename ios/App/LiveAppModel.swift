@@ -7321,6 +7321,7 @@ final class LiveAppModel {
                   stillCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
         // Claiming the conversation type is not authority: such a room has no transcript here.
         guard !signOutInProgress, stillCurrent(),
+              !companyWorkspace.isAwaitingOwnerDm(roomID),
               !companyWorkspace.isWithheldTeamSpaceRoom(roomID) else { return nil }
         discardPreparedChatRestore(keeping: nil)
         let rows = productRooms()

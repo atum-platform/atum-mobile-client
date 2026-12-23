@@ -634,15 +634,19 @@ private struct RootShell {
     /// when S4 onboarding is eligible (keeping a truthful preparing/retry destination
     /// until readiness), or preserves legacy #general convergence otherwise.
     func createCompany(named name: String) async -> CompanyCreateFailure? {
-        bindOwnerDmOnboardingReady()
-        switch await model.companyWorkspace.createCompany(named: name) {
+        let account = model.accountScopeGeneration
+        let result = await model.companyWorkspace.createCompany(named: name, showCompany: { companyID in
+            guard model.accountScopeGeneration == account else { return false }
+            if router.spaceSwitchEnabled, !chooseSpace(.company(id: companyID)) { return false }
+            return router.showTeamSpaceRoot(companyID: companyID,
+                                            confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs)
+        }, open: openOnboardingRoom)
+        switch result {
         case let .created(roomID):
-            if let roomID {
-                _ = await openRoomAndRoute(roomID)
-            } else if router.spaceSwitchEnabled,
-                      let activeCompany = model.companyWorkspace.activeCompanyID,
-                      model.companyWorkspace.ownerDmOnboarding?.companyID == activeCompany {
-                _ = chooseSpace(.company(id: activeCompany))
+            if let roomID, model.accountScopeGeneration == account,
+               let company = model.companyWorkspace.activeCompanyID {
+                _ = await openRoomAndRoute(roomID, requiringCompany: company,
+                                           isCurrent: { model.accountScopeGeneration == account })
             }
             return nil
         case let .failed(failure):
@@ -650,24 +654,11 @@ private struct RootShell {
         }
     }
 
-    func bindOwnerDmOnboardingReady() {
-        let account = model.accountScopeGeneration
-        model.companyWorkspace.onOwnerDmOnboardingReady = { companyID, roomID in
-            guard model.accountScopeGeneration == account,
-                  model.companyWorkspace.activeCompanyID == companyID else { return }
-            Task { @MainActor in
-                guard model.accountScopeGeneration == account,
-                      model.companyWorkspace.activeCompanyID == companyID else { return }
-                _ = await openRoomAndRoute(
-                    roomID,
-                    requiringCompany: companyID,
-                    isCurrent: {
-                        model.accountScopeGeneration == account
-                            && model.companyWorkspace.activeCompanyID == companyID
-                    }
-                )
-            }
-        }
+    func openOnboardingRoom(companyID: String, roomID: String,
+                            isCurrent: @escaping HomeSearchSources.IsCurrent) async -> Bool {
+        await openRoomAndRoute(roomID, requiringCompany: companyID, isCurrent: {
+            isCurrent() && (!router.spaceSwitchEnabled || router.spaceScope.companyID == companyID)
+        })
     }
 
     /// Messaging slice 2: join the invitation and wait for the joined room
@@ -2083,6 +2074,8 @@ private struct RootTabsHost: View {
         .onChange(of: router.spaceScope, initial: true) { _, scope in
             if let id = scope.companyID, model.companyWorkspace.activeCompanyID != id {
                 model.companyWorkspace.selectCompany(id)
+            } else if router.spaceSwitchEnabled, !scope.isCompany {
+                model.companyWorkspace.cancelOwnerDmOnboarding()
             }
         }
         // Sol R1 P1 #3: in a company space the scope is the authority. A
@@ -2700,8 +2693,8 @@ private struct TeamSpaceTabHost: View {
                 companyMarketplace: CompanyMarketplaceActions(store: marketplace),
                 companyBoard: CompanyBoardActions(store: board, generation: board.generation),
                 retryOwnerDmOnboarding: { companyID in
-                    shell.bindOwnerDmOnboardingReady()
-                    await model.companyWorkspace.retryOwnerDmOnboarding(companyID: companyID)
+                    await model.companyWorkspace.retryOwnerDmOnboarding(companyID: companyID,
+                                                                        open: shell.openOnboardingRoom)
                 },
                 dismissOwnerDmOnboarding: {
                     model.companyWorkspace.cancelOwnerDmOnboarding()

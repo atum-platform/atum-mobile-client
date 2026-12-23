@@ -48,12 +48,12 @@ public enum CompanyOwnerDmIntentState: String, Decodable, Equatable, Hashable, S
 
 /// Read-only setup hints surfaced by Platform `CompanyOwnerDmOnboardingStatusView.setupHints`.
 public struct CompanyOwnerDmSetupHints: Decodable, Equatable, Sendable {
-    public let memberCount: Int64
+    public let memberCount: Double
     public let needsInvites: Bool
     public let baseMacReady: Bool
     public let funded: Bool
 
-    public init(memberCount: Int64, needsInvites: Bool, baseMacReady: Bool, funded: Bool) {
+    public init(memberCount: Double, needsInvites: Bool, baseMacReady: Bool, funded: Bool) {
         self.memberCount = memberCount
         self.needsInvites = needsInvites
         self.baseMacReady = baseMacReady
@@ -63,7 +63,7 @@ public struct CompanyOwnerDmSetupHints: Decodable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Field.self)
         try c.closed(["memberCount", "needsInvites", "baseMacReady", "funded"])
-        memberCount = try c.integer("memberCount", minimum: 0)
+        memberCount = try c.value("memberCount")
         needsInvites = try c.value("needsInvites")
         baseMacReady = try c.value("baseMacReady")
         funded = try c.value("funded")
@@ -131,15 +131,15 @@ public struct CompanyOwnerDmOnboardingStatus: Decodable, Equatable, Sendable {
             "intentState", "adoptionState", "dmState", "roomId", "agentUserId", "agentDisplayName",
             "greetingState", "firstRunCompleted", "canRetry", "setupHints"
         ])
-        let version = try c.integer("schemaVersion", minimum: 1)
-        guard version == CompanyOwnerDmOnboardingContract.schemaVersion else {
+        schemaVersion = try c.value("schemaVersion")
+        guard schemaVersion == CompanyOwnerDmOnboardingContract.schemaVersion else {
             throw ContractViolation.invalidValue
         }
-        schemaVersion = Int(version)
         companyId = try c.value("companyId")
         eligible = try c.value("eligible")
         held = try c.value("held")
         isOwner = try c.value("isOwner")
+        guard isOwner else { throw ContractViolation.invalidValue }
         convergenceState = try c.value("convergenceState")
         intentState = try c.nullable("intentState", as: CompanyOwnerDmIntentState.self)
         adoptionState = try c.nullable("adoptionState", as: String.self)
@@ -156,11 +156,11 @@ public struct CompanyOwnerDmOnboardingStatus: Decodable, Equatable, Sendable {
         } else {
             agentUserId = nil
         }
-        agentDisplayName = try c.string("agentDisplayName", minimum: 0, maximum: 128)
+        agentDisplayName = try c.value("agentDisplayName")
         greetingState = try c.nullable("greetingState", as: String.self)
         firstRunCompleted = try c.value("firstRunCompleted")
         canRetry = try c.value("canRetry")
-        setupHints = try c.decodeIfPresent(CompanyOwnerDmSetupHints.self, forKey: Field("setupHints"))
+        setupHints = try c.nullable("setupHints")
     }
 
     /// Whether this status authorizes staying on / opening the owner's CoS DM destination.
@@ -350,37 +350,6 @@ public enum CompanyOwnerDmConvergence {
         return await runLoop(
             companyID: companyID,
             firstStatus: initial,
-            api: api,
-            presence: presence,
-            join: join,
-            isCurrent: isCurrent,
-            onStateChange: onStateChange,
-            maxAttempts: maxAttempts,
-            delayMilliseconds: delayMilliseconds,
-            sleep: sleep
-        )
-    }
-
-    /// Continues bounded convergence from an already-fetched initial status without
-    /// issuing a redundant first GET request.
-    @MainActor
-    public static func continueConvergence(
-        companyID: NativeID,
-        initialStatus: CompanyOwnerDmOnboardingStatus,
-        api: CompanyOnboardingAPI,
-        presence: @MainActor (String) -> CompanyRoomPresence,
-        join: @MainActor (String) async -> Bool,
-        isCurrent: @MainActor () -> Bool,
-        onStateChange: @MainActor (CompanyOwnerDmOnboardingDestination) -> Void,
-        maxAttempts: Int = maxPollAttempts,
-        delayMilliseconds: Int = pollDelayMilliseconds,
-        sleep: @MainActor (Int) async throws -> Void = { ms in
-            try await Task.sleep(for: .milliseconds(ms))
-        }
-    ) async -> CompanyOwnerDmConvergenceOutcome {
-        await runLoop(
-            companyID: companyID,
-            firstStatus: initialStatus,
             api: api,
             presence: presence,
             join: join,

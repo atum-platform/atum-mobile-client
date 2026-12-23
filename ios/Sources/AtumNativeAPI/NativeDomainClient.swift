@@ -1528,7 +1528,8 @@ public struct AgentsRead: Sendable {
                 acceptsAssistantNameRefusal: false,
                 maximumRequestBodyBytes: 0,
                 maximumResponseBodyBytes: CompanyOwnerDmOnboardingContract.maximumResponseBodyBytes,
-                acceptedStatuses: [200, 404, 503]
+                acceptedStatuses: [200, 404, 503],
+                allowNonJSONStatuses: [404, 503]
             )
         } catch let failure as NativeDomainClientFailure {
             throw CompanyAPIError(failure)
@@ -1562,7 +1563,8 @@ public struct AgentsRead: Sendable {
                 acceptsAssistantNameRefusal: false,
                 maximumRequestBodyBytes: CompanyOwnerDmOnboardingContract.maximumRequestBodyBytes,
                 maximumResponseBodyBytes: CompanyOwnerDmOnboardingContract.maximumResponseBodyBytes,
-                acceptedStatuses: [200, 404, 503]
+                acceptedStatuses: [200, 404, 503],
+                allowNonJSONStatuses: [404, 503]
             )
         } catch let failure as NativeDomainClientFailure {
             throw CompanyAPIError(failure)

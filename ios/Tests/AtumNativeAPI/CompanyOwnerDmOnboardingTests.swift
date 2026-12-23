@@ -151,18 +151,39 @@ final class CompanyOwnerDmOnboardingTests: XCTestCase {
         }
     }
 
-    func testDecodesNullAndOmittedSetupHintsAndAllIntentStates() throws {
+    func testRequiresEveryKeyAndOwnerWhileAllowingExplicitNullsAndAllIntentStates() throws {
         let nullHints = try NativeAPI.decode(
             CompanyOwnerDmOnboardingStatus.self,
             from: try statusJSON(setupHints: nil, includeSetupHintsKey: true)
         )
         XCTAssertNil(nullHints.setupHints)
 
-        let omittedHints = try NativeAPI.decode(
-            CompanyOwnerDmOnboardingStatus.self,
-            from: try statusJSON(setupHints: nil, includeSetupHintsKey: false)
-        )
-        XCTAssertNil(omittedHints.setupHints)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: statusJSON()) as? [String: Any])
+        XCTAssertEqual(payload.count, 16)
+        for key in payload.keys {
+            let missing = try statusJSON { $0[key] = nil }
+            XCTAssertThrowsError(try NativeAPI.decode(CompanyOwnerDmOnboardingStatus.self, from: missing), key)
+        }
+        for key in ["memberCount", "needsInvites", "baseMacReady", "funded"] {
+            let missing = try statusJSON { value in
+                var hints = value["setupHints"] as? [String: Any]
+                hints?[key] = nil
+                value["setupHints"] = hints
+            }
+            XCTAssertThrowsError(try NativeAPI.decode(CompanyOwnerDmOnboardingStatus.self, from: missing), key)
+        }
+        XCTAssertThrowsError(try NativeAPI.decode(CompanyOwnerDmOnboardingStatus.self,
+                                                 from: statusJSON(isOwner: false)))
+        let name = String(repeating: "a", count: 129)
+        let nullable = try statusJSON(intentState: NSNull(), adoptionState: NSNull(), dmState: NSNull(),
+                                      roomId: NSNull(), agentUserId: NSNull(), agentDisplayName: name,
+                                      greetingState: NSNull(), setupHints: [
+                                        "memberCount": 2.5, "needsInvites": true,
+                                        "baseMacReady": false, "funded": true,
+                                      ])
+        let decoded = try NativeAPI.decode(CompanyOwnerDmOnboardingStatus.self, from: nullable)
+        XCTAssertEqual(decoded.agentDisplayName, name)
+        XCTAssertEqual(decoded.setupHints?.memberCount, 2.5)
 
         for intent in CompanyOwnerDmIntentState.allCases {
             let decoded = try NativeAPI.decode(
@@ -215,7 +236,7 @@ final class CompanyOwnerDmOnboardingTests: XCTestCase {
                 from: try statusJSON(agentUserId: badUser)
             ), "Must reject malformed agentUserId: \(badUser)")
         }
-        // Malformed setupHints (unknown key, negative memberCount)
+        // Malformed setupHints (unknown key, non-numeric memberCount)
         XCTAssertThrowsError(try NativeAPI.decode(
             CompanyOwnerDmOnboardingStatus.self,
             from: try statusJSON(setupHints: [
@@ -225,7 +246,7 @@ final class CompanyOwnerDmOnboardingTests: XCTestCase {
         XCTAssertThrowsError(try NativeAPI.decode(
             CompanyOwnerDmOnboardingStatus.self,
             from: try statusJSON(setupHints: [
-                "memberCount": -1, "needsInvites": true, "baseMacReady": false, "funded": true,
+                "memberCount": "1", "needsInvites": true, "baseMacReady": false, "funded": true,
             ])
         ))
         // Forbidden credential key
@@ -266,10 +287,10 @@ final class CompanyOwnerDmOnboardingTests: XCTestCase {
         XCTAssertEqual(getReq.value(forHTTPHeaderField: "Authorization"), "Bearer tok-1")
 
         // GET 404 & 503 -> nil fallback
-        OnboardingStubURLProtocol.state.enqueue(status: 404, body: Data("{\"error\":\"not_found\"}".utf8))
+        OnboardingStubURLProtocol.state.enqueue(status: 404, body: Data("<html>Not found</html>".utf8))
         let notFoundStatus = try await client.companyOnboardingStatus(companyID: company)
         XCTAssertNil(notFoundStatus)
-        OnboardingStubURLProtocol.state.enqueue(status: 503, body: Data("{\"error\":\"unavailable\"}".utf8))
+        OnboardingStubURLProtocol.state.enqueue(status: 503, body: Data())
         let unavailableStatus = try await client.companyOnboardingStatus(companyID: company)
         XCTAssertNil(unavailableStatus)
 
@@ -588,7 +609,7 @@ private final class OnboardingStubURLProtocol: URLProtocol {
         let next = Self.state.next(for: request, body: body)
         let response = HTTPURLResponse(
             url: request.url!, statusCode: next.status, httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: next.body.isEmpty ? [:] : ["Content-Type": next.body.first == 60 ? "text/html" : "application/json"]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: next.body)

@@ -1,3 +1,4 @@
+import AtumChat
 import AtumNativeAPI
 import Foundation
 
