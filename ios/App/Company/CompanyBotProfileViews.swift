@@ -183,7 +183,9 @@ private struct CompanyBotLegacyCard: View {
             HStack(spacing: atum.kit.space(.s3)) {
                 MatrixFace(kind: .assistant, name: team.chiefOfStaff, matrixURI: nil, size: 28,
                            loadMatrixThumbnail: nil)
-                Text(verbatim: DirectMessagesCopy(design: design).chiefOfStaff(platformName: chief.platformName))
+                Text(verbatim: DirectMessagesCopy(design: design).companyBotName(
+                    bot: chief.bot, platformName: chief.platformName,
+                    onboardingDisplayName: chief.onboardingDisplayName))
                 Spacer()
                 Text(verbatim: DirectMessagesCopy(design: design).line(chief.status)
                      ?? design.text("shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosCopy.ready"))

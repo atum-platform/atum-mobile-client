@@ -450,6 +450,77 @@ final class CompanySwitcherTests: XCTestCase {
     // MARK: Create
 
     @MainActor
+    private final class Onboarding: CompanyOnboardingAPI {
+        var retries = 0
+        func companyOnboardingStatus(companyID: NativeID) async throws -> CompanyOwnerDmOnboardingStatus? {
+            .init(companyId: companyID, eligible: true, held: false, isOwner: true, convergenceState: .ready,
+                  intentState: .published, adoptionState: nil, dmState: "open", roomId: "!dm:atum.test",
+                  agentUserId: "@bot:atum.test", agentDisplayName: "Company bot", greetingState: "published",
+                  firstRunCompleted: true, canRetry: false, setupHints: nil)
+        }
+
+        func retryCompanyOnboarding(companyID: NativeID, requestID: NativeID) async throws -> CompanyOwnerDmOnboardingStatus? {
+            retries += 1
+            return nil // unavailable endpoint, fall back to the default channel
+        }
+    }
+
+    @MainActor
+    func testJoinedOwnerDmNeedsPositiveBindingAndRetryOnlyFallsBackToGeneral() async throws {
+        let account = "switcher-" + UUID().uuidString
+        defer { clearPrefs(account) }
+        let live = try api(companies: [companyA])
+        live.results = [.success(try newCompanySnapshot())]
+        let model = try model(live, account: account)
+        let onboarding = Onboarding()
+        model.onboardingProvider = { onboarding }
+        await model.refresh()
+        var selected: String?
+        var opened: [String] = []
+        let open: CompanyWorkspaceModel.OnboardingOpen = { company, room, current in
+            XCTAssertEqual(company, selected)
+            XCTAssertTrue(current())
+            opened.append(room)
+            return true
+        }
+        let result = await model.createCompany(named: "Studio", showCompany: { selected = $0; return true }, open: open)
+        XCTAssertEqual(result, .created(roomID: nil))
+        XCTAssertEqual(selected, created)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while model.ownerDmOnboarding?.isPreparing == true, ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertTrue(model.isAwaitingOwnerDm("!dm:atum.test"))
+        XCTAssertEqual(model.ownerDmOnboarding?.isRetryRequired, true)
+        await model.retryOwnerDmOnboarding(companyID: created, open: open)
+        XCTAssertEqual(opened, [roomNew])
+        XCTAssertNil(model.ownerDmOnboarding)
+        XCTAssertEqual(onboarding.retries, 1)
+        XCTAssertEqual(live.creates.count, 1)
+    }
+
+    @MainActor
+    func testCompanySwitchDuringCreateDoesNotStealSelectionOnReturn() async throws {
+        let account = "switcher-" + UUID().uuidString
+        defer { clearPrefs(account) }
+        let live = try api(companies: [companyA, companyB])
+        live.results = [.success(try newCompanySnapshot())]
+        live.holdsNextCreate = true
+        let model = try model(live, account: account)
+        model.onboardingProvider = { Onboarding() }
+        await model.refresh()
+        model.selectCompany(companyA)
+        let task = Task { await model.createCompany(named: "Studio") }
+        while !live.isHolding { await Task.yield() }
+        model.selectCompany(companyB)
+        live.release()
+        let result = await task.value
+        XCTAssertEqual(result, .created(roomID: nil))
+        XCTAssertEqual(model.activeCompanyID, companyB)
+        XCTAssertNil(model.ownerDmOnboarding)
+        XCTAssertNil(model.pendingCreateName)
+    }
+
+    @MainActor
     func testCreateMakesTheNewCompanyTheActiveOneAndOpensItsDefaultChannel() async throws {
         let account = "switcher-" + UUID().uuidString
         defer { clearPrefs(account) }

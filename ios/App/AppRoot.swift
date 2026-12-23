@@ -537,6 +537,9 @@ private struct RootShell {
         if let companyID = scope.companyID {
             guard router.spaceSwitchEnabled, confirmed.contains(companyID) else { return false }
             model.companyWorkspace.selectCompany(companyID)
+        } else {
+            // Switching back to Personal immediately cancels any in-flight S4 onboarding poll.
+            model.companyWorkspace.cancelOwnerDmOnboarding()
         }
         router.selectSpace(scope, confirmedCompanyIDs: confirmed)
         router.settleSpaceRestore()
@@ -627,17 +630,35 @@ private struct RootShell {
         }
     }
 
-    /// Workplace's "Create company": nil once the company exists and its
-    /// #general is open (like the desktop; while the channel is still being
-    /// prepared the list says so), else why it was not created.
+    /// Workplace's "Create company": converges directly to the owner's CoS DM
+    /// when S4 onboarding is eligible (keeping a truthful preparing/retry destination
+    /// until readiness), or preserves legacy #general convergence otherwise.
     func createCompany(named name: String) async -> CompanyCreateFailure? {
-        switch await model.companyWorkspace.createCompany(named: name) {
+        let account = model.accountScopeGeneration
+        let result = await model.companyWorkspace.createCompany(named: name, showCompany: { companyID in
+            guard model.accountScopeGeneration == account else { return false }
+            if router.spaceSwitchEnabled, !chooseSpace(.company(id: companyID)) { return false }
+            return router.showTeamSpaceRoot(companyID: companyID,
+                                            confirmedCompanyIDs: model.companyWorkspace.confirmedCompanyIDs)
+        }, open: openOnboardingRoom)
+        switch result {
         case let .created(roomID):
-            if let roomID { _ = await openRoomAndRoute(roomID) }
+            if let roomID, model.accountScopeGeneration == account,
+               let company = model.companyWorkspace.activeCompanyID {
+                _ = await openRoomAndRoute(roomID, requiringCompany: company,
+                                           isCurrent: { model.accountScopeGeneration == account })
+            }
             return nil
         case let .failed(failure):
             return failure
         }
+    }
+
+    func openOnboardingRoom(companyID: String, roomID: String,
+                            isCurrent: @escaping HomeSearchSources.IsCurrent) async -> Bool {
+        await openRoomAndRoute(roomID, requiringCompany: companyID, isCurrent: {
+            isCurrent() && (!router.spaceSwitchEnabled || router.spaceScope.companyID == companyID)
+        })
     }
 
     /// Messaging slice 2: join the invitation and wait for the joined room
@@ -2053,6 +2074,8 @@ private struct RootTabsHost: View {
         .onChange(of: router.spaceScope, initial: true) { _, scope in
             if let id = scope.companyID, model.companyWorkspace.activeCompanyID != id {
                 model.companyWorkspace.selectCompany(id)
+            } else if router.spaceSwitchEnabled, !scope.isCompany {
+                model.companyWorkspace.cancelOwnerDmOnboarding()
             }
         }
         // Sol R1 P1 #3: in a company space the scope is the authority. A
@@ -2668,7 +2691,14 @@ private struct TeamSpaceTabHost: View {
                     store: companyWorkStore,
                     roster: { model.companyWorkRoster(companyID: $0) }),
                 companyMarketplace: CompanyMarketplaceActions(store: marketplace),
-                companyBoard: CompanyBoardActions(store: board, generation: board.generation)
+                companyBoard: CompanyBoardActions(store: board, generation: board.generation),
+                retryOwnerDmOnboarding: { companyID in
+                    await model.companyWorkspace.retryOwnerDmOnboarding(companyID: companyID,
+                                                                        open: shell.openOnboardingRoom)
+                },
+                dismissOwnerDmOnboarding: {
+                    model.companyWorkspace.cancelOwnerDmOnboarding()
+                }
             )
         )
         // Slice T: only the displayed company's own theme, never another

@@ -82,6 +82,8 @@ struct ChiefOfStaffRowPresentation: Equatable {
     /// The company bot's canonical identity (M2b): its owner-set name, handle and
     /// portrait, or the legacy label while the profile is unavailable.
     var bot: CompanyBotIdentity = .legacyFallback
+    /// S4 server-supplied `agentDisplayName`, used before the bot profile store answers.
+    var onboardingDisplayName: String? = nil
 
     /// Ready (or bound) opens; not available and paused ask again; a served pair still
     /// setting up may be tapped too (it ensures, as on the desktop).
@@ -134,6 +136,8 @@ struct CompanyWorkspacePresentation: Identifiable, Equatable {
     var conversations: ConversationSectionPresentation?
     /// The whole Direct messages section, which is always there for a loaded company.
     var directMessages = DirectMessagesPresentation()
+    /// S4: truthful CoS DM preparing/retry destination active right after creating this company.
+    var ownerDmOnboarding: CompanyOwnerDmOnboardingDestination? = nil
 }
 
 /// The Matrix unread state of every company channel room, by room ID. The app
@@ -227,6 +231,13 @@ final class CompanyWorkspaceModel {
     @ObservationIgnored var clientProvider: () -> CompanyWorkspaceAPI? = { nil }
     /// Read-only private-CoS discovery and views, using the same account client.
     @ObservationIgnored var privateCosProvider: () -> CompanyPrivateCosAPI? = { nil }
+    /// S4 owner-DM onboarding probe and retry (`GET/POST /companies/{id}/onboarding`).
+    @ObservationIgnored var onboardingProvider: () -> CompanyOnboardingAPI? = { nil }
+    typealias OnboardingOpen = @MainActor (String, String, @escaping @MainActor @Sendable () -> Bool) async -> Bool
+    /// Truthful S4 CoS DM preparing/retry destination active for a newly created company.
+    private(set) var ownerDmOnboarding: CompanyOwnerDmOnboardingDestination?
+    /// Server-supplied S4 `agentDisplayName` per company for immediate named-bot display.
+    private(set) var ownerDmAgentDisplayNames = [String: String]()
     /// Existing Matrix room content, never a new untranslated label.
     @ObservationIgnored var privateCosRoomTitle: (String) -> String? = { _ in nil }
     /// The same client's 1.3 discovery and 1.5 conversation calls; nil keeps Direct messages off.
@@ -292,6 +303,9 @@ final class CompanyWorkspaceModel {
     /// Companies whose first visit already asked the platform to make an uncreated pair.
     @ObservationIgnored private var privateCosVisited = Set<String>()
     @ObservationIgnored private var privateCosEnsures = [String: Task<Void, Never>]()
+    /// Active S4 post-create onboarding poll/retry task and monotonic fence epoch.
+    @ObservationIgnored private var ownerDmOnboardingTask: Task<Void, Never>?
+    @ObservationIgnored private var ownerDmOnboardingEpoch: UInt64 = 0
 
     private func client() -> CompanyWorkspaceAPI? { clientProvider() }
 
@@ -420,6 +434,10 @@ final class CompanyWorkspaceModel {
         privateCosBindings.retain(companies: companies)
         privateCosStates = privateCosStates.filter { companies.contains($0.key) }
         privateCosDiscovery = privateCosDiscovery.filter { companies.contains($0.key) }
+        ownerDmAgentDisplayNames = ownerDmAgentDisplayNames.filter { companies.contains($0.key) }
+        if let activeOnboarding = ownerDmOnboarding, !companies.contains(activeOnboarding.companyID) {
+            cancelOwnerDmOnboarding()
+        }
         notesSelfRooms = notesSelfRooms.filter { companies.contains($0.key) }
         classificationBase &+= 1
         roomDirectory.retain(companies: companies)
@@ -481,7 +499,7 @@ final class CompanyWorkspaceModel {
     /// The same reads keep each company's row state (desktop `loadCompanyPrivateCos`):
     /// a failed read keeps the last view as paused or not available, a refusal that
     /// ends the scope drops it, and a company never served says not available.
-    private func readPrivateCos(companies: [String], scope: UInt64) async {
+    private func readPrivateCos(companies: [String], scope: UInt64, ensureOnVisit: Bool = true) async {
         guard !companies.isEmpty, let api = privateCosProvider(), let account = accountScopeID else { return }
         for company in companies where privateCosStates[company] == nil {
             privateCosDiscovery[company] = .checking
@@ -514,7 +532,7 @@ final class CompanyWorkspaceModel {
         }
         // The desktop's first admitted visit: an uncreated pair of the company on screen is
         // asked for once (`admitCompanyPrivateCosVisit`, trigger `first_company_visit`).
-        if let active = activeCompanyID, companies.contains(active), !privateCosVisited.contains(active),
+        if ensureOnVisit, let active = activeCompanyID, companies.contains(active), !privateCosVisited.contains(active),
            privateCosStates[active]?.isUncreated == true {
             privateCosVisited.insert(active)
             await ensurePrivateCos(companyID: active, trigger: .firstCompanyVisit)
@@ -592,6 +610,7 @@ final class CompanyWorkspaceModel {
     /// The room to open for the Chief of Staff row, after asking for a pair that is still
     /// being set up. Nil while there is no room yet (the row says why).
     func privateCosRoomToOpen(companyID: String) async -> String? {
+        if let pending = ownerDmOnboarding, pending.companyID == companyID, !pending.canSend { return nil }
         if let state = privateCosStates[companyID], state.view.state != "ready" {
             await ensurePrivateCos(companyID: companyID, trigger: .dmOpen)
         }
@@ -740,6 +759,8 @@ final class CompanyWorkspaceModel {
     private func hideForDowngrade() {
         generation &+= 1
         phase = .hidden
+        cancelOwnerDmOnboarding()
+        ownerDmAgentDisplayNames.removeAll()
         privateCosBindings = CompanyPrivateCosBindings()
         privateCosBindings.beginAccount(accountScopeID)
         clearPrivateCosStates()
@@ -803,6 +824,8 @@ final class CompanyWorkspaceModel {
     private func resetAccountState() {
         generation &+= 1
         accountEpoch &+= 1
+        cancelOwnerDmOnboarding()
+        ownerDmAgentDisplayNames.removeAll()
         createTask?.cancel()
         createTask = nil
         phase = .idle
@@ -1043,10 +1066,26 @@ final class CompanyWorkspaceModel {
     func selectCompany(_ companyID: String) {
         guard list?.companies.contains(where: { $0.id.rawValue == companyID }) == true,
               prefs.activeCompanyID != companyID || prefs.recentCompanyIDs.first != companyID else { return }
+        if activeCompanyID != companyID {
+            cancelOwnerDmOnboarding()
+        }
         prefs.use(company: companyID)
         prefsJournal.save(prefs)
         prefsRevision &+= 1
         onActiveCompanyMayChange()
+    }
+
+    /// Cancels any in-flight S4 onboarding poll/retry and clears its destination immediately
+    /// (called on account switch, sign-out, or switching to another company / Personal space).
+    func cancelOwnerDmOnboarding() {
+        ownerDmOnboardingEpoch &+= 1
+        ownerDmOnboardingTask?.cancel()
+        ownerDmOnboardingTask = nil
+        ownerDmOnboarding = nil
+    }
+
+    func ownerDmAgentDisplayName(companyID: String) -> String? {
+        ownerDmAgentDisplayNames[companyID]
     }
 
     /// Returns the authoritative company ID that owns `roomID`, or `nil` if
@@ -1154,13 +1193,17 @@ final class CompanyWorkspaceModel {
     /// the same request, also after the app was relaunched (the attempt is
     /// kept in the account's prefs until the platform answers or refuses it,
     /// or the person edits the name).
-    func createCompany(named typed: String) async -> CompanyCreateResult {
+    func createCompany(named typed: String,
+                       showCompany: @escaping @MainActor (String) -> Bool = { _ in true },
+                       open: @escaping OnboardingOpen = { _, _, _ in false }) async -> CompanyCreateResult {
         guard phase == .ready, let client = client(), !isCreating else { return .failed(.unavailable) }
         guard let name = CompanyName.normalized(typed) else { return .failed(.invalidName) }
         // The platform's advisory answer is read again at submit: the right can
         // be lost after the form was opened (a list refresh took it away).
         guard list?.canCreate == true else { return .failed(.closed) }
         isCreating = true
+        cancelOwnerDmOnboarding()
+        let selection = ownerDmOnboardingEpoch
         let epoch = accountEpoch
         // Only the scope that started the create may end it: a later account
         // may already be creating.
@@ -1171,14 +1214,17 @@ final class CompanyWorkspaceModel {
             }
         }
         let task = Task { @MainActor in
-            await self.runCreate(name: name, client: client, epoch: epoch)
+            await self.runCreate(name: name, client: client, epoch: epoch, selection: selection,
+                                 showCompany: showCompany, open: open)
         }
         createTask = task
         return await task.value
     }
 
     private func runCreate(name: String, client: CompanyWorkspaceAPI,
-                           epoch: UInt64) async -> CompanyCreateResult {
+                           epoch: UInt64, selection: UInt64,
+                           showCompany: @MainActor (String) -> Bool,
+                           open: @escaping OnboardingOpen) async -> CompanyCreateResult {
         let attempt = createTracker.attempt(for: name) { UUID().uuidString.lowercased() }
         persistPendingCreate()
         guard let requestID = try? NativeID(attempt.requestID) else { return .failed(.unavailable) }
@@ -1191,9 +1237,18 @@ final class CompanyWorkspaceModel {
             snapshotCache.apply(snapshot, companyID: companyID)
             await refresh()
             guard epoch == accountEpoch else { return .failed(.unavailable) }
+            // The create committed even if the person chose another space while it was in flight.
+            guard selection == ownerDmOnboardingEpoch else { return .created(roomID: nil) }
             selectCompany(companyID)
-            let room = await converge(companyID: companyID,
-                                      preferredChannelID: snapshot.defaultChannelId?.rawValue)
+            let channel = snapshot.defaultChannelId?.rawValue
+            if let api = onboardingProvider() {
+                // Move both selections in the same MainActor turn, before the first status GET.
+                guard activeCompanyID == companyID, showCompany(companyID) else { return .created(roomID: nil) }
+                startOwnerDmOnboarding(company: snapshot.company.id, api: api, retry: false,
+                                       preferredChannelID: channel, open: open)
+                return .created(roomID: nil)
+            }
+            let room = await converge(companyID: companyID, preferredChannelID: channel)
             guard epoch == accountEpoch else { return .failed(.unavailable) }
             return .created(roomID: room)
         } catch is CompanyWireRefusal {
@@ -1223,6 +1278,100 @@ final class CompanyWorkspaceModel {
 
     /// The name of the create that is waiting for an answer, if any.
     var pendingCreateName: String? { createTracker.pending?.displayName }
+
+    // MARK: S4 owner-DM onboarding convergence (create-only)
+
+    /// A retry belongs to the still-visible destination. It cannot restart a dismissed
+    /// poll or replay the create, even if a button task was queued before switching spaces.
+    func retryOwnerDmOnboarding(companyID: String, open: @escaping OnboardingOpen) async {
+        guard ownerDmOnboarding?.companyID == companyID, ownerDmOnboarding?.isRetryRequired == true,
+              activeCompanyID == companyID, let api = onboardingProvider(),
+              let id = try? NativeID(companyID) else { return }
+        startOwnerDmOnboarding(company: id, api: api, retry: true,
+                               preferredChannelID: snapshotsByCompany[companyID]?.defaultChannelId?.rawValue,
+                               open: open)
+        await ownerDmOnboardingTask?.value
+    }
+
+    /// The regular DM row and other room entry points must respect the same gate as the card.
+    func isAwaitingOwnerDm(_ roomID: String) -> Bool {
+        guard let destination = ownerDmOnboarding, !destination.canSend else { return false }
+        return destination.roomID == roomID
+            || privateCosBindings.views[destination.companyID]?.binding?.roomId == roomID
+    }
+
+    private func startOwnerDmOnboarding(company: NativeID, api: CompanyOnboardingAPI, retry: Bool,
+                                        preferredChannelID: String?, open: @escaping OnboardingOpen) {
+        let companyID = company.rawValue
+        let previous = ownerDmOnboarding?.status
+        cancelOwnerDmOnboarding()
+        let scope = ownerDmOnboardingEpoch
+        let account = accountEpoch
+        let current: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && self.accountEpoch == account
+                && self.ownerDmOnboardingEpoch == scope && self.activeCompanyID == companyID
+        }
+        ownerDmOnboarding = .init(companyID: companyID, phase: .preparing, status: previous)
+        ownerDmOnboardingTask = Task { @MainActor [weak self] in
+            guard let self, current() else { return }
+            defer {
+                if self.ownerDmOnboardingEpoch == scope { self.ownerDmOnboardingTask = nil }
+            }
+            let update: @MainActor (CompanyOwnerDmOnboardingDestination) -> Void = { destination in
+                guard current(), !destination.canSend else { return }
+                if let name = destination.botDisplayName { self.ownerDmAgentDisplayNames[companyID] = name }
+                self.ownerDmOnboarding = .init(companyID: companyID, phase: destination.phase,
+                                               status: destination.status ?? previous)
+            }
+            let outcome: CompanyOwnerDmConvergenceOutcome
+            if retry {
+                outcome = await CompanyOwnerDmConvergence.retryOnboarding(
+                    companyID: company, api: api, presence: self.presence, join: self.join,
+                    isCurrent: current, onStateChange: update)
+            } else {
+                outcome = await CompanyOwnerDmConvergence.convergeAfterCreate(
+                    companyID: company, api: api, presence: self.presence, join: self.join,
+                    isCurrent: current, onStateChange: update)
+            }
+            guard current() else { return }
+            switch outcome {
+            case let .openCosDM(roomID, status):
+                // A joined S4 room alone is not authority to classify or open it. The
+                // current 1.3 read must agree, including the bot when supplied by S4.
+                update(.init(companyID: companyID, phase: .preparing, status: status))
+                let readScope = self.generation
+                let reader = self.privateCosProvider()
+                await self.readPrivateCos(companies: [companyID], scope: readScope, ensureOnVisit: false)
+                guard current() else { return }
+                let state = self.privateCosStates[companyID]
+                if let reader, self.privateCosProvider() === reader, self.generation == readScope,
+                   self.presence(roomID) == .joined, state?.availability == .ready, state?.loading == false,
+                   let binding = state?.view.binding, binding.roomId == roomID,
+                   self.privateCosBindings.views[companyID]?.binding == binding,
+                   status.agentUserId == nil || status.agentUserId == binding.agentUserId {
+                    self.ownerDmOnboarding = .init(companyID: companyID, phase: .ready(roomID: roomID),
+                                                   status: status)
+                    let opened = await open(companyID, roomID, current)
+                    guard current() else { return }
+                    if opened {
+                        self.ownerDmOnboarding = nil
+                        return
+                    }
+                }
+                update(.init(companyID: companyID, phase: .retryRequired(canRetry: status.canRetry),
+                             status: status))
+            case .fallbackToLegacyChannel:
+                self.ownerDmOnboarding = nil
+                if let room = await self.converge(companyID: companyID, preferredChannelID: preferredChannelID),
+                   current() {
+                    _ = await open(companyID, room, current)
+                }
+            case .awaitingRetry, .cancelled:
+                break
+            }
+        }
+    }
 
     private func persistPendingCreate() {
         guard prefs.pendingCreate != createTracker.pending else { return }
@@ -1306,6 +1455,8 @@ final class CompanyWorkspaceModel {
         privateCosBindings.retain(companies: Set(privateCosBindings.views.keys).subtracting([companyID]))
         privateCosStates[companyID] = nil
         privateCosDiscovery[companyID] = nil
+        ownerDmAgentDisplayNames[companyID] = nil
+        if ownerDmOnboarding?.companyID == companyID { cancelOwnerDmOnboarding() }
         notesSelfRooms[companyID] = nil
         classificationBase &+= 1
         leavePending.remove(companyID)
@@ -1539,7 +1690,8 @@ final class CompanyWorkspaceModel {
             membersStale: isSnapshotStale(companyID: companyID),
             conversations: conversations,
             directMessages: directMessages(companyID: companyID, signals: signals, members: members,
-                                           conversations: conversations))
+                                           conversations: conversations),
+            ownerDmOnboarding: ownerDmOnboarding?.companyID == companyID ? ownerDmOnboarding : nil)
     }
 
     private func directMessages(companyID: String, signals: CompanyRoomSignals, members: [CompanyMemberRow],
@@ -1585,6 +1737,7 @@ final class CompanyWorkspaceModel {
             roomID: roomID, platformName: privateCosPlatformName,
             badge: input.map(Badge.mark(for:)) ?? .none, isMuted: input?.isMuted ?? false,
             bot: botIdentity(companyID: companyID),
+            onboardingDisplayName: ownerDmAgentDisplayNames[companyID],
             isServed: state != nil)
     }
 
@@ -1764,8 +1917,11 @@ final class CompanyWorkspaceModel {
             return (company, DirectMessagesCopy(design: copy.design).you)
         }
         if let company = privateCosBindings.views.first(where: { $0.value.binding?.roomId == roomID })?.key {
-            return (company, botIdentity(companyID: company)
-                .name(fallback: DirectMessagesCopy(design: copy.design).chiefOfStaff(platformName: privateCosPlatformName)))
+            return (company, DirectMessagesCopy(design: copy.design).companyBotName(
+                bot: botIdentity(companyID: company),
+                platformName: privateCosPlatformName,
+                onboardingDisplayName: ownerDmAgentDisplayNames[company]
+            ))
         }
         return nil
     }

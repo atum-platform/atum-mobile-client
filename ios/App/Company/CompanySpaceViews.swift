@@ -649,3 +649,116 @@ struct TeamSpaceSavedSheet: View {
         }
     }
 }
+
+// MARK: S4 owner-DM onboarding destination
+
+/// Truthful CoS DM preparing/retry destination shown immediately after creating a company
+/// when S4 onboarding is eligible. Send is strictly gated until verified readiness, and Retry
+/// calls ONLY `retryCompanyOnboarding(companyID:requestID:)` (never `createCompany`).
+struct CompanyOwnerDmOnboardingCard: View {
+    let design: LiveDesign
+    let companyID: String
+    let destination: CompanyOwnerDmOnboardingDestination
+    let bot: CompanyBotIdentity
+    let platformName: String?
+    let loadMatrixThumbnail: ((String, Int) async -> Data?)?
+    let retry: () async -> Void
+    let dismiss: () -> Void
+
+    @State private var retrying = false
+    @Environment(\.colorScheme) private var scheme
+
+    private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
+    private var dmCopy: DirectMessagesCopy { DirectMessagesCopy(design: design) }
+    private var onboardingCopy: CompanyOwnerDmCopy { CompanyOwnerDmCopy(design: design) }
+
+    private var botName: String {
+        dmCopy.companyBotName(bot: bot, platformName: platformName,
+                              onboardingDisplayName: destination.botDisplayName)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: atum.kit.space(.s3)) {
+            HStack(spacing: atum.kit.space(.s3)) {
+                CompanyBotFace(identity: bot, name: botName, size: 36, companyID: companyID,
+                               loadMatrixThumbnail: loadMatrixThumbnail)
+                VStack(alignment: .leading, spacing: atum.kit.space(.s1)) {
+                    Text(verbatim: destination.isRetryRequired
+                         ? onboardingCopy.retryTitle(bot: botName)
+                         : onboardingCopy.preparingTitle(bot: botName))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(atum.color(.ink, scheme: scheme))
+                    Text(verbatim: destination.isRetryRequired
+                         ? onboardingCopy.retryBody
+                         : onboardingCopy.preparingBody)
+                        .font(.footnote)
+                        .foregroundStyle(atum.color(.soft, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                if destination.isPreparing || retrying {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+
+            if destination.setupHints?.funded == false {
+                Text(verbatim: onboardingCopy.unfundedHint)
+                    .font(.footnote)
+                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("company.onboarding.unfundedHint")
+            }
+
+            if !destination.canSend && destination.isPreparing {
+                HStack(spacing: atum.kit.space(.s2)) {
+                    Image(atum.symbol(.lock))
+                        .font(.caption)
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                        .accessibilityHidden(true)
+                    Text(verbatim: onboardingCopy.preparingSendGated)
+                        .font(.caption)
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                }
+                .accessibilityIdentifier("company.onboarding.sendGated")
+            }
+
+            if destination.isRetryRequired {
+                HStack(spacing: atum.kit.space(.s2)) {
+                    Button {
+                        guard !retrying else { return }
+                        retrying = true
+                        Task { @MainActor in
+                            await retry()
+                            retrying = false
+                        }
+                    } label: {
+                        Text(verbatim: onboardingCopy.retryAction)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(atum.color(.onInk, scheme: scheme))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(atum.color(.actionStrong, scheme: scheme))
+                    .disabled(retrying)
+                    .accessibilityIdentifier("company.onboarding.retry")
+
+                    Button(action: dismiss) {
+                        Text(verbatim: onboardingCopy.close)
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(retrying)
+                    .accessibilityIdentifier("company.onboarding.dismiss")
+                }
+            }
+        }
+        .padding(atum.kit.space(.s4))
+        .background(
+            atum.color(.cell, scheme: scheme),
+            in: RoundedRectangle(cornerRadius: atum.kit.phoneRadius(.lg), style: .continuous)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("company.onboarding.cos")
+    }
+}

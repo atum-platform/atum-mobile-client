@@ -125,9 +125,10 @@ struct ConversationSectionView: View {
     }
 
     private func showsChief(_ chief: ChiefOfStaffRowPresentation) -> Bool {
-        TeamSpaceSearch.matches([chief.bot.name(fallback: dmCopy.privateChiefOfStaff),
-                                 chief.bot.displayHandle ?? "", dmCopy.line(chief.status) ?? ""],
-                                needle: needle, locale: locale)
+        let name = dmCopy.companyBotName(bot: chief.bot, platformName: chief.platformName,
+                                         onboardingDisplayName: chief.onboardingDisplayName)
+        return TeamSpaceSearch.matches([name, chief.bot.displayHandle ?? "", dmCopy.line(chief.status) ?? ""],
+                                       needle: needle, locale: locale)
     }
 
     private func shown(_ rows: [ConversationListRow]) -> [ConversationListRow] {
@@ -269,10 +270,12 @@ struct ConversationSectionView: View {
     // MARK: Chief of Staff
 
     private func chiefRow(_ chief: ChiefOfStaffRowPresentation) -> some View {
-        // The server supplies the effective name even before customization.
-        let name = chief.bot.name(fallback: dmCopy.privateChiefOfStaff)
+        // S5: always use the named Company Bot (profile or S4 server name), retiring
+        // legacy "Private Chief of Staff" / "Setting up…" row flicker.
+        let name = dmCopy.companyBotName(bot: chief.bot, platformName: chief.platformName,
+                                         onboardingDisplayName: chief.onboardingDisplayName)
         let retry = chief.status.offersRetry
-        let line = openingChief && retry ? dmCopy.line(.settingUp) : dmCopy.line(chief.status)
+        let line = dmCopy.line(chief.status)
         return VStack(alignment: .leading, spacing: 2) {
             Button {
                 guard chief.isActionable, !openingChief else { return }
@@ -311,7 +314,9 @@ struct ConversationSectionView: View {
                             .accessibilityHidden(true)
                     }
                     Spacer(minLength: 8)
-                    if let line {
+                    if openingChief {
+                        ProgressView().controlSize(.small)
+                    } else if let line {
                         Text(verbatim: line)
                             .font(.footnote)
                             .foregroundStyle(atum.color(.muted, scheme: scheme))

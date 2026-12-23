@@ -60,6 +60,25 @@ final class ChatActionsSDKTests: XCTestCase {
         await lifecycle.stop()
     }
 
+    func testMembershipChangeDuringRestrictedWakeRefreshesTheScope() async {
+        let client = LifecycleFixtureClient(noHandle: .init())
+        let service = LifecycleFixtureService(noHandle: .init())
+        var reads = [Bool]()
+        let lifecycle = SessionLifecycle(client: client, syncService: service, scenePhases: LiveScenePhaseRelay(),
+            sessionIsCurrent: { true }, refreshDomainReads: {}, transportChanged: { _ in },
+            sendQueueWakeScope: { readsServer in
+                reads.append(readsServer)
+                return readsServer ? .rooms(["!fixture:example.test"]) : .rooms([])
+            })
+        client.onWake = { [weak lifecycle] in lifecycle?.reevaluateSendQueues(answerChanged: false) }
+        lifecycle.start()
+        await lifecycle.wakeSendQueues(reason: "test").value
+        await lifecycle.waitForScheduledSDKActions()
+        XCTAssertEqual(reads, [true, false])
+        XCTAssertEqual(client.wakes, [false])
+        await lifecycle.stop()
+    }
+
     func testQueuedForegroundWorkRechecksTheSessionBeforeCallingMatrix() async {
         enum Scenario: CaseIterable { case current, roomScoped, expired, expiresDuringStart, retired }
         for scenario in Scenario.allCases {
@@ -247,6 +266,92 @@ final class ChatActionsSDKTests: XCTestCase {
         try await reader.pause()
     }
 
+    func testAdmittedOnlyWakeSurvivesColdRoomAndDeliversPersistedQueue() async throws {
+        let server = try ChatActionsHomeserver()
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let roomID = "!fixture:example.test"
+
+        // 1. Cold room (joined, zero timeline opened, zero unsent messages):
+        // admitted-only wake must never call synchronous Room.enableSendQueue on a cold room.
+        let coldClient = try await ChatActionsHomeserver.client(endpoint: endpoint)
+        _ = try await coldClient.joinRoomById(roomId: roomID)
+        let coldService = LifecycleFixtureService(noHandle: .init())
+        let coldLifecycle = SessionLifecycle(
+            client: coldClient, syncService: coldService, scenePhases: LiveScenePhaseRelay(),
+            sessionIsCurrent: { true }, refreshDomainReads: {}, transportChanged: { _ in },
+            sendQueueWakeScope: { _ in .rooms([roomID]) }
+        )
+        coldLifecycle.start()
+        await coldLifecycle.wakeSendQueues(reason: "cold_room_admitted").value
+        await coldLifecycle.waitForScheduledSDKActions()
+        await coldLifecycle.stop()
+        try await coldClient.pause()
+
+        // 2. Restored client with a persisted unsent message and no open timeline:
+        // admitted-only wake must register the pending room on Tokio and deliver it.
+        func queueWhileOffline() async throws {
+            let writer = try await ChatActionsHomeserver.client(endpoint: endpoint, directory: directory, token: "fixture-writer")
+            let room = try await writer.joinRoomById(roomId: roomID)
+            let timeline = try await room.timeline()
+            await writer.enableAllSendQueues(enable: false)
+            _ = try await timeline.send(msg: RoomMentionMatrix.message("Admitted persisted", mentions: .none, in: room))
+            try await writer.pause()
+        }
+        try await queueWhileOffline()
+
+        let reader = try await ChatActionsHomeserver.client(endpoint: endpoint, directory: directory, token: "fixture-restored")
+        let readerService = LifecycleFixtureService(noHandle: .init())
+        let readerLifecycle = SessionLifecycle(
+            client: reader, syncService: readerService, scenePhases: LiveScenePhaseRelay(),
+            sessionIsCurrent: { true }, refreshDomainReads: {}, transportChanged: { _ in },
+            sendQueueWakeScope: { _ in .rooms([roomID]) }
+        )
+        readerLifecycle.start()
+        await readerLifecycle.wakeSendQueues(reason: "persisted_admitted").value
+        await readerLifecycle.waitForScheduledSDKActions()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while server.sendCount < 1, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(server.acceptedBodies, ["Admitted persisted"])
+        await readerLifecycle.stop()
+        try await reader.pause()
+    }
+
+    func testRemovingAdmissionDisablesAnEmptyQueueEnabledByAnOpenTimeline() async throws {
+        let server = try ChatActionsHomeserver()
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let client = try await ChatActionsHomeserver.client(endpoint: endpoint)
+        let roomID = "!fixture:example.test"
+        let room = try await client.joinRoomById(roomId: roomID)
+        let reevaluated = expectation(description: "Assistant joined the room")
+        let lifecycle = SessionLifecycle(client: client, syncService: LifecycleFixtureService(noHandle: .init()),
+            scenePhases: LiveScenePhaseRelay(), sessionIsCurrent: { true }, refreshDomainReads: {},
+            transportChanged: { _ in }, sendQueueWakeScope: { readsServer in
+                if readsServer { return .rooms([roomID]) }
+                reevaluated.fulfill()
+                return .rooms([])
+            })
+        lifecycle.start()
+        await lifecycle.wakeSendQueues(reason: "test").value
+        await lifecycle.waitForScheduledSDKActions()
+        let timeline = try await room.timeline()
+        room.enableSendQueue(enable: true)
+        XCTAssertTrue(room.isSendQueueEnabled())
+        lifecycle.reevaluateSendQueues(answerChanged: false)
+        await fulfillment(of: [reevaluated], timeout: 2)
+        await lifecycle.waitForScheduledSDKActions()
+        XCTAssertFalse(room.isSendQueueEnabled())
+        withExtendedLifetime(timeline) {}
+        await lifecycle.stop()
+        try await client.pause()
+    }
+
     func testPinnedSDKReadsAndDecryptsVoiceNoteWireInPlaintextRoom() async throws {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
@@ -362,6 +467,9 @@ private final class LifecycleFixtureClient: Client, @unchecked Sendable {
 
     override func rooms() -> [Room] { [] }
     override func subscribeToSendQueueStatus(listener: SendQueueRoomErrorListener) -> TaskHandle {
+        LifecycleFixtureHandle(noHandle: .init())
+    }
+    override func subscribeToSendQueueUpdates(listener: SendQueueRoomUpdateListener) async throws -> TaskHandle {
         LifecycleFixtureHandle(noHandle: .init())
     }
     override func enableAllSendQueues(enable: Bool) async {
