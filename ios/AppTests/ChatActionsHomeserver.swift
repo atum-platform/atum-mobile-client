@@ -17,7 +17,7 @@ final class ChatActionsHomeserver: @unchecked Sendable {
         let client = try await builder.build()
         try await client.restoreSession(session: Session(
             accessToken: token, refreshToken: nil, userId: "@me:example.test", deviceId: "PHONE",
-            homeserverUrl: endpoint, oauthData: nil, slidingSyncVersion: .native
+            homeserverUrl: endpoint, oauthData: nil, slidingSyncVersion: .unstable
         ))
         return client
     }

@@ -18,6 +18,7 @@ public enum UndecryptableCause: Equatable, Hashable, Sendable, CaseIterable {
     case withheldForUnverifiedOrInsecureDevice
     case withheldBySender
     case historicalMessageAndDeviceIsUnverified
+    case malformed
     case notMegolm
 }
 
@@ -117,7 +118,7 @@ public enum ContentRules {
         case .sentBeforeWeJoined, .historicalMessageAndBackupIsDisabled, .historicalMessageAndDeviceIsUnverified:
             return .undecryptableOldHistory
         case .unknown, .verificationViolation, .unsignedDevice, .unknownDevice,
-             .withheldForUnverifiedOrInsecureDevice, .withheldBySender, .notMegolm:
+             .withheldForUnverifiedOrInsecureDevice, .withheldBySender, .malformed, .notMegolm:
             return .undecryptable
         }
     }

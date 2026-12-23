@@ -47,7 +47,7 @@ actor MatrixNotificationFetcher {
         let session = Session(accessToken: ticket.session.accessToken, refreshToken: nil,
                               userId: ticket.session.userID, deviceId: ticket.session.deviceID,
                               homeserverUrl: ticket.session.homeserver, oauthData: oauthData,
-                              slidingSyncVersion: .native)
+                              slidingSyncVersion: .unstable)
         let delegate = ReadOnlyNotificationSession(reader: reader, ticket: ticket, session: session)
         let client: Client
         do {
@@ -55,12 +55,12 @@ actor MatrixNotificationFetcher {
                 .homeserverUrl(url: ticket.session.homeserver)
                 .disableWellKnownLookup(disableWellKnownLookup: true)
                 .sqliteStore(config: SqliteStoreBuilder(dataPath: paths.data.path, cachePath: paths.cache.path)
-                    .passphrase(passphrase: ticket.passphrase)
-                    .systemIsMemoryConstrained())
+                    .passphrase(passphrase: ticket.passphrase))
+                .systemIsMemoryConstrained()
                 .disableAutomaticTokenRefresh()
                 .autoEnableCrossSigning(autoEnableCrossSigning: false)
                 .autoEnableBackups(autoEnableBackups: false)
-                .slidingSyncVersionBuilder(versionBuilder: .native)
+                .slidingSyncVersionBuilder(versionBuilder: .unstable)
                 .crossProcessLockConfig(crossProcessLockConfig: .multiProcess(holderName: "atum-nse-" + UUID().uuidString))
                 .setSessionDelegate(sessionDelegate: delegate)
                 .requestConfig(config: requestConfig)

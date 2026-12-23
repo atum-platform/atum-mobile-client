@@ -411,7 +411,7 @@ final class ChatActionsSDKTests: XCTestCase {
         XCTAssertNotNil(voice.voice)
         XCTAssertEqual(voice.audio?.waveform, waveform)
         XCTAssertEqual(voice.audio?.duration, 0.5)
-        let downloaded = try await client.getMediaContent(mediaSource: voice.source)
+        let downloaded = try await client.getMediaContent(mediaSource: voice.source, progressWatcher: nil)
         XCTAssertEqual(downloaded, bytes)
         room.enableSendQueue(enable: true)
         XCTAssertTrue(room.isSendQueueEnabled())

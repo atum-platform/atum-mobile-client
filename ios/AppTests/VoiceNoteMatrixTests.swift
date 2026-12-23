@@ -219,7 +219,8 @@ private final class VoiceNoteUploadRoom: Room, @unchecked Sendable {
     required init(unsafeFromHandle handle: UInt64) { fatalError("Fixture has no Rust handle") }
     override func membership() -> Membership { .joined }
     override func encryptionState() -> EncryptionState { cached }
-    override func sendRaw(eventType: String, content: String) async throws -> String {
+    override func sendRaw(eventType: String, content: String,
+                          requestConfigOverride: RequestConfigOverride? = nil) async throws -> String {
         sends += 1
         return "$voice"
     }

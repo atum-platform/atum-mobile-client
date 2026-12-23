@@ -82,7 +82,7 @@ final class NotificationServiceTests: XCTestCase {
             senderInfo: .init(displayName: "Mai", avatarUrl: nil, isNameAmbiguous: false),
             roomInfo: .init(displayName: "Book club", avatarUrl: nil, canonicalAlias: nil, topic: nil, joinRule: nil,
                 joinedMembersCount: 2, activeServiceMembersCount: 0, serviceMembers: [], isEncrypted: true,
-                isDirect: true, isSpace: false, isDm: true), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
+                isDirect: true, isSpace: false, isDm: true, canSendMessage: true), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
         return try MatrixNotificationFetcher.presentation(.event(item: item), eventID: eventID, ownUserID: "me", copy: .init(generic: "New message"))
     }
     private final class FakeTimelineEvent: TimelineEvent, @unchecked Sendable {
@@ -98,7 +98,7 @@ final class NotificationServiceTests: XCTestCase {
             senderInfo: .init(displayName: "Mai", avatarUrl: nil, isNameAmbiguous: false),
             roomInfo: .init(displayName: "Book club", avatarUrl: nil, canonicalAlias: nil, topic: nil, joinRule: nil,
                 joinedMembersCount: 3, activeServiceMembersCount: 0, serviceMembers: [], isEncrypted: true,
-                isDirect: false, isSpace: false, isDm: false), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
+                isDirect: false, isSpace: false, isDm: false, canSendMessage: true), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
         let copy = NotificationService.copy(bundle: .init(for: Self.self))
         guard case let .content(content) = try MatrixNotificationFetcher.presentation(.event(item: item), eventID: "$event", ownUserID: "me", copy: copy)
         else { return XCTFail("Missing invite content") }
@@ -115,7 +115,7 @@ final class NotificationServiceTests: XCTestCase {
             senderInfo: .init(displayName: "Mai", avatarUrl: "mxc://example.test/untrusted", isNameAmbiguous: false),
             roomInfo: .init(displayName: roomName, avatarUrl: nil, canonicalAlias: nil, topic: nil, joinRule: nil,
                 joinedMembersCount: 3, activeServiceMembersCount: 0, serviceMembers: [], isEncrypted: true,
-                isDirect: direct, isSpace: false, isDm: direct), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
+                isDirect: direct, isSpace: false, isDm: direct, canSendMessage: true), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
     }
 
     func testUnnamedAndDomainLikeGroupInvitesDeliverPassivelyWithoutSound() throws {
@@ -292,7 +292,7 @@ final class NotificationServiceTests: XCTestCase {
             senderInfo: .init(displayName: "Zephyr", avatarUrl: nil, isNameAmbiguous: false),
             roomInfo: .init(displayName: "Zephyr", avatarUrl: nil, canonicalAlias: nil, topic: nil, joinRule: nil,
                 joinedMembersCount: 2, activeServiceMembersCount: 0, serviceMembers: [], isEncrypted: encrypted,
-                isDirect: true, isSpace: false, isDm: true), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
+                isDirect: true, isSpace: false, isDm: true, canSendMessage: true), isNoisy: true, hasMention: false, threadId: nil, actions: nil)
         let result = try MatrixNotificationFetcher.presentation(.event(item: item), eventID: "$event", ownUserID: "me",
                                                                copy: .init(generic: "New message"),
                                                                expectedCatalogBotUserID: expected)

@@ -49,7 +49,7 @@ final class CaptureQueuedCategoryTests: XCTestCase {
             senderInfo: .init(displayName: "Agent", avatarUrl: nil, isNameAmbiguous: false),
             roomInfo: .init(displayName: "Agent", avatarUrl: nil, canonicalAlias: nil, topic: nil, joinRule: nil,
                             joinedMembersCount: 2, activeServiceMembersCount: 0, serviceMembers: [], isEncrypted: true,
-                            isDirect: true, isSpace: false, isDm: true),
+                            isDirect: true, isSpace: false, isDm: true, canSendMessage: true),
             isNoisy: true, hasMention: false, threadId: nil, actions: nil))
     }
 

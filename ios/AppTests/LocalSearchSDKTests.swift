@@ -65,12 +65,12 @@ final class LocalSearchSDKTests: XCTestCase {
             .disableAutomaticTokenRefresh()
             .autoEnableCrossSigning(autoEnableCrossSigning: false)
             .autoEnableBackups(autoEnableBackups: false)
-            .slidingSyncVersionBuilder(versionBuilder: .native)
+            .slidingSyncVersionBuilder(versionBuilder: .unstable)
             .build()
         try await client.restoreSession(session: Session(accessToken: "fixture", refreshToken: nil,
                                                          userId: "@search:localhost", deviceId: "FIXTURE",
                                                          homeserverUrl: local, oauthData: nil,
-                                                         slidingSyncVersion: .native))
+                                                         slidingSyncVersion: .unstable))
         let backfill = client.runSearchBackfill(strategy: .foreground)
         defer { backfill.cancel() }
         let search = client.searchService()
@@ -91,7 +91,7 @@ final class LocalSearchSDKTests: XCTestCase {
         let local = "http://127.0.0.1:9/"
         let secret = UUID().uuidString
         let session = Session(accessToken: "fixture", refreshToken: nil, userId: "@search:localhost",
-                              deviceId: "FIXTURE", homeserverUrl: local, oauthData: nil, slidingSyncVersion: .native)
+                              deviceId: "FIXTURE", homeserverUrl: local, oauthData: nil, slidingSyncVersion: .unstable)
         func builder() -> ClientBuilder {
             ClientBuilder()
                 .homeserverUrl(url: local)
@@ -99,7 +99,7 @@ final class LocalSearchSDKTests: XCTestCase {
                 .disableAutomaticTokenRefresh()
                 .autoEnableCrossSigning(autoEnableCrossSigning: false)
                 .autoEnableBackups(autoEnableBackups: false)
-                .slidingSyncVersionBuilder(versionBuilder: .native)
+                .slidingSyncVersionBuilder(versionBuilder: .unstable)
                 .sqliteStore(config: SqliteStoreBuilder(dataPath: root.path, cachePath: root.path)
                     .passphrase(passphrase: secret))
         }

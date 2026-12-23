@@ -267,6 +267,7 @@ final class ItemMapper {
         case .withheldForUnverifiedOrInsecureDevice: return .withheldForUnverifiedOrInsecureDevice
         case .withheldBySender: return .withheldBySender
         case .historicalMessageAndDeviceIsUnverified: return .historicalMessageAndDeviceIsUnverified
+        case .malformed: return .malformed
         }
     }
 

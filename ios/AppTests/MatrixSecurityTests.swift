@@ -15,7 +15,7 @@ final class MatrixSecurityTests: XCTestCase {
     func testSDKOAuthVoidSaveCannotInstallAnUnconfirmedSession() {
         let session = Session(accessToken: "synthetic-access", refreshToken: "synthetic-refresh",
             userId: "@synthetic:example.org", deviceId: "EXAMPLEDEVICE", homeserverUrl: "https://example.org/",
-            oauthData: nil, slidingSyncVersion: .native)
+            oauthData: nil, slidingSyncVersion: .unstable)
         let delegate = MatrixLiveSessionDelegate(session: nil)
         XCTAssertThrowsError(try delegate.retrieveSessionFromKeychain(userId: session.userId))
         delegate.saveSessionInKeychain(session: session)
@@ -28,7 +28,7 @@ final class MatrixSecurityTests: XCTestCase {
         let custody = try makeSDKTokenCustody(keychain: keychain)
         let session = Session(accessToken: "fixture-access", refreshToken: "fixture-refresh",
             userId: "@synthetic:example.org", deviceId: "FIXTUREDEVICE", homeserverUrl: "https://example.org/",
-            oauthData: nil, slidingSyncVersion: .native)
+            oauthData: nil, slidingSyncVersion: .unstable)
         var installed: Session?
         do {
             // The SDK's exchange tests exercise this same callback before
@@ -131,7 +131,7 @@ final class MatrixSecurityTests: XCTestCase {
             try await ClientBuilder().homeserverUrl(url: endpoint)
                 .disableWellKnownLookup(disableWellKnownLookup: true).disableAutomaticTokenRefresh()
                 .autoEnableCrossSigning(autoEnableCrossSigning: false).autoEnableBackups(autoEnableBackups: false)
-                .slidingSyncVersionBuilder(versionBuilder: .native).build()
+                .slidingSyncVersionBuilder(versionBuilder: .unstable).build()
         }
         let client = try await makeClient()
         let authorization = try await CombinedSDKAuthorization(deviceID: device, clientID: clients.matrix)
@@ -213,7 +213,7 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertEqual(session.userId, "@me:example.org")
         XCTAssertEqual(session.deviceId, device)
         XCTAssertEqual(URL(string: session.homeserverUrl)?.host, "127.0.0.1")
-        XCTAssertEqual(session.slidingSyncVersion, .native)
+        XCTAssertEqual(session.slidingSyncVersion, .unstable)
         XCTAssertNil(try exchanges.pending())
         XCTAssertNoThrow(try reader.requireAbsent())
         // Keep the app's production homeserver pin for the app custody proof.
@@ -1342,7 +1342,7 @@ final class MatrixSecurityTests: XCTestCase {
         let backupBefore = try await sdk.backupExistsOnServer()
         XCTAssertFalse(backupBefore)
         let recoveryKey = try await sdk.enableRecovery(
-            waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
+            waitForBackupsToUpload: false, key: nil, progressListener: MatrixRecoverySetupProgress()
         )
         XCTAssertTrue(!recoveryKey.isEmpty)
         XCTAssertEqual(sdk.recoveryState(), .enabled)
@@ -1378,7 +1378,7 @@ final class MatrixSecurityTests: XCTestCase {
         let sdk = owner.encryption()
         await sdk.waitForE2eeInitializationTasks()
         _ = try await sdk.enableRecovery(
-            waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
+            waitForBackupsToUpload: false, key: nil, progressListener: MatrixRecoverySetupProgress()
         )
         let original = try server.recoveryFingerprint()
         let second = try await fixtureClient(endpoint, device: "SECOND", autoCrossSigning: true,
@@ -1390,7 +1390,7 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertNotEqual(otherSDK.verificationState(), .verified)
         do {
             _ = try await otherSDK.enableRecovery(
-                waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
+                waitForBackupsToUpload: false, key: nil, progressListener: MatrixRecoverySetupProgress()
             )
             XCTFail("This device must not be able to replace the existing backup")
         } catch RecoveryError.BackupExistsOnServer {
@@ -1502,7 +1502,7 @@ final class MatrixSecurityTests: XCTestCase {
         let sdk = phone.encryption()
         await sdk.waitForE2eeInitializationTasks()
         _ = try await sdk.enableRecovery(
-            waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
+            waitForBackupsToUpload: false, key: nil, progressListener: MatrixRecoverySetupProgress()
         )
         XCTAssertEqual(server.signingUploads, [])
         XCTAssertFalse(server.hasServerIdentity)
@@ -2145,7 +2145,7 @@ final class MatrixSecurityTests: XCTestCase {
         }
     }
 
-    func testPinnedBinaryResetDeletesRecoveryBeforeOAuthApproval() async throws {
+    func testResetPreservesRecoveryUntilOAuthApproval() async throws {
         let server = try SecurityFixtureHomeserver()
         defer { server.stop() }
         let endpoint = try await server.start()
@@ -2153,16 +2153,18 @@ final class MatrixSecurityTests: XCTestCase {
         let sdk = owner.encryption()
         await sdk.waitForE2eeInitializationTasks()
         _ = try await sdk.enableRecovery(
-            waitForBackupsToUpload: false, passphrase: nil, progressListener: MatrixRecoverySetupProgress()
+            waitForBackupsToUpload: false, key: nil, progressListener: MatrixRecoverySetupProgress()
         )
         XCTAssertTrue(server.hasServerBackup)
         let handle = try await sdk.resetIdentity()
         let reset = try XCTUnwrap(handle)
         guard case .oAuth = reset.authType() else { return XCTFail("Expected OAuth reset approval") }
         XCTAssertEqual(server.signingUploads, [200, 401])
-        XCTAssertFalse(server.hasServerBackup)
-        XCTAssertEqual(Array(server.recoveryWrites.suffix(2)), ["delete backup", "clear default key"])
+        XCTAssertTrue(server.hasServerBackup)
+        XCTAssertFalse(server.recoveryWrites.contains("delete backup"))
+        XCTAssertFalse(server.recoveryWrites.contains("clear default key"))
         await reset.cancel()
+        XCTAssertTrue(server.hasServerBackup)
         try await owner.pause()
     }
 
@@ -2187,7 +2189,7 @@ final class MatrixSecurityTests: XCTestCase {
         try await client.restoreSession(session: Session(
             accessToken: "fixture-" + device, refreshToken: nil, userId: "@me:example.org",
             deviceId: device, homeserverUrl: endpoint,
-            oauthData: oauth ? #"{"client_id":"fixture-mobile"}"# : nil, slidingSyncVersion: .native
+            oauthData: oauth ? #"{"client_id":"fixture-mobile"}"# : nil, slidingSyncVersion: .unstable
         ))
         return client
     }
@@ -2351,10 +2353,10 @@ private final class VerifiedRecoveryFixtureEncryption: Encryption, @unchecked Se
     override func recoveryState() -> RecoveryState { native.recoveryState() }
     override func waitForE2eeInitializationTasks() async { await native.waitForE2eeInitializationTasks() }
     override func backupExistsOnServer() async throws -> Bool { try await native.backupExistsOnServer() }
-    override func enableRecovery(waitForBackupsToUpload: Bool, passphrase: String?,
+    override func enableRecovery(waitForBackupsToUpload: Bool, key: SecretStorageKey?,
                                  progressListener: EnableRecoveryProgressListener) async throws -> String {
         try await native.enableRecovery(waitForBackupsToUpload: waitForBackupsToUpload,
-                                        passphrase: passphrase, progressListener: progressListener)
+                                        key: key, progressListener: progressListener)
     }
 }
 
