@@ -634,6 +634,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
                     target.atumGoogleProposals = env.atumGoogleProposals
                     target.atumAppleSources = env.atumAppleSources
                     target.appPageSurfaces = env.appPageSurfaces
+                    target.chatOwnMacNames = env.chatOwnMacNames
                     target.chatSeenSlotRowID = seenSlot
                     if let relay {
                         target.chatRowInteractions = relay.interactions
