@@ -58,6 +58,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     @ObservationIgnored private var lastWake: SendQueueWakeScope?
     @ObservationIgnored private var registeredQueueRoomIDs = Set<String>()
     @ObservationIgnored private var reevaluationQueued = false
+    @ObservationIgnored private var roomScopeNeedsRefresh = false
 
     init(client: Client, syncService: SyncService, scenePhases: LiveScenePhaseRelay = .shared,
          sessionIsCurrent: @escaping @MainActor () -> Bool,
@@ -100,6 +101,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
         pendingWakeReason = nil
         lastWake = nil
         registeredQueueRoomIDs = []
+        roomScopeNeedsRefresh = false
         if let token = scenePhaseToken { scenePhases.remove(token); scenePhaseToken = nil }
         if let token = willEnterForegroundToken { scenePhases.remove(token); willEnterForegroundToken = nil }
         stateHandle?.cancel(); stateHandle = nil; stateObserver = nil
@@ -222,20 +224,35 @@ final class SessionLifecycle: SessionLifecycleControlling {
             await client.enableAllSendQueues(enable: true)
             guard isCurrentWake(generation) else { return }
             registeredQueueRoomIDs = []
+            roomScopeNeedsRefresh = false
+            lastWake = .all
             LiveFlowLog.sendQueue(.allEnabled, outcome: reason, roomID: nil)
-        case let .rooms(admitted):
+        case .rooms:
             await client.enableAllSendQueues(enable: false)
             guard isCurrentWake(generation) else { return }
             let pending = await registerPendingSendQueues()
             guard isCurrentWake(generation) else { return }
             registeredQueueRoomIDs.formUnion(pending)
-            for room in client.rooms() where registeredQueueRoomIDs.contains(room.id()) && admitted.contains(room.id()) {
-                room.enableSendQueue(enable: true)
+            // Membership changes during the SDK awaits cannot schedule a normal
+            // transition while lastWake is nil. Recheck before waking any room.
+            var current = scope
+            while roomScopeNeedsRefresh {
+                roomScopeNeedsRefresh = false
+                current = await sendQueueWakeScope(false)
+                guard isCurrentWake(generation) else { return }
             }
+            guard case let .rooms(admitted) = current else { return }
+            enableRegisteredQueues(in: admitted)
+            lastWake = current
             LiveFlowLog.sendQueue(.allEnabled, outcome: reason + "_admitted_only", roomID: nil)
         }
-        lastWake = scope
         pendingWakeReason = nil
+    }
+
+    private func enableRegisteredQueues(in admitted: Set<String>) {
+        for id in registeredQueueRoomIDs where admitted.contains(id) {
+            (try? client.getRoom(roomId: id))?.enableSendQueue(enable: true)
+        }
     }
 
     /// Registers `RoomSendQueue` inside the SDK's Tokio runtime ONLY for rooms that
@@ -251,16 +268,19 @@ final class SessionLifecycle: SessionLifecycleControlling {
 
     private func reevaluateSendQueues(generation: UInt64, answerChanged: Bool) {
         if !answerChanged {
+            roomScopeNeedsRefresh = true
             guard pendingWakeReason == nil, let lastWake, lastWake != .all, !reevaluationQueued else { return }
             reevaluationQueued = true
         }
-        Task { @MainActor [weak self] in
+        // Read local membership when the transition runs so a queued stale
+        // scope cannot undo a newer decision. Server reads stay outside sdkTail.
+        enqueue { [weak self] in
             guard let self else { return }
-            defer { if !answerChanged { self.reevaluationQueued = false } }
+            if !answerChanged { self.reevaluationQueued = false }
             guard self.isCurrentWake(generation) else { return }
+            self.roomScopeNeedsRefresh = false
             let scope = await self.sendQueueWakeScope(false)
-            guard self.isCurrentWake(generation) else { return }
-            self.enqueueWhileCurrent { [weak self] in await self?.transition(to: scope, generation: generation) }
+            await self.transition(to: scope, generation: generation)
         }
     }
 
@@ -269,15 +289,15 @@ final class SessionLifecycle: SessionLifecycleControlling {
         if let reason = pendingWakeReason { await apply(scope, reason: reason, generation: generation); return }
         guard scope != lastWake else { return }
         switch (lastWake, scope) {
-        case let (.some(.rooms(old)), .rooms(new)):
+        // A timeline can independently enable an empty queue that never
+        // reported a local echo. Any removal must disable all SDK queues
+        // before selectively waking the remaining admitted rooms.
+        case let (.some(.rooms(old)), .rooms(new)) where old.isSubset(of: new):
             let pending = await registerPendingSendQueues()
-            guard isCurrentWake(generation) else { return }
+            // A membership change during registration queued a fresh transition.
+            guard isCurrentWake(generation), !roomScopeNeedsRefresh else { return }
             registeredQueueRoomIDs.formUnion(pending)
-            for room in client.rooms() where registeredQueueRoomIDs.contains(room.id()) {
-                let id = room.id()
-                if new.contains(id), !old.contains(id) { room.enableSendQueue(enable: true) }
-                else if old.contains(id), !new.contains(id) { room.enableSendQueue(enable: false) }
-            }
+            enableRegisteredQueues(in: new.subtracting(old))
             lastWake = scope
             LiveFlowLog.sendQueue(.roomEnabled, outcome: "consent_reevaluated", roomID: nil)
         default:

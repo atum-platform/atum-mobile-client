@@ -60,6 +60,25 @@ final class ChatActionsSDKTests: XCTestCase {
         await lifecycle.stop()
     }
 
+    func testMembershipChangeDuringRestrictedWakeRefreshesTheScope() async {
+        let client = LifecycleFixtureClient(noHandle: .init())
+        let service = LifecycleFixtureService(noHandle: .init())
+        var reads = [Bool]()
+        let lifecycle = SessionLifecycle(client: client, syncService: service, scenePhases: LiveScenePhaseRelay(),
+            sessionIsCurrent: { true }, refreshDomainReads: {}, transportChanged: { _ in },
+            sendQueueWakeScope: { readsServer in
+                reads.append(readsServer)
+                return readsServer ? .rooms(["!fixture:example.test"]) : .rooms([])
+            })
+        client.onWake = { [weak lifecycle] in lifecycle?.reevaluateSendQueues(answerChanged: false) }
+        lifecycle.start()
+        await lifecycle.wakeSendQueues(reason: "test").value
+        await lifecycle.waitForScheduledSDKActions()
+        XCTAssertEqual(reads, [true, false])
+        XCTAssertEqual(client.wakes, [false])
+        await lifecycle.stop()
+    }
+
     func testQueuedForegroundWorkRechecksTheSessionBeforeCallingMatrix() async {
         enum Scenario: CaseIterable { case current, roomScoped, expired, expiresDuringStart, retired }
         for scenario in Scenario.allCases {
@@ -301,6 +320,36 @@ final class ChatActionsSDKTests: XCTestCase {
         XCTAssertEqual(server.acceptedBodies, ["Admitted persisted"])
         await readerLifecycle.stop()
         try await reader.pause()
+    }
+
+    func testRemovingAdmissionDisablesAnEmptyQueueEnabledByAnOpenTimeline() async throws {
+        let server = try ChatActionsHomeserver()
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let client = try await ChatActionsHomeserver.client(endpoint: endpoint)
+        let roomID = "!fixture:example.test"
+        let room = try await client.joinRoomById(roomId: roomID)
+        let reevaluated = expectation(description: "Assistant joined the room")
+        let lifecycle = SessionLifecycle(client: client, syncService: LifecycleFixtureService(noHandle: .init()),
+            scenePhases: LiveScenePhaseRelay(), sessionIsCurrent: { true }, refreshDomainReads: {},
+            transportChanged: { _ in }, sendQueueWakeScope: { readsServer in
+                if readsServer { return .rooms([roomID]) }
+                reevaluated.fulfill()
+                return .rooms([])
+            })
+        lifecycle.start()
+        await lifecycle.wakeSendQueues(reason: "test").value
+        await lifecycle.waitForScheduledSDKActions()
+        let timeline = try await room.timeline()
+        room.enableSendQueue(enable: true)
+        XCTAssertTrue(room.isSendQueueEnabled())
+        lifecycle.reevaluateSendQueues(answerChanged: false)
+        await fulfillment(of: [reevaluated], timeout: 2)
+        await lifecycle.waitForScheduledSDKActions()
+        XCTAssertFalse(room.isSendQueueEnabled())
+        withExtendedLifetime(timeline) {}
+        await lifecycle.stop()
+        try await client.pause()
     }
 
     func testPinnedSDKReadsAndDecryptsVoiceNoteWireInPlaintextRoom() async throws {
