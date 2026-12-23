@@ -7507,9 +7507,14 @@ final class LiveAppModel {
         // from the Matrix room name. The person's own Chief of Staff is "Private Chief of
         // Staff" in its header and composer (desktop #114).
         var privateCos: String?
-        if case .privateCos = companyWorkspace.roomClassification(roomID), let design = companyWorkspace.copy?.design {
-            // Keep only the fallback here. The store resolves the current profile live.
-            privateCos = DirectMessagesCopy(design: design).privateChiefOfStaff
+        if case let .privateCos(companyID) = companyWorkspace.roomClassification(roomID),
+           let design = companyWorkspace.copy?.design {
+            // S5: name the chat for the canonical Company Bot (owner-set or server-supplied).
+            privateCos = DirectMessagesCopy(design: design).companyBotName(
+                bot: companyWorkspace.botIdentity(companyID: companyID),
+                platformName: companyWorkspace.privateCosPlatformName,
+                onboardingDisplayName: companyWorkspace.ownerDmAgentDisplayName(companyID: companyID)
+            )
         }
         let title = privateCos ?? companyWorkspace.claim(roomID: roomID).map { claim in
             companyWorkspace.copy?.channelName(claim.displayName, isDefault: claim.isDefault)
@@ -8312,6 +8317,7 @@ final class LiveAppModel {
         companyConfigured = true
         companyWorkspace.clientProvider = { [weak self] in self?.domainClient }
         companyWorkspace.privateCosProvider = { [weak self] in self?.domainClient }
+        companyWorkspace.onboardingProvider = { [weak self] in self?.domainClient }
         companyWorkspace.privateCosRoomTitle = { [weak self] roomID in
             self?.liveMatrix?.rooms.first(where: { $0.roomID == roomID })?.displayName
                 ?? self?.liveMatrix?.invites.first(where: { $0.roomID == roomID })?.displayName

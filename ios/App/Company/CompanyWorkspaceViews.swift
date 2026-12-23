@@ -158,6 +158,10 @@ struct TeamSpaceActions {
     /// Team Space › Board (`atum.company-board/1.1`): nil keeps the Board page on
     /// its honest unavailable state (`company.board.unavailable`).
     var companyBoard: CompanyBoardActions?
+    /// S4: retry post-create CoS DM onboarding ONLY (never re-calls `createCompany`).
+    var retryOwnerDmOnboarding: ((String) async -> Void)?
+    /// S4: dismiss the post-create CoS DM onboarding card and cancel any active poll.
+    var dismissOwnerDmOnboarding: (() -> Void)?
 }
 
 extension EnvironmentValues {
@@ -720,6 +724,27 @@ struct TeamSpaceScreen: View {
     private var list: some View {
         List {
             if let workspace = presentation.workspace {
+                if let onboarding = workspace.ownerDmOnboarding {
+                    Section {
+                        CompanyOwnerDmOnboardingCard(
+                            design: design,
+                            companyID: workspace.id,
+                            destination: onboarding,
+                            bot: workspace.directMessages.chief?.bot ?? .legacyFallback,
+                            platformName: workspace.directMessages.chief?.platformName,
+                            loadMatrixThumbnail: actions.loadMatrixThumbnail,
+                            retry: { await actions.retryOwnerDmOnboarding?(workspace.id) },
+                            dismiss: { actions.dismissOwnerDmOnboarding?() }
+                        )
+                        .listRowInsets(EdgeInsets(top: atum.kit.space(.s2),
+                                                  leading: atum.kit.space(.s4),
+                                                  bottom: atum.kit.space(.s2),
+                                                  trailing: atum.kit.space(.s4)))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
+                    .listSectionSeparator(.hidden)
+                }
                 notices(workspace)
                 headerSearch(workspace)
             }

@@ -47,7 +47,7 @@ public struct AgentsRead: Sendable {
 /// Main-process-only client for explicit operations on the fixed native domain
 /// API. Credential custody supplies authorization; SwiftUI receives typed
 /// domain values and safe failures.
-@MainActor public final class NativeDomainClient: CompanyWorkspaceAPI, CompanyConversationsAPI, CompanyPrivateCosAPI, CompanyInvitesAPI, ApplePurchasesAPI {
+@MainActor public final class NativeDomainClient: CompanyWorkspaceAPI, CompanyConversationsAPI, CompanyPrivateCosAPI, CompanyOnboardingAPI, CompanyInvitesAPI, ApplePurchasesAPI {
     private static let baseURL = URL(string: "https://api.atumplatform.com/api/matrix/v1")!
     private static let lookGalleryURL = baseURL.appendingPathComponent("looks/gallery")
     private static let scheduleStopOrigin = "https://api.atumplatform.com"
@@ -1512,6 +1512,69 @@ public struct AgentsRead: Sendable {
         return view
     }
 
+    // MARK: S4 owner-DM onboarding (`atum.company-s4-onboarding/1`)
+
+    /// `GET /api/matrix/v1/companies/{companyId}/onboarding`: read-only S4 convergence status.
+    /// Returns `nil` for non-fatal fallback on `404` or `503`.
+    public func companyOnboardingStatus(companyID: NativeID) async throws -> CompanyOwnerDmOnboardingStatus? {
+        let url: URL
+        do { url = try companyURL(companyID, suffix: "onboarding") }
+        catch { throw CompanyAPIError.invalid }
+        guard isCompanyOnboardingPath(url.path) else { throw CompanyAPIError.invalid }
+        let reply: NativeDomainHTTPResponse
+        do {
+            reply = try await response(
+                url: url, method: "GET", body: nil,
+                acceptsAssistantNameRefusal: false,
+                maximumRequestBodyBytes: 0,
+                maximumResponseBodyBytes: CompanyOwnerDmOnboardingContract.maximumResponseBodyBytes,
+                acceptedStatuses: [200, 404, 503]
+            )
+        } catch let failure as NativeDomainClientFailure {
+            throw CompanyAPIError(failure)
+        }
+        guard reply.status == 200 else { return nil }
+        let status: CompanyOwnerDmOnboardingStatus
+        do { status = try NativeAPI.decode(CompanyOwnerDmOnboardingStatus.self, from: reply.body) }
+        catch { throw CompanyAPIError.invalid }
+        guard status.companyId == companyID else { throw CompanyAPIError.invalid }
+        return status
+    }
+
+    /// `POST /api/matrix/v1/companies/{companyId}/onboarding`: retries post-create onboarding ONLY
+    /// with exact closed JSON body `{"schemaVersion": 1, "requestId": "<uuid>", "action": "retry"}`.
+    /// Returns `nil` for non-fatal fallback on `404` or `503`.
+    public func retryCompanyOnboarding(companyID: NativeID,
+                                       requestID: NativeID) async throws -> CompanyOwnerDmOnboardingStatus? {
+        let url: URL
+        let body: Data
+        do {
+            url = try companyURL(companyID, suffix: "onboarding")
+            body = try JSONEncoder().encode(CompanyOwnerDmOnboardingRetryRequest(requestId: requestID))
+        } catch {
+            throw CompanyAPIError.invalid
+        }
+        guard isCompanyOnboardingPath(url.path) else { throw CompanyAPIError.invalid }
+        let reply: NativeDomainHTTPResponse
+        do {
+            reply = try await response(
+                url: url, method: "POST", body: body,
+                acceptsAssistantNameRefusal: false,
+                maximumRequestBodyBytes: CompanyOwnerDmOnboardingContract.maximumRequestBodyBytes,
+                maximumResponseBodyBytes: CompanyOwnerDmOnboardingContract.maximumResponseBodyBytes,
+                acceptedStatuses: [200, 404, 503]
+            )
+        } catch let failure as NativeDomainClientFailure {
+            throw CompanyAPIError(failure)
+        }
+        guard reply.status == 200 else { return nil }
+        let status: CompanyOwnerDmOnboardingStatus
+        do { status = try NativeAPI.decode(CompanyOwnerDmOnboardingStatus.self, from: reply.body) }
+        catch { throw CompanyAPIError.invalid }
+        guard status.companyId == companyID else { throw CompanyAPIError.invalid }
+        return status
+    }
+
     /// Internal (not private) so the channel-admission client module in its own file uses the same transport.
     func companyData(url: URL, method: String, body: Data?,
                              wire: CompanyWire = .v1_1,
@@ -2783,6 +2846,8 @@ public struct AgentsRead: Sendable {
               !isCompanyBotProfilePath(url.path) || (method == "GET" && body == nil) || (method == "POST" && body != nil),
               !isCompanyBotHandlePath(url.path) || (method == "POST" && body != nil),
               !isCompanyThemePath(url.path) || (method == "GET" && body == nil) || (method == "PUT" && body != nil),
+              !isCompanyOnboardingPath(url.path) || (companyWire == nil && extraHeaders.isEmpty
+                  && ((method == "GET" && body == nil) || (method == "POST" && body != nil))),
               companyWorkspaceAdminRoute(url.path).map({ route in
                   // Workspace administration is reachable only through `companyWorkspaceAdminHTTP`,
                   // never through the general company transport (`companyData`/`companyAnswer`).
@@ -3724,7 +3789,7 @@ public struct AgentsRead: Sendable {
         guard let first = parts.first, (try? NativeID(first)) != nil else { return false }
         if parts.count == 1 { return true }
         if parts.count == 2 {
-            return ["accept", "leave", "channels", "conversations", "private-cos", "invite", "invitations",
+            return ["accept", "leave", "channels", "conversations", "private-cos", "onboarding", "invite", "invitations",
                     "invite-links", "ai", "email-invitations", "people-roles", "bot-profile", "work",
                     "theme", "agents", "board", "administration", "policy", "set-avatar",
                     "role-change"].contains(parts[1])
@@ -3831,6 +3896,14 @@ public struct AgentsRead: Sendable {
         let parts = path.dropFirst(prefix.count)
             .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "theme"
+    }
+
+    private func isCompanyOnboardingPath(_ path: String) -> Bool {
+        let prefix = Self.companiesURL.path + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let parts = path.dropFirst(prefix.count)
+            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "onboarding"
     }
 
     /// Board 1.1: exactly `companies/{id}/board`, `companies/{id}/board/cards/{cardId}`

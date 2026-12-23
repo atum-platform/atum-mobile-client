@@ -123,24 +123,72 @@ struct DirectMessagesCopy {
         return design.text("shared.matrix-alias-copy.copy.assistant")
     }
 
-    /// "Private Chief of Staff": the person's own row under Direct messages, and its chat's
-    /// header and composer (desktop #114). "Chief of Staff" stays the shared one in channels.
-    var privateChiefOfStaff: String { design.text("src.matrix.team-space.revamp-copy.copy.privateChiefOfStaff") }
+    /// The canonical Company Bot name for Team Space rows and chat chrome (S5):
+    /// owner-configured bot profile display name, else S4 server `agentDisplayName`,
+    /// else the exported/platform Chief of Staff label (never legacy "Private Chief of Staff").
+    func companyBotName(bot: CompanyBotIdentity, platformName: String?,
+                        onboardingDisplayName: String? = nil) -> String {
+        if let named = bot.displayName, !named.isEmpty { return named }
+        if let onboarding = onboardingDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !onboarding.isEmpty {
+            return onboarding
+        }
+        return chiefOfStaff(platformName: platformName)
+    }
 
-    /// The row's state line (desktop `matrixCompanyPrivateCosRowCopy`, `…PrivateCosCopy.paused`).
+    /// Retired legacy label alias kept for source compatibility; resolves to the
+    /// named Company Bot fallback instead of legacy "Private Chief of Staff".
+    var privateChiefOfStaff: String { chiefOfStaff(platformName: nil) }
+
+    /// S5: retire legacy "Setting up…" flicker on the DM sidebar row; only surface
+    /// honest paused / unavailable states (parity with desktop `BOT_DM_STATUS_COPY`).
     func line(_ status: CompanyPrivateCosRowStatus) -> String? {
         switch status {
-        case .ready: return nil
-        // Same words, same meaning: an assistant row still being set up.
-        case .settingUp: return design.text("src.matrix.assistant-card.copy.assistantCardCopies.setupRowWorking")
-        case .paused: return design.text("desktop.atum.awareness.states.paused")
+        case .ready, .settingUp:
+            return nil
+        case .paused:
+            return CompanyOwnerDmOnboardingCopy.text(.botStatusPaused, locale: design.locale)
         case .notAvailable:
-            // PENDING-COPY:shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosRowCopy.notAvailable
-            return pending("shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosRowCopy.notAvailable",
-                           fallback: "src.matrix.assistant-card.copy.assistantCardCopies.setupRowNotReady")
+            return CompanyOwnerDmOnboardingCopy.text(.botStatusNotAvailable, locale: design.locale)
         }
     }
 
     var retry: String { design.text("shared.matrix-company-copy.copy.retry") }
     var openFailed: String { ConversationCopy(design: design).openFailed }
+}
+
+/// Localized copy for the S4 owner-DM post-create preparing/retry destination.
+@MainActor
+struct CompanyOwnerDmCopy {
+    let design: LiveDesign
+
+    func preparingTitle(bot: String) -> String {
+        CompanyOwnerDmOnboardingCopy.text(.preparingTitle, locale: design.locale, botName: bot)
+    }
+
+    var preparingBody: String {
+        CompanyOwnerDmOnboardingCopy.text(.preparingBody, locale: design.locale)
+    }
+
+    var preparingSendGated: String {
+        CompanyOwnerDmOnboardingCopy.text(.preparingSendGated, locale: design.locale)
+    }
+
+    func retryTitle(bot: String) -> String {
+        CompanyOwnerDmOnboardingCopy.text(.retryTitle, locale: design.locale, botName: bot)
+    }
+
+    var retryBody: String {
+        CompanyOwnerDmOnboardingCopy.text(.retryBody, locale: design.locale)
+    }
+
+    var retryAction: String {
+        CompanyOwnerDmOnboardingCopy.text(.retryAction, locale: design.locale)
+    }
+
+    var unfundedHint: String {
+        CompanyOwnerDmOnboardingCopy.text(.unfundedHint, locale: design.locale)
+    }
+
+    var close: String { design.text("desktop.common.close") }
 }
