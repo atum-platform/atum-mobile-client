@@ -99,6 +99,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
         wakeGeneration &+= 1
         pendingWakeReason = nil
         lastWake = nil
+        registeredQueueRoomIDs = []
         if let token = scenePhaseToken { scenePhases.remove(token); scenePhaseToken = nil }
         if let token = willEnterForegroundToken { scenePhases.remove(token); willEnterForegroundToken = nil }
         stateHandle?.cancel(); stateHandle = nil; stateObserver = nil
@@ -225,13 +226,27 @@ final class SessionLifecycle: SessionLifecycleControlling {
         case let .rooms(admitted):
             await client.enableAllSendQueues(enable: false)
             guard isCurrentWake(generation) else { return }
-            let rooms = client.rooms()
-            registeredQueueRoomIDs = Set(rooms.map { $0.id() })
-            for room in rooms where admitted.contains(room.id()) { room.enableSendQueue(enable: true) }
+            let pending = await registerPendingSendQueues()
+            guard isCurrentWake(generation) else { return }
+            registeredQueueRoomIDs.formUnion(pending)
+            for room in client.rooms() where registeredQueueRoomIDs.contains(room.id()) && admitted.contains(room.id()) {
+                room.enableSendQueue(enable: true)
+            }
             LiveFlowLog.sendQueue(.allEnabled, outcome: reason + "_admitted_only", roomID: nil)
         }
         lastWake = scope
         pendingWakeReason = nil
+    }
+
+    /// Registers `RoomSendQueue` inside the SDK's Tokio runtime ONLY for rooms that
+    /// actually have unsent requests in storage. Synchronous `Room.enableSendQueue`
+    /// panics (`tokio::spawn` without a reactor) if called on a cold room that has
+    /// never had a timeline or send queue created on Tokio.
+    private func registerPendingSendQueues() async -> Set<String> {
+        let recorder = PendingSendQueueRoomRecorder()
+        guard let handle = try? await client.subscribeToSendQueueUpdates(listener: recorder) else { return [] }
+        handle.cancel()
+        return recorder.roomIDs
     }
 
     private func reevaluateSendQueues(generation: UInt64, answerChanged: Bool) {
@@ -255,6 +270,9 @@ final class SessionLifecycle: SessionLifecycleControlling {
         guard scope != lastWake else { return }
         switch (lastWake, scope) {
         case let (.some(.rooms(old)), .rooms(new)):
+            let pending = await registerPendingSendQueues()
+            guard isCurrentWake(generation) else { return }
+            registeredQueueRoomIDs.formUnion(pending)
             for room in client.rooms() where registeredQueueRoomIDs.contains(room.id()) {
                 let id = room.id()
                 if new.contains(id), !old.contains(id) { room.enableSendQueue(enable: true) }
@@ -291,6 +309,16 @@ private final class SessionSyncStateObserver: SyncServiceStateObserver, @uncheck
     func onUpdate(state: SyncServiceState) {
         lock.lock(); sequence &+= 1; let current = sequence; lock.unlock()
         deliver(current, state)
+    }
+}
+
+private final class PendingSendQueueRoomRecorder: SendQueueRoomUpdateListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var rooms = Set<String>()
+    var roomIDs: Set<String> { lock.withLock { rooms } }
+
+    func onUpdate(roomId: String, update: RoomSendQueueUpdate) {
+        lock.withLock { _ = rooms.insert(roomId) }
     }
 }
 
