@@ -150,7 +150,7 @@ final class GroupTranscriptSDKTests: XCTestCase {
             isRemote: true, eventOrTransactionId: .eventId(eventId: id), sender: sender ?? own,
             senderProfile: .unavailable, forwarder: nil, forwarderProfile: nil, isOwn: isOwn, isEditable: true,
             content: content, reactions: [], eventTypeRaw: "m.room.message", timestamp: 1_000, localSendState: nil,
-            editSendState: nil, redactionSendState: nil, localCreatedAt: nil, readReceipts: [:], origin: nil,
+            editSendState: nil, redactionSendState: nil, redactionReason: nil, localCreatedAt: nil, readReceipts: [:], origin: nil,
             canBeRepliedTo: true, lazyProvider: json))
     }
 }

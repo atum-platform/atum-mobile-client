@@ -9,9 +9,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 URL = "https://github.com/atum-platform/atum-matrix-rust-components-swift.git"
 IDENTITY = "atum-matrix-rust-components-swift"
-TAG = "26.10.15-atum.3-rc3"
-REVISION = "b76612d8cda402f43b926b45c73304f5ec170c89"
-CHECKSUM = "2692fb1249f1ddd7ccd49d2fe7d8dc8cd6deb39e4d88b3e4c762043cf1954e6f"
+TAG = "26.12.17-atum.1"
+REVISION = "0885b34b7964f7899cfc3ee2dd32d76c30eedc06"
+CHECKSUM = "4bef13e8a23978146b1126d92a1987bb082b4376034ecb179004831393f66519"
 STOCK_URL = "matrix-org/matrix-rust-components-swift"
 STOCK_REVISION = "55650a2320cc6e3264c1d5508a5094f8dd7e51a5"
 PROJECT = ROOT / "ios/AtumMobile.xcodeproj"
@@ -62,7 +62,11 @@ class PhoneSDKSelectionTests(unittest.TestCase):
         root = (ROOT / "NOTICE").read_bytes()
         self.assertEqual(root, (ROOT / "ios/App/Resources/NOTICE").read_bytes())
         text = root.decode()
-        pack = json.loads((ROOT / "sdk/phone-26.10.15-founder/source.json").read_text())
+        pack = json.loads((ROOT / "sdk/phone-26.12.17/source.json").read_text())
+        self.assertEqual(
+            hashlib.sha256((ROOT / pack["patch"]).read_bytes()).hexdigest(),
+            pack["patchSHA256"],
+        )
         for value in (IDENTITY, TAG, REVISION, CHECKSUM, pack["upstreamRevision"],
                       pack["patchSHA256"], pack["swiftDistribution"]["revision"]):
             self.assertIn(value, text)

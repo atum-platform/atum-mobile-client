@@ -106,7 +106,8 @@ final class RoomForwarding {
             let mime = current.mimetype ?? "application/octet-stream"
             let name = current.filename ?? current.body
             let file = try await client.getMediaFile(mediaSource: MediaSource.fromUrl(url: uri),
-                                                    filename: nil, mimeType: mime, useCache: false, tempDir: nil)
+                                                    filename: nil, mimeType: mime, useCache: false, tempDir: nil,
+                                                    progressWatcher: nil)
             let path = try file.path()
             guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
                   let size = (attributes[.size] as? NSNumber)?.uint64Value, size <= limit

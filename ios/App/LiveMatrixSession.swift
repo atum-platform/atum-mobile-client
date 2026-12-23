@@ -1619,7 +1619,7 @@ final class LiveMatrixSession {
         do {
             try runtime.requireCurrent()
             let data = try await runtime.client.getMediaContent(
-                mediaSource: try MediaSource.fromJson(json: sourceHandle))
+                mediaSource: try MediaSource.fromJson(json: sourceHandle), progressWatcher: nil)
             try runtime.requireCurrent()
             return data
         } catch { return nil }
@@ -1630,7 +1630,7 @@ final class LiveMatrixSession {
             try runtime.requireCurrent()
             let handle = try await runtime.client.getMediaFile(
                 mediaSource: try MediaSource.fromJson(json: sourceHandle),
-                filename: filename, mimeType: mimetype, useCache: true, tempDir: nil)
+                filename: filename, mimeType: mimetype, useCache: true, tempDir: nil, progressWatcher: nil)
             try runtime.requireCurrent()
             return try LiveMediaFile(handle: handle)
         } catch { return nil }
@@ -2744,8 +2744,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         async let latest = room.latestEvent()
         let type = await Self.roomType(from: room)
         let preview: (timestamp: UInt64?, inviter: String?, name: String?) = switch await latest {
-        case let .remoteInvite(timestamp, inviter, profile):
-            (UInt64(timestamp), inviter, senderName(from: profile, userID: inviter ?? ""))
+        case let .remoteInvite(inviter, profile):
+            (nil, inviter, senderName(from: profile, userID: inviter ?? ""))
         default: (nil, nil, nil)
         }
         return LiveMatrixInvite(

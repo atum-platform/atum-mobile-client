@@ -174,7 +174,7 @@ final class CommunicationNotificationTests: XCTestCase {
             senderInfo: .init(displayName: "Mai", avatarUrl: "mxc://hs.test/mai", isNameAmbiguous: false),
             roomInfo: .init(displayName: "Book club", avatarUrl: "mxc://hs.test/room", canonicalAlias: nil, topic: nil,
                 joinRule: nil, joinedMembersCount: 3, activeServiceMembersCount: 0, serviceMembers: [],
-                isEncrypted: true, isDirect: false, isSpace: false, isDm: false),
+                isEncrypted: true, isDirect: false, isSpace: false, isDm: false, canSendMessage: true),
             isNoisy: true, hasMention: false, threadId: nil, actions: nil)
         let status = NotificationStatus.event(item: item)
         let result = try MatrixNotificationFetcher.presentation(status, eventID: "$e", ownUserID: "@me:hs.test",

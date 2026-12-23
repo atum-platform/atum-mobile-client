@@ -199,7 +199,7 @@ extension MatrixSDKExchangeStore.Pending {
             .disableAutomaticTokenRefresh()
             .autoEnableCrossSigning(autoEnableCrossSigning: false)
             .autoEnableBackups(autoEnableBackups: false)
-            .slidingSyncVersionBuilder(versionBuilder: .native)
+            .slidingSyncVersionBuilder(versionBuilder: .unstable)
             .build()
         try Task.checkCancellation()
         let result = try await client.recoverLostOauthExchange(exchange: pending,
@@ -417,7 +417,7 @@ final class MatrixLiveRuntime {
             guard let refresh = session.refreshToken, let oauthData = session.oauthData,
                   custody.matches(session),
                   let registration = try? JSONDecoder().decode(SDKOAuthRegistration.self, from: Data(oauthData.utf8)),
-                  registration.clientID == clients.matrix, session.slidingSyncVersion == .native else {
+                  registration.clientID == clients.matrix, session.slidingSyncVersion == .unstable else {
                 throw MatrixSDKBindingFailure.mismatch
             }
             let grant = MatrixSDKGrant(accessToken: session.accessToken, refreshToken: refresh, userID: session.userId,
@@ -1009,8 +1009,8 @@ final class MatrixLiveRuntime {
     }
 
     /// Explicit Security setup for an already cross-signed phone. The pinned
-    /// FFI has no non-destructive cross-signing bootstrap on a live client.
-    /// Its resetIdentity first deletes recovery, before any authentication.
+    /// FFI has no non-destructive cross-signing bootstrap on a live client
+    /// without interactive OAuth/UIAA identity reset.
     func setupRecovery() async throws -> UUID {
         try beginRecoveryOperation()
         defer { recoveryOperations.endOperation() }
@@ -1055,7 +1055,7 @@ final class MatrixLiveRuntime {
         let key: String
         do {
             key = try await encryption.enableRecovery(
-                waitForBackupsToUpload: false, passphrase: nil, progressListener: progress
+                waitForBackupsToUpload: false, key: nil, progressListener: progress
             )
         } catch RecoveryError.BackupExistsOnServer {
             throw MatrixSecurityFailure.existingRecovery
@@ -1242,7 +1242,7 @@ final class MatrixLiveRuntime {
                        deviceId: stored.deviceID,
                        homeserverUrl: stored.homeserver,
                        oauthData: oauthData,
-                       slidingSyncVersion: .native)
+                       slidingSyncVersion: .unstable)
     }
 
     private static func build(paths: MatrixStorePaths, ticket: MatrixCustodyTicket,
@@ -1267,7 +1267,7 @@ final class MatrixLiveRuntime {
             // recovery key even when signing failed or an identity already exists.
             .autoEnableCrossSigning(autoEnableCrossSigning: false)
             .autoEnableBackups(autoEnableBackups: false)
-            .slidingSyncVersionBuilder(versionBuilder: .native)
+            .slidingSyncVersionBuilder(versionBuilder: .unstable)
             .crossProcessLockConfig(crossProcessLockConfig: .multiProcess(
                 holderName: "atum-main-" + generation.uuidString))
             .setSessionDelegate(sessionDelegate: delegate)
