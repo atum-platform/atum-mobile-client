@@ -246,6 +246,9 @@ struct AccountActions {
     /// Settings › Account › Public handle: the person's own directory calls
     /// (`spec/public-handles/v1`). Nil keeps the read-only handle row.
     var publicHandle: AccountHandleActions? = nil
+    /// Settings › Devices & Macs › Mac priority
+    /// (REQ-MULTIMAC-T3-FAILOVER-01). Nil draws no section.
+    var macPriority: WorkRelayPriorityStore? = nil
 }
 
 /// The signed-in person's own public handle (Settings › Account). Every call

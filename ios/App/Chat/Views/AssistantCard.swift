@@ -459,6 +459,9 @@ struct AssistantCard: View {
                         ToolbarItem(placement: .cancellationAction) {
                             Button(copy.text(.done)) { modelPresented = false }
                         }
+                        if let macs = models.ownMacs {
+                            ToolbarItem(placement: .topBarTrailing) { OwnMacPriorityLink(design: design, access: macs) }
+                        }
                     }
                 }
             }
@@ -470,6 +473,9 @@ struct AssistantCard: View {
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button(copy.text(.done)) { destinationsPresented = false }
+                            }
+                            if let macs = models?.ownMacs {
+                                ToolbarItem(placement: .topBarTrailing) { OwnMacPriorityLink(design: design, access: macs) }
                             }
                         }
                 }

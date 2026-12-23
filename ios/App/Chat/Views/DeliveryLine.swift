@@ -1,4 +1,5 @@
 import AtumChat
+import AtumNativeAPI
 import SwiftUI
 
 /// Delivery mark line beneath a bubble (failed send mark or reader avatars;
@@ -193,10 +194,79 @@ struct ReaderAvatarMarks: View {
     }
 }
 
+/// The quiet "Answered on {Mac}" line under a final answer one of the owner's
+/// own Macs gave (`ServedOnMac`). It needs this account's name for that Mac:
+/// with none (another chat, an unknown Mac, a list not read yet or a switched
+/// account) it draws nothing, and it never shows an ID.
+struct ServedOnMacLine: View {
+    let served: ServedOnMac
+    let rowID: String
+
+    @Environment(\.chatTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.chatOwnMacNames) private var macNames
+
+    var body: some View {
+        if let theme, let name = served.name(in: macNames) {
+            HStack(spacing: theme.design.kit.space(.s1)) {
+                Image(theme.design.symbol(AtumGlyph.laptop.rawValue))
+                    .accessibilityHidden(true)
+                Text(verbatim: MultiMacText.text(theme.design, .servedOnMac, macName: name))
+                    .lineLimit(2)
+            }
+            .font(.caption)
+            .foregroundStyle(theme.quiet(scheme))
+            .padding(.horizontal, theme.design.kit.space(.s1))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(MultiMacText.text(theme.design, .servedOnMacA11y, macName: name))
+            .accessibilityIdentifier("served.line.\(rowID)")
+        }
+    }
+}
+
+/// Reads this account's Mac names once an answer on screen needs one. A leaf,
+/// so a new row never redraws the chat for it.
+struct ServedMacNames: View {
+    let chat: ConversationStore
+    let macs: WorkRelayPriorityStore
+
+    /// The newest answering Mac still without a name.
+    private var unnamed: String? {
+        let names = macs.macNames
+        return chat.snapshot.rows.last { row in
+            row.item.visibleServedOnMac.map { $0.name(in: names) == nil } ?? false
+        }?.item.visibleServedOnMac?.deviceServiceID
+    }
+
+    var body: some View {
+        Color.clear
+            .accessibilityHidden(true)
+            .task(id: unnamed) {
+                if let unnamed { await macs.loadMacNames(including: unnamed) }
+            }
+    }
+}
+
+/// `MultiMacCopy` in the app's language: the pinned export's value once it
+/// carries the key, else the locked table.
+@MainActor
+enum MultiMacText {
+    static func text(_ design: LiveDesign, _ key: MultiMacCopy.Key,
+                     macName: String? = nil, rank: Int? = nil) -> String {
+        if design.copy.contains(key.rawValue) {
+            return MultiMacCopy.fill(design.text(key.rawValue), macName: macName, rank: rank)
+        }
+        return MultiMacCopy.text(key, locale: design.locale, macName: macName, rank: rank)
+    }
+}
+
 private extension EdgeInsets {
     var negated: EdgeInsets { EdgeInsets(top: -top, leading: -leading, bottom: -bottom, trailing: -trailing) }
 }
 
 extension EnvironmentValues {
     @Entry var chatSeenSlotRowID: String? = nil
+    /// The owner's own Macs by device ID, installed by `ChatScreen` in the
+    /// owner's private assistant chat only.
+    @Entry var chatOwnMacNames: [String: String] = [:]
 }

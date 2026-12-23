@@ -1,3 +1,4 @@
+import AtumChat
 import Foundation
 import Observation
 
@@ -145,6 +146,10 @@ public struct WorkMobileSyncBrowserSession: Equatable, Sendable,
     public let environmentId: String
     public let expiresAtMs: Int64
     public let sessionNonce: UInt64
+    /// The Mac's enrollment and route this session was opened for. A change
+    /// in either ends the session.
+    let targetEnrollmentEpoch: Int64
+    let targetRouteEpoch: Int64
     let sessionCookies: WorkMobileSyncCookies
 
     public func makeCookies() -> [HTTPCookie] { sessionCookies.cookies }
@@ -187,6 +192,8 @@ public enum WorkMobileSyncServerErrorCode: String, Codable, Equatable, Sendable 
     case capabilityOff = "capability_off"
     case callerDenied = "caller_denied"
     case companyHostRestricted = "company_host_restricted"
+    /// The access this phone was given to that Mac was withdrawn.
+    case bindingRevoked = "binding_revoked"
     case targetUnknown = "target_unknown"
     case targetOffline = "target_offline"
     case targetUnavailable = "target_unavailable"
@@ -204,6 +211,8 @@ public enum WorkMobileSyncError: Error, Equatable, Sendable,
     case invalidResponse
     case missingSessionCookie
     case cancelled
+    /// The Mac answered, but its Atum has no secure sign-in for this phone.
+    case peerUpdateRequired
     case server(WorkMobileSyncServerErrorCode)
 
     public var description: String {
@@ -214,6 +223,7 @@ public enum WorkMobileSyncError: Error, Equatable, Sendable,
         case .invalidResponse: return "WorkMobileSyncError.invalidResponse"
         case .missingSessionCookie: return "WorkMobileSyncError.missingSessionCookie"
         case .cancelled: return "WorkMobileSyncError.cancelled"
+        case .peerUpdateRequired: return "WorkMobileSyncError.peerUpdateRequired"
         case let .server(code): return "WorkMobileSyncError.server(\(code.rawValue))"
         }
     }
@@ -364,12 +374,14 @@ extension NativeDomainClient: WorkMobileSyncPlatformAPI {
         case 401:
             return .server(.unauthenticated)
         case 403:
-            if let envelopeCode, [.capabilityOff, .callerDenied, .companyHostRestricted].contains(envelopeCode) {
+            if let envelopeCode,
+               [.capabilityOff, .callerDenied, .companyHostRestricted, .bindingRevoked].contains(envelopeCode) {
                 return .server(envelopeCode)
             }
             return .server(.capabilityOff)
         case 404:
-            return .server(.targetUnknown)
+            // Only the platform's own word removes a Mac, never a bare 404 on the way.
+            return envelopeCode == .targetUnknown ? .server(.targetUnknown) : .invalidResponse
         case 409:
             if let envelopeCode, [.targetOffline, .targetUnavailable].contains(envelopeCode) {
                 return .server(envelopeCode)
@@ -421,7 +433,9 @@ public final class WorkMobileSyncClient: WorkMobileSyncTunnelAPI {
         let body = try JSONEncoder().encode(["assertion": assertion])
         let response = try await send(url: url, body: body, dispatchGate: dispatchGate)
         guard response.status == 200 else {
-            throw Self.mapTunnelError(status: response.status)
+            // A Mac this phone may reach but whose Atum predates the exchange.
+            if [404, 405, 426].contains(response.status) { throw WorkMobileSyncError.peerUpdateRequired }
+            throw Self.mapTunnelError(status: response.status, body: response.body)
         }
         let decoded: WorkMobileSyncExchangeResponse
         do {
@@ -448,14 +462,20 @@ public final class WorkMobileSyncClient: WorkMobileSyncTunnelAPI {
         let body = try JSONEncoder().encode(["credential": bootstrapToken])
         let response = try await send(url: url, body: body, dispatchGate: dispatchGate)
         guard response.status == 200 || response.status == 204 else {
-            throw Self.mapTunnelError(status: response.status)
+            throw Self.mapTunnelError(status: response.status, body: response.body)
         }
         return try WorkMobileSyncCookies(headers: response.headers, originURL: validatedOrigin)
     }
 
-    private static func mapTunnelError(status: Int) -> WorkMobileSyncError {
+    /// A refusal on the Mac ends the session. It is a removal or a company
+    /// restriction only when the Mac says exactly that.
+    private static func mapTunnelError(status: Int, body: Data) -> WorkMobileSyncError {
         switch status {
-        case 401, 403: return .server(.unauthenticated)
+        case 401, 403:
+            let code = (try? JSONDecoder().decode(WorkMobileSyncErrorEnvelope.self, from: body))
+                .flatMap { WorkMobileSyncServerErrorCode(rawValue: $0.error) }
+            if let code, [.bindingRevoked, .companyHostRestricted].contains(code) { return .server(code) }
+            return .server(.unauthenticated)
         case 429: return .server(.rateLimited)
         case 503: return .server(.unavailable)
         case 500...599: return .transportUnavailable
@@ -520,6 +540,12 @@ public final class WorkMobileSyncStore {
     public private(set) var hosts: [WorkMobileSyncHost] = []
     public private(set) var selectedHostID: String?
     public private(set) var phase: Phase = .idle
+    /// The owner's saved Mac order, joined onto `hosts` by device ID.
+    public private(set) var ranks = WorkMacRanks(nil)
+    /// Whether the handshake under way renews a Mac this store already opened.
+    public private(set) var isReconnecting = false
+    /// The Mac a removed or ended session was on, once `hosts` no longer has it.
+    public private(set) var endedHostName: String?
     public var activeSession: WorkMobileSyncBrowserSession? {
         if case let .ready(session) = phase { return session }
         return nil
@@ -530,12 +556,30 @@ public final class WorkMobileSyncStore {
         return hosts.first { $0.deviceServiceId == selectedHostID }
     }
 
+    /// The Macs in the owner's order, the unranked ones after them.
+    public var orderedHosts: [WorkMobileSyncHost] { ranks.sorted(hosts, id: \.deviceServiceId) }
+
+    /// The access state the lock has words for, if this is one.
+    public var controlState: WorkPeerControlState? {
+        switch phase {
+        case .connecting: isReconnecting ? .reconnecting : .pairing
+        case let .failed(error): WorkPeerControlState(error)
+        default: nil
+        }
+    }
+
+    /// The Mac `controlState` is about, by name, when one is known.
+    public var controlHostName: String? {
+        MacDisplayName.sanitized(selectedHost?.displayName ?? endedHostName)
+    }
+
     @ObservationIgnored private var platform: (any WorkMobileSyncPlatformAPI)?
     @ObservationIgnored private let tunnel: any WorkMobileSyncTunnelAPI
     @ObservationIgnored private var inFlightTask: Task<Void, Never>?
     @ObservationIgnored private var requestSequence: UInt64 = 0
     @ObservationIgnored private var sessionNonce: UInt64 = 0
     @ObservationIgnored private var autoRebootstrapCount: Int = 0
+    @ObservationIgnored private var openedHostIDs: Set<String> = []
 
     public init(tunnel: (any WorkMobileSyncTunnelAPI)? = nil) {
         self.tunnel = tunnel ?? WorkMobileSyncClient()
@@ -564,8 +608,19 @@ public final class WorkMobileSyncStore {
         hostsRevision = nil
         hosts = []
         selectedHostID = nil
+        ranks = WorkMacRanks(nil)
+        isReconnecting = false
+        endedHostName = nil
+        openedHostIDs = []
         autoRebootstrapCount = 0
         phase = .idle
+    }
+
+    /// The saved Mac order changed, or is not known (nil). Only the order of
+    /// the Macs follows it: the selected Mac and its session stay.
+    public func applyPriority(_ order: [NativeID]?) {
+        let next = WorkMacRanks(order)
+        if next != ranks { ranks = next }
     }
 
     public func handleConnectivityChanged(isOffline offline: Bool) {
@@ -600,15 +655,25 @@ public final class WorkMobileSyncStore {
                     dispatchGate: self.gate(generation: gen, sequence: seq)
                 )
                 guard self.isCurrent(generation: gen, sequence: seq) else { return }
+                let previous = self.selectedHost
                 self.hostsRevision = response.revision
                 self.hosts = response.hosts
+                // The Mac in use left the owner's own list: say so rather than
+                // quietly open another one. The next load picks a Mac again.
+                if let previous, self.selectedHost == nil {
+                    self.selectedHostID = nil
+                    self.endedHostName = previous.displayName
+                    self.phase = .failed(.server(.targetUnknown))
+                    return
+                }
+                self.endedHostName = nil
                 guard !response.hosts.isEmpty else {
                     self.selectedHostID = nil
                     self.phase = .noHosts
                     return
                 }
                 let chosen = Self.pickHost(
-                    from: response.hosts,
+                    from: self.orderedHosts,
                     explicitPreferredID: preferredHostID,
                     currentSelectedID: self.selectedHostID
                 )
@@ -627,6 +692,8 @@ public final class WorkMobileSyncStore {
     /// Manually switches to a different Mac, cancelling any stale in-flight handshake.
     public func selectHost(_ hostID: String) async {
         guard let host = hosts.first(where: { $0.deviceServiceId == hostID }) else { return }
+        isReconnecting = openedHostIDs.contains(hostID)
+        endedHostName = nil
         phase = .connecting(hostID: hostID)
         await runTracked { [weak self] gen, seq in
             guard let self else { return }
@@ -660,6 +727,7 @@ public final class WorkMobileSyncStore {
             return
         }
         // Retire the nonce synchronously, before runTracked can yield to another callback.
+        isReconnecting = true
         phase = .connecting(hostID: host.deviceServiceId)
         autoRebootstrapCount += 1
         await runTracked { [weak self] gen, seq in
@@ -669,6 +737,49 @@ public final class WorkMobileSyncStore {
                 return
             }
             await self.connect(host: host, generation: gen, sequence: seq)
+        }
+    }
+
+    /// Asks the platform whether this phone may still control the open Mac:
+    /// when the app or the tab comes back. The page's cookie outlives such a
+    /// change, so the phone checks rather than wait for the Mac to refuse it.
+    ///
+    /// Leaving `.ready` removes the page, and its web view erases its cookies
+    /// and storage with it. A confirmed removal, restriction or replaced
+    /// enrollment ends the session as what it is. An authority nobody can
+    /// reach pauses it without calling it a removal. A Mac that only went to
+    /// sleep, a rate limit and an unchanged answer leave the page alone.
+    public func revalidateActivePeer() async {
+        guard let session = activeSession, platform != nil, !isOffline else { return }
+        await runTracked { [weak self] gen, seq in
+            guard let self, let platform = self.platform else { return }
+            let gate = self.gate(generation: gen, sequence: seq)
+            var outcome: WorkMobileSyncError?
+            // The first request after a wake often fails before the network is
+            // back, so a transport failure alone is asked once more.
+            for attempt in 0..<2 {
+                do {
+                    let verdict = try await platform.mintWorkMobileSyncAssertion(
+                        targetDeviceServiceId: session.hostID, dispatchGate: gate)
+                    let origin = try WorkMobileSyncEndpointValidator.validatedOriginURL(from: verdict.endpoint)
+                    let unchanged = verdict.targetDeviceServiceId == session.hostID
+                        && verdict.targetEnrollmentEpoch == session.targetEnrollmentEpoch
+                        && verdict.targetRouteEpoch == session.targetRouteEpoch
+                        && verdict.environmentId == session.environmentId && origin == session.originURL
+                    outcome = unchanged ? nil : .server(.unauthenticated)
+                } catch {
+                    outcome = (error as? WorkMobileSyncError) ?? .transportUnavailable
+                }
+                guard self.isCurrent(generation: gen, sequence: seq) else { return }
+                if attempt > 0 || outcome != .transportUnavailable { break }
+            }
+            switch outcome {
+            case nil, .cancelled, .server(.targetOffline), .server(.targetUnavailable), .server(.rateLimited):
+                return
+            case let failure?:
+                self.endedHostName = session.hostName
+                self.phase = .failed(failure)
+            }
         }
     }
 
@@ -704,6 +815,7 @@ public final class WorkMobileSyncStore {
             return
         }
         guard let platform else { return }
+        isReconnecting = openedHostIDs.contains(host.deviceServiceId)
         phase = .connecting(hostID: host.deviceServiceId)
         let gate = self.gate(generation: generation, sequence: sequence)
         do {
@@ -712,9 +824,12 @@ public final class WorkMobileSyncStore {
                 dispatchGate: gate
             )
             guard isCurrent(generation: generation, sequence: sequence) else { return }
-            guard assertion.targetDeviceServiceId == host.deviceServiceId,
-                  assertion.targetEnrollmentEpoch == host.enrollmentEpoch else {
+            guard assertion.targetDeviceServiceId == host.deviceServiceId else {
                 throw WorkMobileSyncError.invalidResponse
+            }
+            // Enrolled again since the list was read: reconnecting reads it anew.
+            guard assertion.targetEnrollmentEpoch == host.enrollmentEpoch else {
+                throw WorkMobileSyncError.server(.unauthenticated)
             }
             let originURL = try WorkMobileSyncEndpointValidator.validatedOriginURL(from: assertion.endpoint)
             let exchange = try await tunnel.exchangeDesktopPeer(
@@ -740,8 +855,11 @@ public final class WorkMobileSyncStore {
                 environmentId: exchange.environmentId,
                 expiresAtMs: exchange.expiresAtMs,
                 sessionNonce: sessionNonce,
+                targetEnrollmentEpoch: assertion.targetEnrollmentEpoch,
+                targetRouteEpoch: assertion.targetRouteEpoch,
                 sessionCookies: cookies
             )
+            openedHostIDs.insert(host.deviceServiceId)
             phase = .ready(session)
         } catch let error as WorkMobileSyncError {
             guard isCurrent(generation: generation, sequence: sequence) else { return }

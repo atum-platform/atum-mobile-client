@@ -18,6 +18,8 @@ struct WorkTabRootView: View {
 
     let design: LiveDesign
     let store: MobileWorkStore
+    /// The owner's saved Mac order. Nil, or one not read, keeps the platform's.
+    var priority: WorkRelayPriorityStore? = nil
     var onMacLink: (WorkMacLinkEvent) -> Void = { _ in }
 
     @Environment(\.scenePhase) private var scenePhase
@@ -36,6 +38,14 @@ struct WorkTabRootView: View {
     private var selectedHost: MobileWorkHostSummary? {
         guard let id = store.selectedHostID else { return nil }
         return store.hosts.first { $0.deviceServiceId == id }
+    }
+
+    private var ranks: WorkMacRanks { WorkMacRanks(priority?.savedOrder) }
+
+    /// The Macs in the owner's order. The selected Mac is kept by its ID, so
+    /// a new order never changes which one that is.
+    private var orderedHosts: [MobileWorkHostSummary] {
+        ranks.sorted(store.hosts) { $0.deviceServiceId.rawValue }
     }
 
     private var selectedPhase: P.HostPhase? {
@@ -125,6 +135,9 @@ struct WorkTabRootView: View {
         }
         .accessibilityIdentifier(P.AccessibilityID.root)
         .task { await reload() }
+        .task(id: priority?.generation) {
+            if let priority, priority.savedOrder == nil { await priority.load() }
+        }
         .onChange(of: group) { _, _ in
             if (snapshot.state == .idle || snapshot.state == .refreshing), !store.isOffline {
                 Task { await refreshList() }
@@ -178,7 +191,7 @@ struct WorkTabRootView: View {
                         get: { store.selectedHostID },
                         set: { if let id = $0 { select(id) } }
                     )) {
-                        ForEach(store.hosts) { host in
+                        ForEach(orderedHosts) { host in
                             Text(verbatim: host.displayName).tag(Optional(host.deviceServiceId))
                         }
                     }
@@ -230,8 +243,9 @@ struct WorkTabRootView: View {
                 .accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: kit.space(.s2)) {
-                    ForEach(store.hosts) { host in
+                    ForEach(orderedHosts) { host in
                         WorkHostCard(design: design, host: host,
+                                     rank: ranks.rank(host.deviceServiceId.rawValue),
                                      phase: WorkProjection.host(store.hostRowState(for: host)),
                                      selected: host.deviceServiceId == store.selectedHostID) {
                             tapHost(host)
@@ -383,11 +397,12 @@ struct WorkTabRootView: View {
         store.selectHost(id)
     }
 
-    /// Picks a Mac when none (or a vanished one) is selected: the first ready Mac, else the first.
+    /// Picks a Mac when none (or a vanished one) is selected: the first ready Mac in the owner's order, else the first.
     private func autoSelectHost() {
         if let id = store.selectedHostID, store.hosts.contains(where: { $0.deviceServiceId == id }) { return }
-        let ready = store.hosts.first { store.hostRowState(for: $0) == .ready }
-        if let host = ready ?? store.hosts.first { store.selectHost(host.deviceServiceId) }
+        let hosts = orderedHosts
+        let ready = hosts.first { store.hostRowState(for: $0) == .ready }
+        if let host = ready ?? hosts.first { store.selectHost(host.deviceServiceId) }
     }
 
     private func reload() async {
@@ -420,6 +435,8 @@ struct WorkHostCard: View {
 
     let design: LiveDesign
     let host: MobileWorkHostSummary
+    /// Its place in the owner's Mac priority; nil when it has none.
+    var rank: Int? = nil
     let phase: P.HostPhase
     let selected: Bool
     let action: () -> Void
@@ -437,6 +454,11 @@ struct WorkHostCard: View {
                         .font(kit.font(.callout))
                         .foregroundStyle(kit.color(.ink2, scheme: scheme))
                         .accessibilityHidden(true)
+                    if let rank {
+                        Text(verbatim: MultiMacText.text(design, .priorityRankLabel, rank: rank))
+                            .font(kit.font(.callout).monospacedDigit())
+                            .foregroundStyle(kit.color(.ink2, scheme: scheme))
+                    }
                     Text(verbatim: host.displayName)
                         .font(kit.font(.bodyStrong))
                         .foregroundStyle(kit.color(.ink, scheme: scheme))

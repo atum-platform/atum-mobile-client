@@ -673,4 +673,202 @@ final class WorkMobileSyncTests: XCTestCase {
         XCTAssertNotNil(store.activeSession)
         XCTAssertEqual(platform.mintCalls, 3)
     }
+
+    // MARK: 6. Mac Priority Ranks and Peer Invalidation (REQ-MULTIMAC-T3-FAILOVER-01)
+
+    private static let macA = "11111111-1111-4111-8111-111111111111"
+    private static let macB = "22222222-2222-4222-8222-222222222222"
+
+    private static func host(_ id: String, _ name: String, epoch: Int64 = 1,
+                             state: WorkMobileSyncLivenessState = .online) -> WorkMobileSyncHost {
+        WorkMobileSyncHost(deviceServiceId: id, displayName: name, enrollmentEpoch: epoch, livenessState: state,
+                           reachable: state == .online, endpoint: "https://\(id).atumplatform.com")
+    }
+
+    private static func verdict(_ id: String, enrollment: Int64 = 1, route: Int64 = 1) -> WorkMobileSyncAssertionResponse {
+        WorkMobileSyncAssertionResponse(
+            assertion: "synthetic", expiresAt: 1_797_775_890, endpoint: "https://\(id).atumplatform.com",
+            environmentId: "env-11111111", targetDeviceServiceId: id,
+            targetEnrollmentEpoch: enrollment, targetRouteEpoch: route)
+    }
+
+    /// A store with Mac A open and Mac B beside it.
+    @MainActor
+    private func openStore() async throws -> (WorkMobileSyncStore, ScriptedMobileSyncPlatform, ScriptedMobileSyncTunnel) {
+        let platform = ScriptedMobileSyncPlatform(), tunnel = ScriptedMobileSyncTunnel()
+        platform.hostsResult = .success(WorkMobileSyncHostsResponse(
+            revision: "r1", hosts: [Self.host(Self.macA, "Mac A"), Self.host(Self.macB, "Mac B")]))
+        platform.assertionHandler = { Self.verdict($0) }
+        tunnel.exchangeHandler = { _, _ in
+            WorkMobileSyncExchangeResponse(bootstrapToken: "bt", environmentId: "env-11111111",
+                                           expiresAtMs: 1_797_778_800_000)
+        }
+        let store = WorkMobileSyncStore(tunnel: tunnel)
+        store.bind(accountID: "@owner:atum.test", platform: platform)
+        await store.loadAndConnect()
+        XCTAssertEqual(store.activeSession?.hostID, Self.macA)
+        return (store, platform, tunnel)
+    }
+
+    @MainActor
+    func testANewPriorityReordersTheMacsAndKeepsTheOneInUse() async throws {
+        let (store, platform, _) = try await openStore()
+        let session = store.activeSession
+        store.applyPriority([try NativeID(Self.macB), try NativeID(Self.macA)])
+        XCTAssertEqual(store.orderedHosts.map(\.deviceServiceId), [Self.macB, Self.macA])
+        XCTAssertEqual(store.ranks.rank(Self.macB), 1)
+        XCTAssertEqual(store.selectedHostID, Self.macA)
+        XCTAssertEqual(store.activeSession, session)
+        XCTAssertEqual(platform.mintCalls, 1)
+        // Not known, or Automatic, ranks nothing.
+        for order in [nil, [NativeID]()] {
+            store.applyPriority(order)
+            XCTAssertEqual(store.orderedHosts, store.hosts)
+            XCTAssertNil(store.ranks.rank(Self.macB))
+        }
+        // A reload keeps the explicit choice whatever the ranks say.
+        store.applyPriority([try NativeID(Self.macB)])
+        await store.reload()
+        XCTAssertEqual(store.selectedHostID, Self.macA)
+    }
+
+    @MainActor
+    func testAnUnchangedPeerKeepsItsPage() async throws {
+        let (store, platform, tunnel) = try await openStore()
+        let session = store.activeSession
+        await store.revalidateActivePeer()
+        XCTAssertEqual(store.activeSession, session)
+        XCTAssertEqual(platform.mintCalls, 2)
+        XCTAssertEqual(tunnel.exchangeCalls, 1, "a check never opens another session")
+        for passing in [WorkMobileSyncServerErrorCode.targetOffline, .targetUnavailable, .rateLimited] {
+            platform.assertionHandler = { _ in throw WorkMobileSyncError.server(passing) }
+            await store.revalidateActivePeer()
+            XCTAssertEqual(store.activeSession, session, passing.rawValue)
+        }
+    }
+
+    @MainActor
+    func testAnInvalidatedPeerEndsTheSessionAsWhatItIs() async throws {
+        let cases: [(WorkMobileSyncError, WorkPeerControlState?)] = [
+            (.server(.targetUnknown), .accessRevoked), (.server(.bindingRevoked), .accessRevoked),
+            (.server(.unauthenticated), .sessionExpired), (.server(.companyHostRestricted), nil),
+            (.server(.callerDenied), nil), (.server(.unavailable), .temporarilyUnavailable),
+            (.server(.signerUnavailable), .temporarilyUnavailable), (.transportUnavailable, .temporarilyUnavailable),
+        ]
+        for (error, state) in cases {
+            let (store, platform, _) = try await openStore()
+            platform.assertionHandler = { _ in throw error }
+            await store.revalidateActivePeer()
+            XCTAssertNil(store.activeSession, "\(error): the page, its cookies and storage go")
+            XCTAssertEqual(store.phase, .failed(error))
+            XCTAssertEqual(store.controlState, state, "\(error)")
+            XCTAssertEqual(store.controlHostName, "Mac A")
+        }
+    }
+
+    @MainActor
+    func testAReplacedEnrollmentOrRouteNeedsANewSession() async throws {
+        for next in [Self.verdict(Self.macA, enrollment: 2), Self.verdict(Self.macA, route: 2)] {
+            let (store, platform, _) = try await openStore()
+            platform.assertionHandler = { _ in next }
+            await store.revalidateActivePeer()
+            XCTAssertNil(store.activeSession)
+            XCTAssertEqual(store.controlState, .sessionExpired)
+        }
+    }
+
+    @MainActor
+    func testOneFailedRequestAfterAWakeIsAskedAgain() async throws {
+        let (store, platform, _) = try await openStore()
+        var calls = 0
+        platform.assertionHandler = {
+            calls += 1
+            if calls == 1 { throw WorkMobileSyncError.transportUnavailable }
+            return Self.verdict($0)
+        }
+        await store.revalidateActivePeer()
+        XCTAssertNotNil(store.activeSession)
+        XCTAssertEqual(calls, 2)
+    }
+
+    @MainActor
+    func testARemovedMacIsSaidToBeRemovedAndNotSwappedForAnother() async throws {
+        let (store, platform, _) = try await openStore()
+        platform.hostsResult = .success(WorkMobileSyncHostsResponse(revision: "r2", hosts: [Self.host(Self.macB, "Mac B")]))
+        await store.reload()
+        XCTAssertNil(store.activeSession)
+        XCTAssertEqual(store.controlState, .accessRevoked)
+        XCTAssertEqual(store.controlHostName, "Mac A")
+        // Asked again, it opens a Mac the owner still has.
+        await store.reload()
+        XCTAssertEqual(store.activeSession?.hostID, Self.macB)
+        XCTAssertNil(store.endedHostName)
+    }
+
+    @MainActor
+    func testALateExchangeNeverBringsAnEndedSessionBack() async throws {
+        for ends in ["sign-out", "switch"] {
+            let (store, _, tunnel) = try await openStore()
+            var release: CheckedContinuation<Void, Never>?
+            tunnel.exchangeHandler = { _, _ in
+                await withCheckedContinuation { release = $0 }
+                return WorkMobileSyncExchangeResponse(bootstrapToken: "late", environmentId: "env-11111111",
+                                                      expiresAtMs: 1_797_778_800_000)
+            }
+            let nonce = try XCTUnwrap(store.activeSession?.sessionNonce)
+            let renewal = Task { await store.handleSessionExpired(for: nonce) }
+            while release == nil { await Task.yield() }
+            XCTAssertEqual(store.controlState, .reconnecting)
+            if ends == "sign-out" {
+                store.reset()
+            } else {
+                store.bind(accountID: "@other:atum.test", platform: ScriptedMobileSyncPlatform())
+            }
+            release?.resume()
+            await renewal.value
+            XCTAssertNil(store.activeSession, ends)
+            XCTAssertEqual(store.phase, .idle, ends)
+            XCTAssertNil(store.controlHostName, ends)
+        }
+    }
+
+    @MainActor
+    func testAnOutdatedMacAndARefusalAreReadFromTheMacsOwnAnswer() async throws {
+        let client = WorkMobileSyncClient(protocolClasses: [WorkMobileSyncStubURLProtocol.self])
+        let origin = try WorkMobileSyncEndpointValidator.validatedOriginURL(from: "https://mac-a.atumplatform.com")
+        let cases: [(Int, String, WorkMobileSyncError)] = [
+            (404, "", .peerUpdateRequired), (405, "", .peerUpdateRequired), (426, "", .peerUpdateRequired),
+            (401, #"{"error":"unauthenticated"}"#, .server(.unauthenticated)), (403, "nope", .server(.unauthenticated)),
+            (403, #"{"error":"binding_revoked"}"#, .server(.bindingRevoked)),
+            (403, #"{"error":"company_host_restricted"}"#, .server(.companyHostRestricted)),
+            (503, #"{"error":"binding_revoked"}"#, .server(.unavailable)),
+        ]
+        for (status, body, expected) in cases {
+            WorkMobileSyncStubURLProtocol.install { request in
+                (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                                 headerFields: ["Content-Type": "application/json"])!, Data(body.utf8))
+            }
+            do {
+                _ = try await client.exchangeDesktopPeer(originURL: origin, assertion: "synthetic")
+                XCTFail("\(status)")
+            } catch { XCTAssertEqual(error as? WorkMobileSyncError, expected, "\(status) \(body)") }
+        }
+    }
+
+    @MainActor
+    func testARouteThatIsMissingIsNotARemovedMac() async {
+        let client = NativeDomainClient(testAuthorization: { _ in "native-token" },
+                                        protocolClasses: [WorkMobileSyncStubURLProtocol.self])
+        WorkMobileSyncStubURLProtocol.install { request in
+            XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-caller-kind"))
+            XCTAssertFalse(String(decoding: request.httpBody ?? Data(), as: UTF8.self).contains("callerKind"),
+                           "the phone never declares its own kind")
+            return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: "HTTP/1.1",
+                                    headerFields: ["Content-Type": "application/json"])!, Data("{}".utf8))
+        }
+        do {
+            _ = try await client.mintWorkMobileSyncAssertion(targetDeviceServiceId: Self.macA)
+            XCTFail("a missing route")
+        } catch { XCTAssertNotEqual(error as? WorkMobileSyncError, .server(.targetUnknown)) }
+    }
 }

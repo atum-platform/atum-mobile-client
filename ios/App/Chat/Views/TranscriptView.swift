@@ -265,6 +265,7 @@ private struct TranscriptEnvironmentStamp: Equatable {
     let colorSchemeContrast: ColorSchemeContrast
     let accessibilityReduceMotion: Bool
     let accessibilityVoiceOverEnabled: Bool
+    let ownMacNames: [String: String]
 
     @MainActor init(_ env: EnvironmentValues) {
         direction = env.layoutDirection; scale = env.displayScale
@@ -297,6 +298,7 @@ private struct TranscriptEnvironmentStamp: Equatable {
         colorSchemeContrast = env.colorSchemeContrast
         accessibilityReduceMotion = env.accessibilityReduceMotion
         accessibilityVoiceOverEnabled = env.accessibilityVoiceOverEnabled
+        ownMacNames = env.chatOwnMacNames
     }
 }
 
@@ -632,6 +634,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
                     target.atumGoogleProposals = env.atumGoogleProposals
                     target.atumAppleSources = env.atumAppleSources
                     target.appPageSurfaces = env.appPageSurfaces
+                    target.chatOwnMacNames = env.chatOwnMacNames
                     target.chatSeenSlotRowID = seenSlot
                     if let relay {
                         target.chatRowInteractions = relay.interactions

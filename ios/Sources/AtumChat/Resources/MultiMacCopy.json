@@ -1,0 +1,222 @@
+{
+  "priority.section_title": {
+    "en": "Mac priority",
+    "vi": "Thứ tự ưu tiên máy Mac"
+  },
+  "priority.help_line": {
+    "en": "Assistants try your Macs in this order when using your AI plan. Changes apply after the next sync, starting with your next turn.",
+    "vi": "Trợ lý sẽ thử các máy Mac của bạn theo thứ tự này khi dùng gói AI. Thay đổi có hiệu lực sau lần đồng bộ tiếp theo, bắt đầu từ lượt hỏi kế tiếp."
+  },
+  "priority.loading": {
+    "en": "Loading Mac priority…",
+    "vi": "Đang tải thứ tự máy Mac…"
+  },
+  "priority.empty_title": {
+    "en": "No Macs linked yet",
+    "vi": "Chưa liên kết máy Mac nào"
+  },
+  "priority.empty_body": {
+    "en": "Install Atum and sign in on a Mac to set the order your assistants try.",
+    "vi": "Cài Atum và đăng nhập trên máy Mac để đặt thứ tự ưu tiên cho trợ lý."
+  },
+  "priority.automatic": {
+    "en": "Automatic",
+    "vi": "Tự động"
+  },
+  "priority.automatic_description": {
+    "en": "Atum chooses the best available Mac automatically.",
+    "vi": "Atum tự chọn máy Mac khả dụng phù hợp nhất."
+  },
+  "priority.reset_to_automatic": {
+    "en": "Reset to Automatic",
+    "vi": "Đặt lại Tự động"
+  },
+  "priority.exclusive_pin_banner": {
+    "en": "This assistant is pinned to {macName} and ignores this priority order until you switch it back to Automatic.",
+    "vi": "Trợ lý này đang ghim cố định vào {macName} và bỏ qua thứ tự ưu tiên này cho đến khi bạn chuyển lại sang Tự động."
+  },
+  "priority.exclusive_pin_banner_unnamed": {
+    "en": "This assistant is pinned to one Mac and ignores this priority order until you switch it back to Automatic.",
+    "vi": "Trợ lý này đang ghim cố định vào một máy Mac và bỏ qua thứ tự ưu tiên này cho đến khi bạn chuyển lại sang Tự động."
+  },
+  "priority.partial_note": {
+    "en": "Macs not listed above are tried last in automatic order.",
+    "vi": "Các máy Mac không nằm trong danh sách trên sẽ được thử sau cùng theo thứ tự tự động."
+  },
+  "priority.saving": {
+    "en": "Saving…",
+    "vi": "Đang lưu…"
+  },
+  "priority.saved_pending_sync": {
+    "en": "Saved · Applies on next sync and next turn",
+    "vi": "Đã lưu · Áp dụng từ lần đồng bộ và lượt tiếp theo"
+  },
+  "priority.conflict_409": {
+    "en": "Mac priority was changed on another device. The latest order has been loaded — review it before saving again.",
+    "vi": "Thứ tự máy Mac vừa được thay đổi trên thiết bị khác. Thứ tự mới nhất đã được tải lại — hãy kiểm tra trước khi lưu."
+  },
+  "priority.error_read": {
+    "en": "Couldn’t load your Mac priority right now. Try again.",
+    "vi": "Hiện chưa tải được thứ tự ưu tiên máy Mac. Hãy thử lại."
+  },
+  "priority.error_write": {
+    "en": "Couldn’t save your Mac priority. Your previous order is unchanged — try again.",
+    "vi": "Chưa lưu được thứ tự máy Mac. Thứ tự trước đó vẫn giữ nguyên — hãy thử lại."
+  },
+  "priority.denied": {
+    "en": "Mac priority isn’t available for this account right now.",
+    "vi": "Thứ tự ưu tiên máy Mac hiện chưa khả dụng cho tài khoản này."
+  },
+  "priority.retry": {
+    "en": "Try again",
+    "vi": "Thử lại"
+  },
+  "priority.rank_label": {
+    "en": "#{rank}",
+    "vi": "#{rank}"
+  },
+  "priority.online": {
+    "en": "Online",
+    "vi": "Trực tuyến"
+  },
+  "priority.asleep": {
+    "en": "Asleep",
+    "vi": "Đang ngủ"
+  },
+  "priority.offline": {
+    "en": "Offline",
+    "vi": "Ngoại tuyến"
+  },
+  "priority.company_only": {
+    "en": "Company only",
+    "vi": "Chỉ dùng cho công ty"
+  },
+  "priority.company_only_hint": {
+    "en": "Managed for company use — skipped for personal chats. You can remove it from this list.",
+    "vi": "Máy này dành cho công ty nên được bỏ qua trong trò chuyện cá nhân. Bạn có thể gỡ khỏi danh sách."
+  },
+  "priority.status_unknown": {
+    "en": "Status unknown",
+    "vi": "Chưa rõ trạng thái"
+  },
+  "priority.this_mac": {
+    "en": "This Mac",
+    "vi": "Máy Mac này"
+  },
+  "priority.drag_handle_a11y": {
+    "en": "Reorder {macName}, currently #{rank}",
+    "vi": "Đổi vị trí {macName}, hiện ở hạng #{rank}"
+  },
+  "priority.move_up_a11y": {
+    "en": "Move {macName} up",
+    "vi": "Đưa {macName} lên"
+  },
+  "priority.move_down_a11y": {
+    "en": "Move {macName} down",
+    "vi": "Đưa {macName} xuống"
+  },
+  "priority.remove_a11y": {
+    "en": "Remove {macName} from priority list",
+    "vi": "Gỡ {macName} khỏi danh sách ưu tiên"
+  },
+  "served.served_on_mac": {
+    "en": "Answered on {macName}",
+    "vi": "Trả lời trên {macName}"
+  },
+  "served.served_on_mac_a11y": {
+    "en": "This reply was answered on {macName}",
+    "vi": "Câu trả lời này được xử lý trên {macName}"
+  },
+  "control.pairing": {
+    "en": "Pairing…",
+    "vi": "Đang ghép nối…"
+  },
+  "control.pairing_detail": {
+    "en": "Connecting securely to {macName}…",
+    "vi": "Đang kết nối an toàn tới {macName}…"
+  },
+  "control.pairing_detail_unnamed": {
+    "en": "Connecting securely to your Mac…",
+    "vi": "Đang kết nối an toàn tới máy Mac của bạn…"
+  },
+  "control.reconnecting": {
+    "en": "Reconnecting…",
+    "vi": "Đang kết nối lại…"
+  },
+  "control.reconnecting_detail": {
+    "en": "Reconnecting to {macName}…",
+    "vi": "Đang kết nối lại với {macName}…"
+  },
+  "control.reconnecting_detail_unnamed": {
+    "en": "Reconnecting to your Mac…",
+    "vi": "Đang kết nối lại với máy Mac của bạn…"
+  },
+  "control.session_expired": {
+    "en": "Reconnect needed",
+    "vi": "Cần kết nối lại"
+  },
+  "control.session_expired_title": {
+    "en": "Session with {macName} expired",
+    "vi": "Phiên kết nối với {macName} đã hết hạn"
+  },
+  "control.session_expired_title_unnamed": {
+    "en": "Session expired",
+    "vi": "Phiên kết nối đã hết hạn"
+  },
+  "control.session_expired_body": {
+    "en": "Reconnect to continue controlling Work on this Mac.",
+    "vi": "Kết nối lại để tiếp tục điều khiển Work trên máy Mac này."
+  },
+  "control.access_revoked": {
+    "en": "Access removed",
+    "vi": "Đã gỡ quyền truy cập"
+  },
+  "control.access_revoked_title": {
+    "en": "Access to {macName} was removed",
+    "vi": "Quyền truy cập {macName} đã bị gỡ"
+  },
+  "control.access_revoked_title_unnamed": {
+    "en": "Access to this Mac was removed",
+    "vi": "Quyền truy cập máy Mac này đã bị gỡ"
+  },
+  "control.access_revoked_body": {
+    "en": "This Mac was removed from your account or its access was revoked. Sign in and link it again on that Mac to reconnect.",
+    "vi": "Máy Mac này đã được gỡ khỏi tài khoản hoặc quyền truy cập đã bị thu hồi. Hãy đăng nhập và liên kết lại trên máy Mac đó để kết nối lại."
+  },
+  "control.update_required": {
+    "en": "Update required",
+    "vi": "Cần cập nhật"
+  },
+  "control.update_required_title": {
+    "en": "Update Atum on {macName}",
+    "vi": "Cập nhật Atum trên {macName}"
+  },
+  "control.update_required_body": {
+    "en": "Update Atum on {macName} to control it securely.",
+    "vi": "Cập nhật Atum trên {macName} để điều khiển máy này một cách an toàn."
+  },
+  "control.update_required_body_unnamed": {
+    "en": "Update Atum on this Mac to control it securely.",
+    "vi": "Cập nhật Atum trên máy Mac này để điều khiển máy một cách an toàn."
+  },
+  "control.temporarily_unavailable": {
+    "en": "Unavailable",
+    "vi": "Không khả dụng"
+  },
+  "control.temporarily_unavailable_title": {
+    "en": "Couldn’t verify access to {macName}",
+    "vi": "Chưa xác minh được quyền truy cập {macName}"
+  },
+  "control.temporarily_unavailable_body": {
+    "en": "Atum couldn’t confirm access right now, so remote control is paused. Wait a moment and try again.",
+    "vi": "Atum hiện chưa xác nhận được quyền truy cập nên điều khiển từ xa tạm dừng. Hãy đợi một chút rồi thử lại."
+  },
+  "control.reconnect_action": {
+    "en": "Reconnect",
+    "vi": "Kết nối lại"
+  },
+  "control.try_again_action": {
+    "en": "Try again",
+    "vi": "Thử lại"
+  }
+}

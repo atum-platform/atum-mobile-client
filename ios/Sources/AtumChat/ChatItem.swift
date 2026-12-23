@@ -187,6 +187,10 @@ public struct ChatItem: Identifiable, Equatable, Hashable, Sendable {
     /// Set by the projection on the answer a fallback notice names; the row
     /// draws one faint "Answered with a fallback" line under it.
     public var answeredByFallback: ChatSubscriptionFallback? = nil
+    /// Which of the owner's Macs gave this final answer, set only when the
+    /// SDK's own facts and the marker agree (`ServedOnMac.admitted`). Rows
+    /// read `visibleServedOnMac`.
+    public var servedOnMac: ServedOnMac? = nil
     /// The room's own assistant's Work consent notice (`work_consent_required`)
     /// on the empty `m.notice` itself, set only when the room admits it
     /// (`RoomContext.admitsWorkConsentPrompt`). Never a row: the projection

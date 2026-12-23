@@ -369,6 +369,9 @@ struct AssistantModelActions {
     /// The owner's private assistant chat's Work consent card and the
     /// fallback line's Allow (REQ-WORK-CONSENT-UX-01). Nil: neither is drawn.
     var workConsent: WorkConsentActions? = nil
+    /// The owner's Mac priority and Mac names, in their own private assistant
+    /// chat only (REQ-MULTIMAC-T3-FAILOVER-01).
+    var ownMacs: OwnMacAccess? = nil
 }
 
 typealias AssistantModelDestinationLoadResult = PhoneModelPickerReadResult<ManagedModelDestinationSnapshot>

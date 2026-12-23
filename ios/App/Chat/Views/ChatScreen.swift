@@ -455,6 +455,8 @@ struct ChatScreen: View {
             .modifier(ChatLookSync(context: lookContext, model: lookModel,
                                    scope: store.ownUserID + "\u{1F}" + store.roomID))
             .environment(\.workConsentActions, workConsent)
+            .environment(\.chatOwnMacNames, ownMacs?.macNames ?? [:])
+            .background { if let ownMacs { ServedMacNames(chat: store, macs: ownMacs) } }
     }
 
     private func chatFeatureOverlays<Content: View>(_ content: Content, theme: ChatTheme) -> some View {
@@ -569,6 +571,12 @@ struct ChatScreen: View {
     private var workConsent: WorkConsentActions? {
         guard store.admitsWorkConsent, info?.company == nil, conversationChat == nil, thread == nil else { return nil }
         return infoActions.assistantModels?.workConsent
+    }
+
+    /// The owner's Macs, for "Answered on" in their private assistant chat.
+    private var ownMacs: WorkRelayPriorityStore? {
+        guard store.admitsWorkConsent, info?.company == nil, conversationChat == nil, thread == nil else { return nil }
+        return infoActions.assistantModels?.ownMacs?.store
     }
 
     private func isBridgeRetired(_ key: String) -> Bool {
