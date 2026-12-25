@@ -704,6 +704,11 @@ struct PhoneConversationModelPicker: View {
                 resetOnScopeLoss()
                 return
             }
+            if entry.offer == nil, entry.destination == nil,
+               entry.offerState == .unavailable, entry.destinationState == .unavailable,
+               let live = store.entry(for: principal) {
+                entry = live
+            }
             if shared.work?.value == nil {
                 shared.work = store.sharedWorkSelection(for: principal)
             }
@@ -748,7 +753,7 @@ struct PhoneConversationModelPicker: View {
     @MainActor private func adoptBootstrapEntry(_ entry: LiveModelBootstrapStore.AgentEntry) {
         if let offer = entry.offer, entry.isOfferAuthoritativeForWrite {
             if offer.revision >= snapshot?.revision ?? .min {
-                apply(offer)
+                apply(offer, notifyParent: false)
             } else {
                 offerReadState = .ready
             }
@@ -758,7 +763,6 @@ struct PhoneConversationModelPicker: View {
                 ModelNameMemory.remember(offer, for: modelFaceKey)
                 snapshot = offer
                 pickedAtum = PhoneModelPickerProjection.reconciled(pickedAtum, destination: destination, offer: offer)
-                onSnapshot(offer)
             }
             if entry.degradedDomains.contains(.offer) || entry.offerState == .failed {
                 offerReadState = .failed
@@ -767,7 +771,7 @@ struct PhoneConversationModelPicker: View {
             }
         }
         if let dest = entry.destination, entry.isDestinationAuthoritativeForWrite {
-            applyDestination(dest)
+            applyDestination(dest, notifyParent: false)
         } else {
             if let dest = entry.destination {
                 destinationRead.retainCached(dest)
@@ -780,13 +784,9 @@ struct PhoneConversationModelPicker: View {
                 case .unavailable: destinationRead.settle(.unavailable)
                 case .loading: destinationRead.begin()
                 case .ready:
-                    if let dest = entry.destination { applyDestination(dest) }
+                    if let dest = entry.destination { applyDestination(dest, notifyParent: false) }
                 }
             }
-        }
-        if let confirmed = shared.work?.value?.readySnapshot
-            ?? (entry.isWorkSelectionAuthoritativeForWrite ? entry.workSelection : nil) {
-            onWorkSelection(confirmed)
         }
     }
 
@@ -1047,7 +1047,7 @@ struct PhoneConversationModelPicker: View {
         ModelNameMemory.rememberCloudChoice(destination: value, offer: snapshot, account: account, for: modelFaceKey)
     }
 
-    private func apply(_ value: ManagedModelSnapshot) {
+    private func apply(_ value: ManagedModelSnapshot, notifyParent: Bool = true) {
         ModelNameMemory.remember(value, for: modelFaceKey)
         snapshot = value
         offerReadState = .ready
@@ -1055,16 +1055,16 @@ struct PhoneConversationModelPicker: View {
         unavailable = false
         loadFailed = false
         shared.saveFailed = false
-        onSnapshot(value)
+        if notifyParent { onSnapshot(value) }
     }
 
-    private func applyDestination(_ value: ManagedModelDestinationSnapshot) {
+    private func applyDestination(_ value: ManagedModelDestinationSnapshot, notifyParent: Bool = true) {
         destinationRead.settle(.value(value))
         pickedAtum = PhoneModelPickerProjection.reconciled(pickedAtum, destination: value, offer: snapshot)
         unavailable = false
         loadFailed = false
         shared.saveFailed = false
-        onDestination(value)
+        if notifyParent { onDestination(value) }
     }
 
     private var cloudDestination: ManagedModelDestinationID {

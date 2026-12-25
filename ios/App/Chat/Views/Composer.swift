@@ -542,7 +542,6 @@ private struct ComposerModelChoiceButton: View {
             if let warning { warningGlyph(warning) }
             Button {
                 guard aiConsentAllowed else { return }
-                if shown == nil, coldFailed { Task { await read(force: true) } }
                 presented = true
             } label: {
                 HStack(spacing: gap) {
@@ -723,14 +722,16 @@ private struct ComposerModelChoiceButton: View {
 
     private func adopt(offer: ManagedModelSnapshot) {
         ModelNameMemory.remember(offer, for: modelFaceKey)
-        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
+           store.entry(for: principal)?.offer != offer {
             store.recordOffer(offer, for: principal)
         }
         picked = PhoneModelPickerProjection.reconciled(picked, destination: effectiveDestination, offer: offer)
     }
 
     private func adopt(destination value: ManagedModelDestinationSnapshot) {
-        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
+           store.entry(for: principal)?.destination != value {
             store.recordDestination(value, for: principal)
         }
         picked = PhoneModelPickerProjection.reconciled(picked, destination: value, offer: effectiveOffer)
@@ -738,7 +739,8 @@ private struct ComposerModelChoiceButton: View {
 
     private func adopt(workSelection saved: WorkModelSelectionSnapshot) {
         guard aiConsentAllowed else { return }
-        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
+           store.entry(for: principal)?.workSelection != saved {
             store.recordWorkSelection(saved, for: principal)
         }
         landWorkRead()

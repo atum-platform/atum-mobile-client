@@ -433,18 +433,27 @@ struct AssistantCard<ChatOptions: View>: View {
                         onSnapshot: { value in
                             ModelNameMemory.remember(value, for: modelFaceKey)
                             if let store = modelDestinations?.bootstrapStore,
-                               let principal = modelDestinations?.agentPrincipal {
+                               let principal = modelDestinations?.agentPrincipal,
+                               store.entry(for: principal)?.offer != value {
                                 store.recordOffer(value, for: principal)
                             }
                         },
                         onDestination: { value in
                             if let store = modelDestinations?.bootstrapStore,
-                               let principal = modelDestinations?.agentPrincipal {
+                               let principal = modelDestinations?.agentPrincipal,
+                               store.entry(for: principal)?.destination != value {
                                 store.recordDestination(value, for: principal)
                             }
                         },
                         accountState: effectiveModelAccount,
-                        sharedWork: effectiveModelWork
+                        sharedWork: effectiveModelWork,
+                        onWorkSelection: { saved in
+                            if let store = modelDestinations?.bootstrapStore,
+                               let principal = modelDestinations?.agentPrincipal,
+                               store.entry(for: principal)?.workSelection != saved {
+                                store.recordWorkSelection(saved, for: principal)
+                            }
+                        }
                     )
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
@@ -1156,7 +1165,8 @@ struct AssistantCard<ChatOptions: View>: View {
             makeWorkSelection: wrappedMakeWorkSelection,
             faceKey: base.faceKey,
             bootstrapStore: base.bootstrapStore,
-            agentPrincipal: base.agentPrincipal
+            agentPrincipal: base.agentPrincipal,
+            makeBootstrapBudget: base.makeBootstrapBudget
         )
     }
 
