@@ -1204,10 +1204,10 @@ final class LiveMatrixSession {
         guard isReady, try room(id: roomID).membership() == .joined else {
             throw LiveMatrixAdapterFailure.unavailable
         }
-        let (data, status) = try await roomAccountData(roomID: roomID, eventType: RoomLookSelection.eventType,
-                                                       method: "GET", body: nil, timeout: timeout)
-        switch status {
-        case 200: return RoomLookSelection.read(eventJSON: String(data: data, encoding: .utf8))
+        let response = try await roomAccountData(roomID: roomID, eventType: RoomLookSelection.eventType,
+                                                 method: "GET", body: nil, timeout: timeout)
+        switch response.status {
+        case 200: return RoomLookSelection.read(eventJSON: String(data: response.body, encoding: .utf8))
         case 404: return .default
         default: throw LiveMatrixAdapterFailure.unavailable
         }

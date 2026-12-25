@@ -2,6 +2,9 @@ import AtumChat
 import AtumNativeAPI
 import AtumVoiceNote
 import Foundation
+import enum MatrixRustSDK.ClientError
+import protocol MatrixRustSDK.ProgressWatcher
+import struct MatrixRustSDK.TransmissionProgress
 import Network
 
 /// Bounded exponential backoff with symmetric jitter for transient voice-capture
@@ -652,11 +655,15 @@ final class CaptureDelivery {
                     }
                     let url: String
                     do {
-                        url = try await matrix.runtime.client.uploadMedia(
-                            mimeType: "application/octet-stream",
-                            data: bytes,
-                            progressWatcher: watcher
-                        )
+                        url = try await Self.awaitMediaUpload {
+                            try matrix.runtime.requireCurrent()
+                            guard isCurrent(), consentRevision() == rev else { throw Failure.admission }
+                            return try await matrix.runtime.client.uploadMedia(
+                                mimeType: "application/octet-stream",
+                                data: bytes,
+                                progressWatcher: watcher
+                            )
+                        }
                     } catch {
                         throw Self.mapMediaUploadError(error)
                     }
@@ -1805,6 +1812,35 @@ final class CaptureDelivery {
         liveUploadAttempt = nil
         liveUploadMeasurement = nil
         onUploadProgressChanged?(nil, nil)
+    }
+
+    /// The SDK's Rust future can outlive Swift cancellation. Bound the queue's
+    /// wait to the previous resource limit and discard any late ciphertext URL.
+    static func awaitMediaUpload(timeout: Duration = .seconds(300),
+                                 _ upload: @escaping @MainActor () async throws -> String) async throws -> String {
+        try Task.checkCancellation()
+        let (results, continuation) = AsyncThrowingStream<String, Error>.makeStream()
+        let request = Task {
+            do {
+                try Task.checkCancellation()
+                continuation.yield(try await upload())
+                continuation.finish()
+            } catch { continuation.finish(throwing: error) }
+        }
+        let timer = Task {
+            try await Task.sleep(for: timeout)
+            continuation.finish(throwing: URLError(.timedOut))
+        }
+        defer {
+            request.cancel()
+            timer.cancel()
+            continuation.finish()
+        }
+        var iterator = results.makeAsyncIterator()
+        let result = try await iterator.next()
+        try Task.checkCancellation()
+        guard let result else { throw CancellationError() }
+        return result
     }
 
     /// Maps `MatrixRustSDK` `uploadMedia` errors into `CaptureDelivery.Failure`,

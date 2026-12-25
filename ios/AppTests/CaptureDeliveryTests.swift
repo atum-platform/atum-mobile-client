@@ -2,6 +2,7 @@ import AtumChat
 import AtumNativeAPI
 @testable import AtumMobile
 import Foundation
+import enum MatrixRustSDK.ClientError
 import XCTest
 
 @MainActor
@@ -110,6 +111,33 @@ final class CaptureDeliveryTests: XCTestCase {
 
     func testMediaLimitHoldsCaptureAcrossRelaunch() async throws {
         try await assertHeld("mediaTooLarge", failedUpload: { _ in throw CaptureDelivery.Failure.mediaTooLarge })
+    }
+
+    func testUploadWaitRetiresOnTimeoutAndCancellationBeforeSDKReturns() async throws {
+        for cancel in [false, true] {
+            let (started, signal) = AsyncStream<Void>.makeStream()
+            var pending: CheckedContinuation<String, Never>?
+            let task = Task {
+                try await CaptureDelivery.awaitMediaUpload(timeout: cancel ? .seconds(10) : .milliseconds(50)) {
+                    await withCheckedContinuation { continuation in
+                        pending = continuation
+                        signal.yield(())
+                    }
+                }
+            }
+            for await _ in started { break }
+            if cancel { task.cancel() }
+            do {
+                _ = try await task.value
+                XCTFail("A retired upload must not return a media URL")
+            } catch is CancellationError {
+                XCTAssertTrue(cancel)
+            } catch let error as URLError {
+                XCTAssertFalse(cancel)
+                XCTAssertEqual(error.code, .timedOut)
+            }
+            pending?.resume(returning: "mxc://matrix.example/late")
+        }
     }
 
     func testNonJSONUpload413HoldsCaptureAcrossRelaunch() async throws {

@@ -87,13 +87,12 @@ actor PhoneApprovalScriptedServer: PhoneApprovalServer {
         try reachable()
         guard let record = records[id] else { throw Self.error(404, "not_found") }
         clock += 1
-        let revoked = PhoneRegistryRecord(
-            deviceServiceId: record.deviceServiceId, displayName: record.displayName, platform: record.platform,
-            identityKeyId: record.identityKeyId, approvalKeyId: record.approvalKeyId, matrix: record.matrix,
-            enrollmentEpoch: record.enrollmentEpoch, scopes: record.scopes,
-            pinnedControllerKeys: record.pinnedControllerKeys, state: .revoked,
-            revokeSeq: record.revokeSeq + 1, createdAt: record.createdAt, rotatedAt: record.rotatedAt, revokedAt: clock
-        )
+        guard var reply = try JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any]
+        else { throw Self.error(400, "invalid") }
+        reply["state"] = PhoneRegistryRecord.State.revoked.rawValue
+        reply["revokeSeq"] = record.revokeSeq + 1
+        reply["revokedAt"] = clock
+        let revoked = try Self.decodeReply(reply)
         records[id] = revoked
         return revoked
     }
@@ -124,18 +123,26 @@ actor PhoneApprovalScriptedServer: PhoneApprovalServer {
         let stored = records[id]
         if let stored, requests[id] == request { return stored }
         clock += 1
-        let record = PhoneRegistryRecord(
-            deviceServiceId: id, displayName: bodyObject["displayName"] as? String ?? "", platform: .ios,
-            identityKeyId: PhoneEnrollment.keyID(spki: identitySPKI), approvalKeyId: approvalKid,
-            matrix: .init(deviceId: matrix["deviceId"] ?? "", fingerprint: matrix["fingerprint"] ?? ""),
-            enrollmentEpoch: epoch, scopes: [], pinnedControllerKeys: controllers, state: .active,
-            revokeSeq: stored?.revokeSeq ?? 0, createdAt: stored?.createdAt ?? clock,
-            rotatedAt: epoch > 1 ? clock : nil, revokedAt: nil
-        )
+        var reply: [String: Any] = [
+            "deviceServiceId": id.uuidString, "displayName": bodyObject["displayName"] as? String ?? "",
+            "platform": PhoneRegistryRecord.Platform.ios.rawValue,
+            "identityKeyId": PhoneEnrollment.keyID(spki: identitySPKI), "approvalKeyId": approvalKid,
+            "matrix": ["deviceId": matrix["deviceId"] ?? "", "fingerprint": matrix["fingerprint"] ?? ""],
+            "enrollmentEpoch": epoch, "scopes": [String](), "pinnedControllerKeys": controllers,
+            "state": PhoneRegistryRecord.State.active.rawValue,
+            "revokeSeq": stored?.revokeSeq ?? 0, "createdAt": stored?.createdAt ?? clock
+        ]
+        if epoch > 1 { reply["rotatedAt"] = clock }
+        let record = try Self.decodeReply(reply)
         records[id] = record
         approvalKeys[id] = approvalSPKI
         requests[id] = request
         return record
+    }
+
+    // Use the same public wire decoder as the app, keeping fixture construction out of the SDK.
+    private static func decodeReply(_ reply: [String: Any]) throws -> PhoneRegistryRecord {
+        try JSONDecoder().decode(PhoneRegistryRecord.self, from: JSONSerialization.data(withJSONObject: reply))
     }
 
     private static func verify(_ spki: Data, _ bytes: Data, _ signature: String?) -> Bool {

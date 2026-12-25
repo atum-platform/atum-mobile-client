@@ -3163,6 +3163,10 @@ private struct LiveChatHost: View {
 
     private func liveInfoActions(base deps: ChatScreenDependencies) -> ChatInfoActions {
         var actions = deps.baseInfoActions
+        // Readiness and founder discovery can change while this room stays open.
+        // Notification actions also capture the exact live Matrix session.
+        actions.notifications = model.chatNotificationActions
+        actions.viewerIsFounder = model.isFounderAccount
         actions.assistantDefinition = model.assistantDefinitionActions(roomID: roomID)
         actions.assistantModels = model.assistantModelActions(roomID: roomID)
         actions.assistantModelDestinations = model.assistantModelDestinationActions(roomID: roomID)
@@ -3197,12 +3201,12 @@ private struct LiveChatHost: View {
     }
 }
 
-/// Caches one `ChatScreenDependencies` instance per `(accountGeneration, sessionEpoch, roomID)`
-/// so room-list refreshes reuse all static closures without reallocation.
+/// Cache only stable actions. A replacement Matrix session can reuse an epoch.
 @MainActor
 private final class LiveChatDependenciesCache {
     private struct Key: Equatable {
         let accountGeneration: UInt64
+        let session: ObjectIdentifier?
         let sessionEpoch: UInt64?
         let roomID: String
     }
@@ -3212,12 +3216,12 @@ private final class LiveChatDependenciesCache {
     func dependencies(shell: RootShell, roomID: String) -> ChatScreenDependencies {
         let model = shell.model
         let key = Key(accountGeneration: model.accountScopeGeneration,
+                      session: model.liveMatrix.map(ObjectIdentifier.init),
                       sessionEpoch: model.liveMatrix?.sessionEpoch, roomID: roomID)
         if let cached, cached.key == key { return cached.value }
         let router = shell.router
         let companyThreads = shell.companyThreads
         let groupThreads = shell.groupThreads
-        let teamSpaceGate = shell.teamSpaceGate
         let baseInfo = ChatInfoActions(
             setPinned: { model.setRoomPinned($0, isPinned: $1) },
             setMuted: { model.setRoomMuted($0, isMuted: $1) },
@@ -3225,14 +3229,12 @@ private final class LiveChatDependenciesCache {
             leaveCompany: { companyID in Task { await model.companyWorkspace.leave(companyID: companyID) } },
             onAssistantRetired: { router.popHomeToRoot() },
             openStore: { router.openStore(shelf: $0) },
-            viewerIsFounder: model.isFounderAccount,
             setLowPriority: { model.setRoomLowPriority($0, isLowPriority: $1) },
             loadDetails: { await model.chatPanelDetails(roomID: $0) },
             moderateMember: { await model.moderateMember(roomID: $0, userID: $1, action: $2) },
             companyChannel: CompanyChannelActions(
                 loadFacts: { await model.companyChannelFacts(roomID: $0) },
                 loadPinned: { await model.companyPinnedRows(roomID: $0) }),
-            notifications: model.chatNotificationActions,
             handles: shell.personHandles
         )
         let deps = ChatScreenDependencies(
@@ -3246,7 +3248,7 @@ private final class LiveChatDependenciesCache {
         deps.loadAppBotComposerActions = { await model.loadAppComposerActions(roomID: roomID) }
         deps.onOpenAppBot = { router.open(app: $0) }
         deps.onOpenCompanyBoard = { target in
-            guard !teamSpaceGate.isHidden else { return }
+            guard !shell.teamSpaceGate.isHidden else { return }
             if router.spaceSwitchEnabled {
                 let eligible = router.spaceScope.companyID == target.companyID
                     ? model.companyWorkspace.retainedCompanyIDs : model.companyWorkspace.confirmedCompanyIDs

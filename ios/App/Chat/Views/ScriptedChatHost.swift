@@ -257,6 +257,14 @@ struct ScriptedChatHost: View {
         return Date(timeIntervalSince1970: seconds)
     }()
 
+    private var scriptedConsentAction: (@MainActor () -> Void)? {
+        guard !scriptedAIConsentAllowed, scriptedRoomReachesAssistant else { return nil }
+        return {
+            scriptedAIConsentAllowed = true
+            UITestProbe.append("allowed", to: "ai-consent.txt")
+        }
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             design.color("ground", scheme: scheme)
@@ -497,10 +505,7 @@ struct ScriptedChatHost: View {
                                 // REL-B2 (`-AtumScriptedAIConsentDeclined`): Allow is logged to `ai-consent.txt`.
                                 // REL-B4/B2 finalize: the same room rule as the live app
                                 // (`-AtumScriptedAssistantMember` puts an assistant in a group).
-                                aiConsentAllow: scriptedAIConsentAllowed || !scriptedRoomReachesAssistant ? nil : {
-                                    scriptedAIConsentAllowed = true
-                                    UITestProbe.append("allowed", to: "ai-consent.txt")
-                                }
+                                aiConsentAllow: scriptedConsentAction
                             ),
                             dependencies: ChatScreenDependencies(
                                 mediaAccess: ScriptedMediaAccess.access,

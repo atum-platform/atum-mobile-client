@@ -196,13 +196,7 @@ struct GroupThreadScreen: View {
                     .accessibilityIdentifier("chat.thread.unavailable")
             } else if let store {
                 ChatScreen(store: store, design: design,
-                           presentation: ChatScreenPresentation(
-                               thread: chrome,
-                               // REL-B2: a thread in a group an assistant reads
-                               // asks first, as the group's own chat does.
-                               aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
-                                                                        focusedContext: store.aiConsentContext)
-                                   ? { model.setAIProviderConsent(.allowed) } : nil),
+                           presentation: threadPresentation(for: store),
                            dependencies: ChatScreenDependencies(mediaAccess: .live { [weak model] in model },
                                                                 thumbnailLoader: model.chatThumbnailLoader))
                     .environment(\.chatThreadSummaries,
@@ -228,6 +222,15 @@ struct GroupThreadScreen: View {
                                                        set: { if !$0 { live?.pinNotice = nil } })) {
             Button(copy.dismiss, role: .cancel) {}
         }
+    }
+
+    private func threadPresentation(for store: LiveConversationStore) -> ChatScreenPresentation {
+        var presentation = ChatScreenPresentation(thread: chrome)
+        // REL-B2: a thread an assistant reads asks first, as the group's own chat does.
+        if model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext) {
+            presentation.aiConsentAllow = { model.setAIProviderConsent(.allowed) }
+        }
+        return presentation
     }
 
     private var chrome: ChatThreadChrome {

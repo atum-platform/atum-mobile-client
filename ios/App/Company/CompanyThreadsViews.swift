@@ -308,18 +308,7 @@ struct CompanyThreadDetail: View {
                 unavailable
             } else if let store {
                 ChatScreen(store: store, design: design,
-                           presentation: ChatScreenPresentation(
-                               teamSpaceChat: true,
-                               thread: chrome,
-                               // REL-B2: the thread's own context carries its
-                               // agent binding, so a bound thread asks first.
-                               aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
-                                                                        focusedContext: store.aiConsentContext)
-                                   ? { model.setAIProviderConsent(.allowed) } : nil,
-                               // Only the channel's own company: a thread never borrows another's bot.
-                               companyBot: companyBot.flatMap {
-                                   model.companyWorkspace.companyID(owning: roomID) == $0.companyID ? $0 : nil
-                               }),
+                           presentation: threadPresentation(for: store),
                            dependencies: ChatScreenDependencies(mediaAccess: .live { [model] in model },
                                                                 thumbnailLoader: model.chatThumbnailLoader))
             } else {
@@ -340,6 +329,18 @@ struct CompanyThreadDetail: View {
         }
         .onDisappear { close() }
         .sensoryFeedback(.error, trigger: followFailed)
+    }
+
+    private func threadPresentation(for store: LiveConversationStore) -> ChatScreenPresentation {
+        var presentation = ChatScreenPresentation(teamSpaceChat: true, thread: chrome)
+        // REL-B2: use the thread's own agent binding and the channel's company.
+        if model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext) {
+            presentation.aiConsentAllow = { model.setAIProviderConsent(.allowed) }
+        }
+        if let companyBot, model.companyWorkspace.companyID(owning: roomID) == companyBot.companyID {
+            presentation.companyBot = companyBot
+        }
+        return presentation
     }
 
     private var chrome: ChatThreadChrome {
