@@ -712,7 +712,8 @@ private struct ComposerModelChoiceButton: View {
             retryInterest = (store.acquireRetryInterest(for: principal), principal)
         }
         if let offer = store.entry(for: principal)?.offer { ModelNameMemory.remember(offer, for: modelFaceKey) }
-        let entry = await store.bootstrap(for: principal, force: force)
+        let entry = await store.bootstrap(for: principal, force: force,
+                                          budget: destinations.makeBootstrapBudget?() ?? .init())
         guard aiConsentAllowed, destinations.isCurrent(),
               readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
         if let offer = entry.offer { ModelNameMemory.remember(offer, for: modelFaceKey) }

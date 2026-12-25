@@ -677,7 +677,7 @@ struct PhoneConversationModelPicker: View {
         // reconcile in the background when stale or explicitly retried.
         guard let token = shared.lifetime.beginLoad() else { return }
         defer { shared.lifetime.endLoad(token) }
-        let budget = PhoneModelPickerRead()
+        let budget = destinations?.makeBootstrapBudget?() ?? PhoneModelPickerRead()
         unavailable = false
         loadFailed = false
 
@@ -1189,7 +1189,7 @@ struct PhoneModelDestinationsPicker: View {
     @MainActor private func load(force: Bool = false) async {
         guard let token = shared.lifetime.beginLoad() else { return }
         defer { shared.lifetime.endLoad(token) }
-        let budget = PhoneModelPickerRead()
+        let budget = actions.makeBootstrapBudget?() ?? PhoneModelPickerRead()
         if let store = actions.bootstrapStore, let principal = actions.agentPrincipal {
             shared.retryLease.ensure(store: store, principal: principal)
             accountState = store.accountState

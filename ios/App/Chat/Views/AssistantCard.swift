@@ -1390,7 +1390,8 @@ struct AssistantCard<ChatOptions: View>: View {
         if let cachedOffer = store.entry(for: principal)?.offer {
             ModelNameMemory.remember(cachedOffer, for: modelFaceKey)
         }
-        let entry = await store.bootstrap(for: principal, force: false)
+        let entry = await store.bootstrap(for: principal, force: false,
+                                          budget: modelDestinations.makeBootstrapBudget?() ?? .init())
         guard currentAIConsentAllowed, modelDestinations.isCurrent(),
               modelFaceReadLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
         if let offer = entry.offer {

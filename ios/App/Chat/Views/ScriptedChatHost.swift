@@ -56,7 +56,7 @@ struct ScriptedChatHost: View {
     @State private var scriptedBanned: Set<String> = [ScriptedCast.anhKhoa]
     @State private var scriptedDefinition: AgentDefinitionSnapshot
     @State private var scriptedElsewhereSent = false
-    private let scriptedModelBox: ScriptedModelBootstrapBox
+    @State private var scriptedModelBox: ScriptedModelBootstrapBox
     /// Set by a scripted training-off confirmation (`-AtumScriptedTraining required`).
     @State private var scriptedTrainingConfirmed = false
     @State private var scriptedPresentation: AgentPresentationSnapshot
@@ -107,7 +107,7 @@ struct ScriptedChatHost: View {
             ? Self.modelDestinations() : Self.subscriptionDestinations()
         let modelBox = ScriptedModelBootstrapBox(models: initialModels, destinations: initialDestinations)
         modelBox.bind(accountID: script.context.ownUserID, allowsWorkReads: Self.allowsScriptedWork)
-        self.scriptedModelBox = modelBox
+        _scriptedModelBox = State(initialValue: modelBox)
         _scriptedPresentation = State(initialValue: Self.presentation())
         if Self.appStoreCapture {
             _scriptedRoutines = State(initialValue: Self.routines(rows: Self.appStoreRoutines(locale: design.locale)))
@@ -395,7 +395,10 @@ struct ScriptedChatHost: View {
                                         makeWorkSelection: makeScriptedWork,
                                         faceKey: scriptedModelFaceKey,
                                         bootstrapStore: scriptedModelBox.store,
-                                        agentPrincipal: scriptedModelBox.models.agentPrincipal
+                                        agentPrincipal: scriptedModelBox.models.agentPrincipal,
+                                        makeBootstrapBudget: Self.pickerReads.contains("slow-offer")
+                                            ? { PhoneModelPickerRead(sourceLimit: .seconds(25), overallLimit: .seconds(30)) }
+                                            : nil
                                     ) : nil,
                                 assistantPresentation: script.context.kind == .assistant
                                     ? AssistantPresentationActions(
