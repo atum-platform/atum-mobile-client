@@ -46,15 +46,6 @@
       }
     },
     {
-      "identity" : "swift-ogg",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/element-hq/swift-ogg.git",
-      "state" : {
-        "revision" : "a00a22b90f6230d2d3a75a18adef97a3603d9d28",
-        "version" : "0.0.4"
-      }
-    },
-    {
       "identity" : "swiftsoup",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/scinfu/SwiftSoup.git",

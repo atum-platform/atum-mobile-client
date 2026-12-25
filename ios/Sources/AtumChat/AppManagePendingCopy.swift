@@ -103,6 +103,8 @@ public enum AppManagePendingCopy {
     public static let exportPrefix = "src.matrix.app-bots.panel-copy.manageCopy."
     public static let locales = ["en", "vi"]
 
+    // Keep the 10 withdraw-wording rows in Swift so `AtumChat/Resources/*.json`
+    // adds zero App Review watch-list hits (`test_spm_copy_bundles_add_no_app_review_hits`).
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
         named: "AppManagePendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale(including: [

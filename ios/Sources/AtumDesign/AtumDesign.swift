@@ -46,6 +46,10 @@ public enum AtumDesign {
         try Data(contentsOf: url(for: path))
     }
 
+    package static func mappedData(for path: String) throws -> Data {
+        try Data(contentsOf: url(for: path), options: .mappedIfSafe)
+    }
+
     /// URL for native font registration; the manifest remains the allowlist.
     public static func url(for path: String) throws -> URL {
         guard try manifest().files[path] != nil else {

@@ -281,7 +281,7 @@ static bool check_pages(ogg_sync_state *sync, size_t size, int maximum_frames, p
                 const int samples = opus_packet_get_nb_samples(packet.packet, (opus_int32)packet.bytes, sample_rate);
                 // Duration alone does not validate VBR frame lengths, CBR
                 // divisibility or padding. Use the same RFC 6716 parser as
-                // libopus decoding before handing the file to SwiftOGG.
+                // libopus decoding before handing the file to YbridOpus.
                 opus_int16 frame_sizes[48];
                 if (samples <= 0 || (frames += samples) > frame_limit + pre_skip ||
                     opus_packet_parse(packet.packet, (opus_int32)packet.bytes,

@@ -347,4 +347,43 @@ final class AtumCopyTests: XCTestCase {
             XCTAssertEqual(try preferred.text(key, locale: locale), try full.text(key, locale: locale), locale)
         }
     }
+
+    func testBinaryCacheRoundTripPreservesAllKeysAndSubstitutionsAcrossAllLocales() throws {
+        let catalogData = try AtumDesign.data(for: "Localizable.xcstrings")
+        for locale in try AtumDesign.manifest().locales {
+            XCTAssertTrue(try AtumCopy.binaryCacheRoundTripCheck(catalogData: catalogData, locale: locale), locale)
+        }
+    }
+}
+
+extension AtumCopyTests {
+    func testEscapedCatalogAndReorderedFieldsMatchJSONDecoder() throws {
+        let data = Data(#"""
+        {"str\u0069ngs":{"k\u0065y":{"other":[{"nested":"\"}"}],"localizations":{
+          "\u0065n":{"substitutions":null,"stringUnit":{"value":"\u65e5\ud83d\ude00\"\\\/\b\f\n\r\t\u0000"}}
+        }}},"sourceLanguage":"en"}
+        """#.utf8)
+        struct Root: Decodable {
+            struct Entry: Decodable {
+                struct Localization: Decodable { let stringUnit: [String: String] }
+                let localizations: [String: Localization]
+            }
+            let strings: [String: Entry]
+        }
+        let expected = try JSONDecoder().decode(Root.self, from: data)
+        let value = try XCTUnwrap(expected.strings["key"]?.localizations["en"]?.stringUnit["value"])
+        let contract = Data(#"{"parameters":{"key":[]},"arrayLengths":{},"exactValues":{},"schemaVersion":1}"#.utf8)
+        let copy = try AtumCopy(catalogData: data, contractData: contract, locales: ["en"])
+        XCTAssertEqual(Array(try copy.text("key", locale: "en").utf8), Array(value.utf8))
+        XCTAssertTrue(try AtumCopy.binaryCacheRoundTripCheck(catalogData: data, locale: "en"))
+    }
+
+    func testChoiceOnlyTextStillRequiresItsArgument() throws {
+        let copy = try AtumCopy()
+        let key = "shared.matrix-company-copy.copy.channelState.state=archived"
+        XCTAssertThrowsError(try copy.text(key, locale: "en")) { error in
+            XCTAssertEqual(error as? AtumCopy.CopyError, .invalidArguments(key))
+        }
+        XCTAssertNoThrow(try copy.text(key, locale: "en", arguments: [.text("archived")]))
+    }
 }

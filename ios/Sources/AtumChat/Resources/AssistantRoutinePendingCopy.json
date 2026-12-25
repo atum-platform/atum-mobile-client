@@ -33,5 +33,26 @@
     "ja": "表示のみ",
     "zh": "仅供参考",
     "zh-Hant": "僅供查看"
+  },
+  "routineCountZero": {
+    "en": "None yet",
+    "vi": "Chưa có",
+    "ja": "まだありません",
+    "zh": "还没有",
+    "zh-Hant": "還沒有"
+  },
+  "routineCountOne": {
+    "en": "1 routine",
+    "vi": "{0} việc",
+    "ja": "{0}件",
+    "zh": "{0} 项",
+    "zh-Hant": "{0} 項"
+  },
+  "routineCountOther": {
+    "en": "{0} routines",
+    "vi": "{0} việc",
+    "ja": "{0}件",
+    "zh": "{0} 项",
+    "zh-Hant": "{0} 項"
   }
 }

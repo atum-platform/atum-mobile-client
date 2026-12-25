@@ -1,5 +1,5 @@
 {
-  "originHash" : "db28d8540f684db84e496116574fff98bf318b56660df8d9481dbdc514fe66fa",
+  "originHash" : "d62a5876b29bce417dc86ac409bb2fa3353a45444fe224887dee10a047c19f05",
   "pins" : [
     {
       "identity" : "ogg-swift",
@@ -17,15 +17,6 @@
       "state" : {
         "revision" : "11f1887767cbc87c4b64b789ee830b779cc744cb",
         "version" : "0.8.4"
-      }
-    },
-    {
-      "identity" : "swift-ogg",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/element-hq/swift-ogg.git",
-      "state" : {
-        "revision" : "a00a22b90f6230d2d3a75a18adef97a3603d9d28",
-        "version" : "0.0.4"
       }
     },
     {

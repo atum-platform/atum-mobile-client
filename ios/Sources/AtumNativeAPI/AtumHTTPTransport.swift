@@ -34,19 +34,23 @@ public extension AtumHTTPTransport {
     @MainActor
     static func sendAuthorized(
         policy: AtumHTTPRequestPolicy = .default,
-        isCurrent: @escaping NativeDispatchGate = { true },
+        isCurrent: @MainActor () -> Bool = { true },
         singleFlight: AtumSingleFlightBearerRefresh? = nil,
         authorize: @escaping @MainActor @Sendable (MatrixBearerRejection?) async throws -> String,
-        onRepeatedUnauthorized: @escaping @MainActor (String) -> Void = { _ in },
+        beforeSend: @MainActor () throws -> Void = {},
+        shouldRetryUnauthorized: @MainActor (AtumHTTPResponse) -> Bool = { $0.status == 401 },
+        onRepeatedUnauthorized: @MainActor (String) -> Void = { _ in },
         buildRequest: (_ bearer: String) throws -> URLRequest
     ) async throws -> AtumHTTPResponse {
         func requireActive() throws {
             guard !Task.isCancelled else { throw AtumHTTPTransportError.cancelled }
+            try beforeSend()
             guard isCurrent() else { throw AtumHTTPTransportError.dispatchBlocked }
         }
         func makeRequest(with token: String) throws -> URLRequest {
+            let built = try buildRequest(token)
             guard isValidBearerToken(token) else { throw AtumHTTPTransportError.authenticationRefused }
-            var request = try buildRequest(token)
+            var request = built
             if request.value(forHTTPHeaderField: "Authorization") == nil {
                 request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             }
@@ -58,8 +62,8 @@ public extension AtumHTTPTransport {
         try requireActive()
         let token = try await authorize(nil)
         try requireActive()
-        let first = try await send(try makeRequest(with: token), policy: policy, dispatchGate: isCurrent)
-        guard first.status == 401 else { return first }
+        let first = try await send(try makeRequest(with: token), policy: policy, beforeSend: requireActive)
+        guard shouldRetryUnauthorized(first) else { return first }
 
         try requireActive()
         let refreshed: String = if let singleFlight {
@@ -68,8 +72,8 @@ public extension AtumHTTPTransport {
             try await authorize(MatrixBearerRejection(accessToken: token))
         }
         try requireActive()
-        let second = try await send(try makeRequest(with: refreshed), policy: policy, dispatchGate: isCurrent)
-        if second.status == 401, isCurrent() { onRepeatedUnauthorized(refreshed) }
+        let second = try await send(try makeRequest(with: refreshed), policy: policy, beforeSend: requireActive)
+        if shouldRetryUnauthorized(second), isCurrent() { onRepeatedUnauthorized(refreshed) }
         return second
     }
 }

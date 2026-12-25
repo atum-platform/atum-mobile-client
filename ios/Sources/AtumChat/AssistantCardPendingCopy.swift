@@ -23,9 +23,11 @@ public enum AssistantRoutinePendingCopy {
 
     public static let locales = ["en", "ja", "vi", "zh", "zh-Hant"]
 
-    private static let tables: [String: [Key: String]] = AtumCopyTable.load(
+    private static let table = AtumCopyTable.load(
         named: "AssistantRoutinePendingCopy", bundle: AtumCopyTable.resourceBundle
-    ).byLocale()
+    )
+
+    private static let tables: [String: [Key: String]] = table.byLocale()
 
     /// The pending value in `locale` (English for a locale without a table),
     /// with `name` in place of `%1$@`.
@@ -39,13 +41,10 @@ public enum AssistantRoutinePendingCopy {
     /// Zero reads as words ("None yet", "Chưa có"), never "0".
     public static func count(_ count: Int, locale: String) -> String {
         let value = max(0, count)
-        switch locale {
-        case "vi": return value == 0 ? "Chưa có" : "\(value) việc"
-        case "ja": return value == 0 ? "まだありません" : "\(value)件"
-        case "zh": return value == 0 ? "还没有" : "\(value) 项"
-        case "zh-Hant": return value == 0 ? "還沒有" : "\(value) 項"
-        default: return value == 0 ? "None yet" : value == 1 ? "1 routine" : "\(value) routines"
-        }
+        let key = value == 0 ? "routineCountZero" : (value == 1 ? "routineCountOne" : "routineCountOther")
+        let row = table.entries[key]
+        let template = row?[locale] ?? row?["en"] ?? key
+        return template.replacingOccurrences(of: "{0}", with: String(value))
     }
 }
 
