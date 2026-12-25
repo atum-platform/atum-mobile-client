@@ -20,12 +20,11 @@ let package = Package(
         .package(url: "https://github.com/scinfu/SwiftSoup.git", exact: "2.14.4")
     ],
     targets: [
-        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Widgets", "WidgetsTests", "Sources/AtumPrototype", "Sources/AtumExtensionCore", "Sources/AtumNativeAPI", "Sources/AtumRichText", "Sources/AtumDrive", "Sources/AtumChat", "Sources/AtumVoiceNote", "Sources/AtumVoiceNoteOpus", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
+        .target(name: "AtumDesign", path: ".", exclude: ["StoreKit", "Tests", "App", "AppTests", "Notifications", "Share", "Shared", "ShareTests", "UITests", "Widgets", "WidgetsTests", "Sources/AtumExtensionCore", "Sources/AtumNativeAPI", "Sources/AtumRichText", "Sources/AtumDrive", "Sources/AtumChat", "Sources/AtumVoiceNote", "Sources/AtumVoiceNoteOpus", "ExportOptions.plist", "project.yml", "AtumMobile.xcodeproj", "DerivedData", "sdk-baseline.json", "Vendor/AtumKitIcons"],
                 sources: ["Sources/AtumDesign"], resources: [.copy("Vendor/AtumDesign")]),
         // Minimal shared core for iOS extensions (NSE, Share, Widgets):
         // Apple system frameworks only, zero third-party deps, zero resource bundles.
         .target(name: "AtumExtensionCore", path: "Sources/AtumExtensionCore"),
-        .target(name: "AtumPrototype", dependencies: ["AtumDesign", "AtumNativeAPI"], path: "Sources/AtumPrototype", resources: [.copy("Fixtures")]),
         .target(name: "AtumNativeAPI", dependencies: ["AtumExtensionCore", "AtumChat"], path: "Sources/AtumNativeAPI",
                 resources: [.process("Resources")]),
         // Matrix HTML → the chat's native blocks. App-only: the extensions
@@ -44,9 +43,15 @@ let package = Package(
         .target(name: "AtumVoiceNote", dependencies: ["AtumChat", "AtumVoiceNoteOpus",
             .product(name: "SwiftOGG", package: "swift-ogg")]),
         .target(name: "AtumTelemetry", path: "Sources/AtumTelemetry"),
-        .testTarget(name: "AtumDesignTests", dependencies: ["AtumDesign", "AtumPrototype", "AtumExtensionCore", "AtumNativeAPI", "AtumChat"], path: "Tests",
+        .testTarget(name: "AtumDesignTests", dependencies: ["AtumDesign", "AtumExtensionCore", "AtumNativeAPI", "AtumChat"], path: "Tests",
                     exclude: ["AtumChat", "AtumDrive", "AtumExtensionCore", "AtumRichText", "AtumTelemetry", "AtumVoiceNote"],
                     resources: [.copy("Fixtures/phone-enrollment"), .copy("Fixtures/model-choice-v1.3"),
+                                .copy("Fixtures/native-catalog.json"),
+                                .copy("Fixtures/provider-auth-v1"),
+                                .copy("Fixtures/provider-deletion-v1"),
+                                .copy("Fixtures/provider-native-v1"),
+                                .copy("Fixtures/provider-push-v1"),
+                                .copy("Fixtures/provider-turns-v1"),
                                 .copy("Fixtures/agent-home-v2.5"),
                                 .copy("Fixtures/live-platform-2026-10-28"),
                                 .copy("Fixtures/company-workspace-v1.1"),

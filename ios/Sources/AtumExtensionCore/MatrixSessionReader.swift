@@ -58,11 +58,7 @@ package protocol MatrixKeychainReading: Sendable {
     func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?)
 }
 private struct SystemMatrixKeychainReader: MatrixKeychainReading {
-    func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        return (status, result)
-    }
+    func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) { AtumKeychainStore.copyMatching(query) }
 }
 
 /// Shared codec, not authority: only the authenticated main writer can prepare

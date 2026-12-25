@@ -9,7 +9,12 @@ public enum MatrixHomeserverHTTP {
     public static let defaultTimeout: TimeInterval = 30
     public static let defaultMaximumBodyBytes = 4 * 1024 * 1024
 
-    private static let allowedPrefixes = ["/_matrix/client/v3/", "/_matrix/media/v3/"]
+    private static let allowedPrefixes = [
+        "/_matrix/client/v3/",
+        "/_matrix/client/unstable/",
+        "/_matrix/media/v3/",
+    ]
+    private static let allowedExactPaths: Set<String> = ["/_matrix/client/versions"]
     private static let segmentAllowedCharacters = CharacterSet(
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     )
@@ -133,6 +138,38 @@ public enum MatrixHomeserverHTTP {
         )
     }
 
+    /// Sends an authenticated Matrix homeserver request with a synchronous
+    /// `@MainActor` dispatch gate right before the request leaves the device.
+    @MainActor
+    public static func send(
+        homeserver: String, percentEncodedPath: String, method: String = "GET",
+        accessToken: String, queryItems: [URLQueryItem] = [], body: Data? = nil,
+        contentType: String? = nil, timeout: TimeInterval = defaultTimeout,
+        resourceTimeout: TimeInterval? = nil, maximumBodyBytes: Int = defaultMaximumBodyBytes,
+        acceptedStatuses: Set<Int>? = nil, protocolClasses: [URLProtocol.Type]? = nil,
+        dispatchGate: NativeDispatchGate,
+        onSendProgress: (@Sendable (Int64, Int64) -> Void)? = nil
+    ) async throws -> Response {
+        let request = try makeRequest(
+            homeserver: homeserver, percentEncodedPath: percentEncodedPath, method: method,
+            accessToken: accessToken, queryItems: queryItems, body: body,
+            contentType: contentType, timeout: timeout
+        )
+        let reqTimeout = request.timeoutInterval > 0 ? request.timeoutInterval : defaultTimeout
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: reqTimeout, resourceTimeout: resourceTimeout ?? max(reqTimeout * 2, 60),
+            maximumBodyBytes: maximumBodyBytes, protocolClasses: protocolClasses, onSendProgress: onSendProgress
+        )
+        let response: AtumHTTPResponse
+        do { response = try await AtumHTTPTransport.send(request, policy: policy, dispatchGate: dispatchGate) }
+        catch let error as AtumHTTPTransportError { throw mapError(error) }
+        catch { throw mapError(AtumHTTPTransport.mapTransportError(error)) }
+        if let acceptedStatuses, !acceptedStatuses.contains(response.status) {
+            throw Error.unexpectedStatus(response.status)
+        }
+        return response
+    }
+
     /// Sends a pre-built authenticated Matrix `URLRequest` (re-validating HTTPS,
     /// Matrix path prefix, and bearer header) over the shared ephemeral transport.
     public static func send(
@@ -168,7 +205,8 @@ public enum MatrixHomeserverHTTP {
               components.scheme == "https", components.host?.isEmpty == false,
               components.user == nil, components.password == nil, components.fragment == nil,
               isSafePath(components.percentEncodedPath),
-              allowedPrefixes.contains(where: { components.percentEncodedPath.contains($0) }) else {
+              (allowedExactPaths.contains(where: { components.percentEncodedPath.hasSuffix($0) })
+                || allowedPrefixes.contains(where: { components.percentEncodedPath.contains($0) })) else {
             return nil
         }
         return components
@@ -176,7 +214,7 @@ public enum MatrixHomeserverHTTP {
 
     private static func isAllowedMatrixPath(_ path: String) -> Bool {
         // The percentEncodedPath setter traps on invalid escapes or path characters.
-        allowedPrefixes.contains(where: path.hasPrefix)
+        (allowedExactPaths.contains(path) || allowedPrefixes.contains(where: path.hasPrefix))
             && URLComponents(string: path)?.percentEncodedPath == path
             && isSafePath(path)
     }

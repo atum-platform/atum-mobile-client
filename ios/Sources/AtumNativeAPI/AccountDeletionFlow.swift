@@ -648,18 +648,11 @@ public enum AccountDeletionReplayClient {
 
     @MainActor
     public static func send(_ pending: AccountDeletionPendingRequest) async throws -> AccountDeletionHTTPReply {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        configuration.httpShouldSetCookies = false
-        let refuser = AccountDeletionProgressClient.RedirectRefuser()
-        let session = URLSession(configuration: configuration, delegate: refuser, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.data(for: request(for: pending))
-        guard let http = response as? HTTPURLResponse, data.count <= maximumResponseBytes else {
-            throw URLError(.badServerResponse)
-        }
-        return AccountDeletionHTTPReply(status: http.statusCode, body: data)
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: 15, resourceTimeout: 30, maximumBodyBytes: maximumResponseBytes
+        )
+        let response = try await AtumHTTPTransport.send(request(for: pending), policy: policy)
+        return AccountDeletionHTTPReply(status: response.status, body: response.body)
     }
 }
 
@@ -702,24 +695,14 @@ public enum AccountDeletionProgressClient {
     /// One bounded, cookie-free, redirect-refusing read.
     public static func read(_ receipt: AccountDeletionReceipt) async -> AccountDeletionProgressRead {
         guard let request = request(for: receipt) else { return .unavailable }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        configuration.httpShouldSetCookies = false
-        let refuser = RedirectRefuser()
-        let session = URLSession(configuration: configuration, delegate: refuser, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: 15, resourceTimeout: 30, maximumBodyBytes: 262_144
+        )
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, data.count <= 262_144 else { return .unavailable }
-            return interpret(AccountDeletionHTTPReply(status: http.statusCode, body: data))
+            let response = try await AtumHTTPTransport.send(request, policy: policy)
+            return interpret(AccountDeletionHTTPReply(status: response.status, body: response.body))
         } catch {
             return .unavailable
         }
-    }
-
-    final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 }

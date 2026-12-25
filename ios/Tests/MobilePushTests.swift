@@ -1,7 +1,6 @@
 import XCTest
 import Foundation
 import AtumNativeAPI
-import AtumPrototype
 
 final class MobilePushTests: XCTestCase {
     private func edited(_ edit: (inout [String: Any]) -> Void) throws -> Data {

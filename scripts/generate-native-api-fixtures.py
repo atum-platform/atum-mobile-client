@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "docs/contracts/provider/mobile-native-api/v1"
-OUTPUT = ROOT / "ios/Sources/AtumPrototype/Fixtures/provider-native-v1"
+OUTPUT = ROOT / "ios/Tests/Fixtures/provider-native-v1"
 MESSAGES = frozenset({
     "agents.response", "wallet.response", "wallet.history.response",
     "alias.lookup.response", "alias.current.response", "alias.check.response",

@@ -1,7 +1,6 @@
 import XCTest
 import Foundation
 @testable import AtumNativeAPI
-import AtumPrototype
 
 /// Fix round r19 (Sol review of `dadc7f85`, finding 2): a sent deletion
 /// request whose answer was lost keeps its replay (the original bearer and

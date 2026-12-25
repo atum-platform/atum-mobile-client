@@ -272,7 +272,6 @@ class CopyKeysInPinTests(unittest.TestCase):
         retired = re.compile(r"\b(?:nguyet thuc|nhat thuc|binh minh|thai cuc)\b", re.IGNORECASE)
         paths = list(copy_sources(SOURCES))
         paths += list((ROOT / "ios/Tests/Fixtures").rglob("*.json"))
-        paths += list((ROOT / "ios/Sources/AtumPrototype/Fixtures").rglob("*.json"))
         paths += [VENDOR / "Localizable.xcstrings"]
         for path in paths:
             decomposed = unicodedata.normalize("NFD", source_text(path))

@@ -227,7 +227,6 @@ extension LiveMatrixSession {
 
     private func companyPutThreadAttention(_ next: CompanyThreadAttention, roomID: String) async throws {
         try runtime.requireCurrent()
-        let session = try runtime.client.session()
         let userID = try runtime.client.userId()
         guard let encodedUser = MatrixHomeserverHTTP.encodePathSegment(userID),
               let encodedRoom = MatrixHomeserverHTTP.encodePathSegment(roomID),
@@ -235,26 +234,14 @@ extension LiveMatrixSession {
             throw CompanyThreadsMatrixFailure.invalid
         }
         let path = "/_matrix/client/v3/user/\(encodedUser)/rooms/\(encodedRoom)/account_data/\(encodedType)"
-        do {
-            _ = try await MatrixHomeserverHTTP.send(
-                homeserver: session.homeserverUrl,
-                percentEncodedPath: path,
-                method: "PUT",
-                accessToken: session.accessToken,
-                body: Data(next.contentJSON.utf8),
-                contentType: "application/json",
-                acceptedStatuses: [200]
-            )
-        } catch MatrixHomeserverHTTP.Error.invalidEndpoint,
-                MatrixHomeserverHTTP.Error.invalidPath,
-                MatrixHomeserverHTTP.Error.invalidToken {
-            throw CompanyThreadsMatrixFailure.invalid
-        } catch MatrixHomeserverHTTP.Error.unexpectedStatus,
-                MatrixHomeserverHTTP.Error.redirectRefused,
-                MatrixHomeserverHTTP.Error.responseTooLarge {
-            throw CompanyThreadsMatrixFailure.refused
-        }
-        try runtime.requireCurrent()
+        _ = try await homeserverRequest(
+            path: path,
+            method: "PUT",
+            body: Data(next.contentJSON.utf8),
+            acceptedStatuses: [200],
+            invalid: CompanyThreadsMatrixFailure.invalid,
+            refused: CompanyThreadsMatrixFailure.refused
+        )
     }
 
     /// Marks one thread read (desktop `readMatrixThread`): a private receipt

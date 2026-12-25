@@ -273,20 +273,114 @@ public final class MASHTTP: Sendable {
             guard input.value(forHTTPHeaderField: "Content-Type") == "application/x-www-form-urlencoded",
                   let body = input.httpBody, !body.isEmpty, body.count <= 65_536 else { throw MASHTTPFailure.invalidRequest }
         } else if input.httpBody != nil { throw MASHTTPFailure.invalidRequest }
-        let request: URLRequest
+        var prepared: URLRequest
         if let protocolContext {
             // A URLProtocol fixture can own its script across concurrent sessions.
             let fixtureRequest = (input as NSURLRequest).mutableCopy() as! NSMutableURLRequest
             URLProtocol.setProperty(protocolContext, forKey: Self.protocolContextKey, in: fixtureRequest)
-            request = fixtureRequest as URLRequest
+            prepared = fixtureRequest as URLRequest
         } else {
-            request = input
+            prepared = input
         }
-        let operation = MASJSONOperation(request: request, protocols: protocols,
-                                         acknowledgementOnly: acknowledgementOnly, kind: tokenRequest)
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { operation.start($0) }
-        } onCancel: { operation.cancel() }
+        prepared.setValue("application/json", forHTTPHeaderField: "Accept")
+        return try await Self.executeMASRequest(prepared, protocols: protocols,
+                                                acknowledgementOnly: acknowledgementOnly, kind: tokenRequest)
+    }
+
+    private static func executeMASRequest(
+        _ request: URLRequest, protocols: [URLProtocol.Type]?,
+        acknowledgementOnly: Bool, kind: MASRequestKind
+    ) async throws -> Data {
+        let maximum = 262_144
+        let maximumOAuthError = 4_096
+        let oneShot = request.httpMethod == "POST" && request.httpBody != nil
+            ? MASOneShotBody(request.httpBody) : nil
+        let state = MASStreamState()
+        defer { oneShot?.clear() }
+
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: acknowledgementOnly ? 5 : 15,
+            resourceTimeout: acknowledgementOnly ? 8 : 30,
+            maximumBodyBytes: maximum,
+            refuseNonServerTrustChallenge: true,
+            protocolClasses: protocols,
+            onResponseHeaders: { status, headers in
+                let contentType = headers.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
+                let mediaType = contentType?
+                    .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let isJSON = mediaType == "application/json"
+                if status != 200 {
+                    let retryAfter = headers.first { $0.key.caseInsensitiveCompare("Retry-After") == .orderedSame }?.value
+                    let failure = MASResponseFailure(status: status, retryAfter: retryAfter)
+                    let readOAuthBody = kind == .refresh || kind == .matrixBinding
+                        || (kind == .authorizationCode && status == 400)
+                    let rawLength = headers.first { $0.key.caseInsensitiveCompare("Content-Length") == .orderedSame }?.value
+                    let declaredLength = rawLength.flatMap { Int64($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                    if readOAuthBody, isJSON, (declaredLength ?? -1) <= Int64(maximumOAuthError) {
+                        state.setTokenFailure(failure)
+                        return
+                    }
+                    throw failure.error(for: kind)
+                }
+                guard acknowledgementOnly || isJSON else { throw MASHTTPFailure.invalidResponse }
+            },
+            onRedirect: kind == .refresh
+                ? { @Sendable status in OIDCRefreshFailure(.responded, status: status) }
+                : { @Sendable _ in MASHTTPFailure.redirectRefused },
+            oneShotBody: oneShot.map { body in
+                { @Sendable in
+                    guard let stream = body.consume() else { throw MASHTTPFailure.bodyReplayRefused }
+                    return stream
+                }
+            },
+            onTaskError: { error, bytesSent, acceptedResponse in
+                if let failure = state.tokenFailure {
+                    return failure.error(for: kind, body: nil)
+                }
+                let urlError = error as? URLError
+                if urlError?.code == .userCancelledAuthentication {
+                    return MASHTTPFailure.authenticationRefused
+                }
+                guard kind == .refresh else {
+                    return urlError?.code == .cancelled ? MASHTTPFailure.cancelled : MASHTTPFailure.transportUnavailable
+                }
+                let preDispatch: Set<URLError.Code> = [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost]
+                let noDispatch = !acceptedResponse && bytesSent == 0 &&
+                    urlError.map { preDispatch.contains($0.code) } == true
+                return OIDCRefreshFailure(noDispatch ? .notSent : .uncertain)
+            }
+        )
+
+        do {
+            _ = try await AtumHTTPTransport.stream(
+                request, policy: policy,
+                onResponse: { _, _ in },
+                onChunk: { chunk in
+                    try state.append(chunk, maximum: maximum, maximumOAuthError: maximumOAuthError, kind: kind)
+                },
+                onComplete: {
+                    if let failure = state.tokenFailure {
+                        throw failure.error(for: kind, body: state.data)
+                    }
+                }
+            )
+            return state.data
+        } catch let error as AtumHTTPTransportError {
+            if let failure = state.tokenFailure {
+                throw failure.error(for: kind, body: nil)
+            }
+            switch error {
+            case .invalidRequest: throw MASHTTPFailure.invalidRequest
+            case .invalidResponse: throw MASHTTPFailure.invalidResponse
+            case .responseTooLarge: throw MASHTTPFailure.responseTooLarge
+            case .redirectRefused: throw MASHTTPFailure.redirectRefused
+            case .authenticationRefused: throw MASHTTPFailure.authenticationRefused
+            case .cancelled, .dispatchBlocked: throw MASHTTPFailure.cancelled
+            case .offline, .timedOut, .secureConnectionFailed, .transportUnavailable:
+                throw MASHTTPFailure.transportUnavailable
+            }
+        }
     }
 }
 
@@ -306,169 +400,28 @@ package final class MASOneShotBody: @unchecked Sendable {
     package func clear() { lock.withLock { data = nil } }
 }
 
-// Delegate callbacks use a serial operation queue; cancellation/start can run
-// elsewhere, so every mutable shared field is protected by this lock.
-private final class MASJSONOperation: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private static let maximum = 262_144
-    private static let maximumOAuthError = 4_096
+private final class MASStreamState: @unchecked Sendable {
     private let lock = NSLock()
-    private let request: URLRequest
-    private let protocols: [URLProtocol.Type]?
-    private let body: MASOneShotBody
-    private let acknowledgementOnly: Bool
-    private let kind: MASRequestKind
-    private var session: URLSession?
-    private var task: URLSessionTask?
-    private var continuation: CheckedContinuation<Data, any Error>?
     private var bytes = Data()
-    private var acceptedResponse = false
-    private var tokenFailure: MASResponseFailure?
-    private var finished = false
+    private var failure: MASResponseFailure?
 
-    init(request: URLRequest, protocols: [URLProtocol.Type]?, acknowledgementOnly: Bool, kind: MASRequestKind) {
-        self.request = request; self.protocols = protocols; self.acknowledgementOnly = acknowledgementOnly
-        self.kind = kind
-        body = MASOneShotBody(request.httpBody)
-    }
-    func start(_ continuation: CheckedContinuation<Data, any Error>) {
-        let task: URLSessionTask? = lock.withLock {
-            guard !finished else { return nil }
-            self.continuation = continuation
-            let config = URLSessionConfiguration.ephemeral
-            config.httpCookieStorage = nil; config.httpShouldSetCookies = false
-            config.urlCredentialStorage = nil; config.urlCache = nil
-            config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            config.timeoutIntervalForRequest = acknowledgementOnly ? 5 : 15
-            config.timeoutIntervalForResource = acknowledgementOnly ? 8 : 30
-            config.waitsForConnectivity = false
-            if let protocols { config.protocolClasses = protocols }
-            let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
-            let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
-            self.session = session
-            var input = request
-            input.httpShouldHandleCookies = false
-            input.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            input.setValue("application/json", forHTTPHeaderField: "Accept")
-            let task: URLSessionTask
-            if input.httpMethod == "POST", let body = input.httpBody {
-                input.setValue(String(body.count), forHTTPHeaderField: "Content-Length")
-                input.httpBody = nil
-                task = session.uploadTask(withStreamedRequest: input)
-            } else { task = session.dataTask(with: input) }
-            self.task = task
-            return task
-        }
-        guard let task else { continuation.resume(throwing: MASHTTPFailure.cancelled); return }
-        task.resume()
-    }
-    func cancel() { finish(.failure(MASHTTPFailure.cancelled)) }
-    private func finish(_ result: Result<Data, any Error>) {
-        let completion: (CheckedContinuation<Data, any Error>?, URLSession?)? = lock.withLock {
-            guard !finished else { return nil }
-            finished = true
-            let values = (continuation, session)
-            continuation = nil; session = nil; task = nil; bytes.removeAll(keepingCapacity: false)
-            return values
-        }
-        guard let completion else { return }
-        body.clear()
-        completion.1?.invalidateAndCancel()
-        completion.0?.resume(with: result)
-    }
-    func urlSession(_ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void) {
-        let stream = body.consume()
-        completionHandler(stream)
-        if stream == nil { finish(.failure(MASHTTPFailure.bodyReplayRefused)) }
-    }
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-        if kind == .refresh { finish(.failure(OIDCRefreshFailure(.responded, status: response.statusCode))) }
-        else { finish(.failure(MASHTTPFailure.redirectRefused)) }
-    }
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        handle(challenge, completionHandler)
-    }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        handle(challenge, completionHandler)
-    }
-    private func handle(_ challenge: URLAuthenticationChallenge, _ completion: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
-            completion(.performDefaultHandling, nil)
-        } else {
-            completion(.cancelAuthenticationChallenge, nil)
-            finish(.failure(MASHTTPFailure.authenticationRefused))
-        }
-    }
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let response = response as? HTTPURLResponse, response.url == request.url else {
-            completionHandler(.cancel); finish(.failure(MASHTTPFailure.invalidResponse)); return
-        }
-        guard response.statusCode == 200 else {
-            let failure = MASResponseFailure(status: response.statusCode, retryAfter: response.value(forHTTPHeaderField: "Retry-After"))
-            let readOAuthBody = kind == .refresh || kind == .matrixBinding || (kind == .authorizationCode && response.statusCode == 400)
-            if readOAuthBody, response.mimeType?.lowercased() == "application/json",
-               response.expectedContentLength <= Self.maximumOAuthError {
-                lock.withLock { tokenFailure = failure }
-                completionHandler(.allow)
-            } else {
-                finish(.failure(failure.error(for: kind)))
-                completionHandler(.cancel)
-            }
-            return
-        }
-        guard acknowledgementOnly || response.mimeType?.lowercased() == "application/json" else {
-            completionHandler(.cancel); finish(.failure(MASHTTPFailure.invalidResponse)); return
-        }
-        if let value = response.value(forHTTPHeaderField: "Content-Length") {
-            guard let count = Int64(value), count >= 0 else {
-                completionHandler(.cancel); finish(.failure(MASHTTPFailure.invalidResponse)); return
-            }
-            guard count <= Self.maximum else {
-                completionHandler(.cancel)
-                finish(.failure(MASHTTPFailure.responseTooLarge))
-                return
-            }
-        }
-        lock.withLock { acceptedResponse = true }
-        completionHandler(.allow)
-    }
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let overflow: (any Error)? = lock.withLock {
-            guard !finished else { return nil }
-            let limit = tokenFailure == nil ? Self.maximum : Self.maximumOAuthError
-            guard bytes.count <= limit - data.count else {
-                if let tokenFailure { return tokenFailure.error(for: kind) }
-                return MASHTTPFailure.responseTooLarge
-            }
-            bytes.append(data)
-            return nil
-        }
-        if let overflow { finish(.failure(overflow)) }
-    }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        let result: Result<Data, any Error> = lock.withLock {
-            if let failure = tokenFailure {
-                return .failure(failure.error(for: kind, body: error == nil ? bytes : nil))
-            }
-            if let error {
-                let urlError = error as? URLError
-                guard kind == .refresh else {
-                    return .failure(urlError?.code == .cancelled ? MASHTTPFailure.cancelled : MASHTTPFailure.transportUnavailable)
-                }
-                let preDispatch: Set<URLError.Code> = [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost]
-                let noDispatch = !acceptedResponse && task.countOfBytesSent == 0 &&
-                    urlError.map { preDispatch.contains($0.code) } == true
-                return .failure(OIDCRefreshFailure(noDispatch ? .notSent : .uncertain))
-            }
-            return acceptedResponse ? .success(bytes) : .failure(MASHTTPFailure.invalidResponse)
-        }
-        finish(result)
+    var tokenFailure: MASResponseFailure? { lock.withLock { failure } }
+    var data: Data { lock.withLock { bytes } }
+
+    func setTokenFailure(_ failure: MASResponseFailure) {
+        lock.withLock { self.failure = failure }
     }
 
+    func append(_ chunk: Data, maximum: Int, maximumOAuthError: Int, kind: MASRequestKind) throws {
+        try lock.withLock {
+            let limit = failure == nil ? maximum : maximumOAuthError
+            guard bytes.count <= limit - chunk.count else {
+                if let failure { throw failure.error(for: kind) }
+                throw MASHTTPFailure.responseTooLarge
+            }
+            bytes.append(chunk)
+        }
+    }
 }
 
 private enum MASRequestKind: Sendable {

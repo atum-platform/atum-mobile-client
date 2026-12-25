@@ -107,32 +107,24 @@ private final class UncheckedSendableLAContext: @unchecked Sendable {
 public final class SecureEnclavePhoneKeyStore: AsyncCancellablePhoneApprovalKeyStore, Sendable {
     private let namespace: String
     public init(namespace: PhoneKeyNamespace) { self.namespace = namespace.value }
-    private func query(_ role: PhoneKeyRole) -> [String: Any] {
-        [kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: Data((namespace + "." + role.rawValue).utf8), kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom]
-    }
+    private func tag(_ role: PhoneKeyRole) -> Data { Data((namespace + "." + role.rawValue).utf8) }
     public func create(_ role: PhoneKeyRole) throws {
         // Explicit setup only: never append a second key under an existing tag.
-        var lookup = query(role)
-        lookup[kSecReturnAttributes as String] = true
-        lookup[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
-        let existing = SecItemCopyMatching(lookup as CFDictionary, nil)
+        let keyTag = tag(role)
+        let existing = AtumKeychainStore.ecKeyStatus(tag: keyTag, authenticationUI: kSecUseAuthenticationUIFail)
         guard existing == errSecItemNotFound else { throw PhoneApprovalFailure.keychain(existing == errSecSuccess ? errSecDuplicateItem : existing) }
         let flags: SecAccessControlCreateFlags = role == .approval ? [.privateKeyUsage, .userPresence] : [.privateKeyUsage]
         var error: Unmanaged<CFError>?
         guard let acl = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, flags, &error) else { throw PhoneApprovalFailure.setupRequired }
         let attributes: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits as String: 256, kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-            kSecPrivateKeyAttrs as String: [kSecAttrIsPermanent as String: true, kSecAttrApplicationTag as String: Data((namespace + "." + role.rawValue).utf8), kSecAttrAccessControl as String: acl]]
+            kSecPrivateKeyAttrs as String: [kSecAttrIsPermanent as String: true, kSecAttrApplicationTag as String: keyTag, kSecAttrAccessControl as String: acl]]
         guard SecKeyCreateRandomKey(attributes as CFDictionary, &error) != nil else { throw PhoneApprovalFailure.setupRequired }
     }
     private func key(_ role: PhoneKeyRole, context: LAContext) throws -> SecKey {
-        var q = query(role)
-        q[kSecReturnRef as String] = true
-        q[kSecUseAuthenticationContext as String] = context
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        let (status, secKey) = AtumKeychainStore.copyECKey(tag: tag(role), authenticationContext: context)
         if status == errSecUserCanceled { throw PhoneApprovalFailure.cancelled }
-        guard status == errSecSuccess, let result else { throw PhoneApprovalFailure.setupRequired }
-        return result as! SecKey
+        guard status == errSecSuccess, let secKey else { throw PhoneApprovalFailure.setupRequired }
+        return secKey
     }
     public func publicKey(_ role: PhoneKeyRole) throws -> Data {
         let context = LAContext()
@@ -206,16 +198,13 @@ public final class SecureEnclavePhoneKeyStore: AsyncCancellablePhoneApprovalKeyS
     /// Without any prompt: whether this role's key still exists. A key whose
     /// use needs authentication still answers "exists".
     public func exists(_ role: PhoneKeyRole) -> Bool {
-        var lookup = query(role)
-        lookup[kSecReturnAttributes as String] = true
         let context = LAContext()
         context.interactionNotAllowed = true
-        lookup[kSecUseAuthenticationContext as String] = context
-        let status = SecItemCopyMatching(lookup as CFDictionary, nil)
+        let status = AtumKeychainStore.ecKeyStatus(tag: tag(role), authenticationContext: context)
         return status == errSecSuccess || status == errSecInteractionNotAllowed
     }
     public func remove(_ role: PhoneKeyRole) throws {
-        let status = SecItemDelete(query(role) as CFDictionary)
+        let status = AtumKeychainStore.delete(AtumKeychainStore.ecKeyQuery(tag: tag(role)))
         guard status == errSecSuccess || status == errSecItemNotFound else { throw PhoneApprovalFailure.keychain(status) }
     }
 }

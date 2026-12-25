@@ -1,7 +1,6 @@
 import Foundation
 import XCTest
 @testable import AtumNativeAPI
-import AtumPrototype
 import AtumChat
 
 @MainActor final class NativeDomainClientTests: XCTestCase {

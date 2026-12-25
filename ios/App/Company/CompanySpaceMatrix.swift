@@ -258,28 +258,13 @@ extension LiveMatrixSession {
     /// session's bearer (HTTPS only, no cookies, no redirects followed), as the
     /// notes room's create does.
     func companyNotificationsJSON(limit: Int = CompanyActivityFeed.maximum) async throws -> Data {
-        try runtime.requireCurrent()
-        let session = try runtime.client.session()
-        let response: MatrixHomeserverHTTP.Response
-        do {
-            response = try await MatrixHomeserverHTTP.send(
-                homeserver: session.homeserverUrl,
-                percentEncodedPath: "/_matrix/client/v3/notifications",
-                accessToken: session.accessToken,
-                queryItems: [URLQueryItem(name: "limit", value: String(max(1, min(limit, 200))))],
-                acceptedStatuses: [200]
-            )
-        } catch MatrixHomeserverHTTP.Error.invalidEndpoint,
-                MatrixHomeserverHTTP.Error.invalidPath,
-                MatrixHomeserverHTTP.Error.invalidToken {
-            throw CompanySpaceMatrixFailure.invalid
-        } catch MatrixHomeserverHTTP.Error.unexpectedStatus,
-                MatrixHomeserverHTTP.Error.redirectRefused,
-                MatrixHomeserverHTTP.Error.responseTooLarge {
-            throw CompanySpaceMatrixFailure.refused
-        }
-        try runtime.requireCurrent()
-        return response.body
+        try await homeserverRequest(
+            path: "/_matrix/client/v3/notifications",
+            queryItems: [URLQueryItem(name: "limit", value: String(max(1, min(limit, 200))))],
+            acceptedStatuses: [200],
+            invalid: CompanySpaceMatrixFailure.invalid,
+            refused: CompanySpaceMatrixFailure.refused
+        ).body
     }
 
     /// Where Home search's `POST /_matrix/client/v3/search` goes: the

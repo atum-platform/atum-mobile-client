@@ -2045,32 +2045,17 @@ extension LiveMatrixSession {
     /// redirects followed). Callers make it only after `CompanyNotesSelf.openDecision` says
     /// `.create`.
     func createCompanyNotesSelfRoom(companyID: String) async throws -> String {
-        try runtime.requireCurrent()
         guard let body = CompanyNotesSelf.createRoomBody(companyID: companyID) else {
             throw CompanyNotesSelfFailure.invalid
         }
-        let session = try runtime.client.session()
-        let response: MatrixHomeserverHTTP.Response
-        do {
-            response = try await MatrixHomeserverHTTP.send(
-                homeserver: session.homeserverUrl,
-                percentEncodedPath: "/_matrix/client/v3/createRoom",
-                method: "POST",
-                accessToken: session.accessToken,
-                body: body,
-                contentType: "application/json",
-                acceptedStatuses: [200]
-            )
-        } catch MatrixHomeserverHTTP.Error.invalidEndpoint,
-                MatrixHomeserverHTTP.Error.invalidPath,
-                MatrixHomeserverHTTP.Error.invalidToken {
-            throw CompanyNotesSelfFailure.invalid
-        } catch MatrixHomeserverHTTP.Error.unexpectedStatus,
-                MatrixHomeserverHTTP.Error.redirectRefused,
-                MatrixHomeserverHTTP.Error.responseTooLarge {
-            throw CompanyNotesSelfFailure.refused
-        }
-        try runtime.requireCurrent()
+        let response = try await homeserverRequest(
+            path: "/_matrix/client/v3/createRoom",
+            method: "POST",
+            body: body,
+            acceptedStatuses: [200],
+            invalid: CompanyNotesSelfFailure.invalid,
+            refused: CompanyNotesSelfFailure.refused
+        )
         guard let roomID = CompanyNotesSelf.createdRoomID(responseJSON: response.body) else {
             throw CompanyNotesSelfFailure.refused
         }

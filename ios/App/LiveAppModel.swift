@@ -13721,7 +13721,6 @@ final class LiveAppModel {
                 try await transport.refresh(request, metadata: metadata)
             })
         })
-        let room = CaptureRoom(matrix: matrix, intake: intake)
         let delivery = CaptureDelivery(
             queue: captureQueue,
             root: captureQueue.root,
@@ -13760,7 +13759,7 @@ final class LiveAppModel {
                 }
             }
         }
-        captureSession = LiveCaptureSession(owner: owner, matrix: matrix, intake: intake, room: room,
+        captureSession = LiveCaptureSession(owner: owner, matrix: matrix, intake: intake,
                                             delivery: delivery, isCurrent: isCurrent)
         let shouldClearCapture = CaptureSessionContinuity.shouldClearActiveCapture(
             previousSessionOwner: previous,
@@ -15816,7 +15815,6 @@ private final class LiveCaptureSession {
     let owner: CaptureQueue.Owner
     let matrix: LiveMatrixSession
     let intake: CaptureIntakeClient
-    let room: CaptureRoom
     let delivery: CaptureDelivery
     let isCurrent: NativeDispatchGate
     var roomUnavailable = false
@@ -15828,11 +15826,10 @@ private final class LiveCaptureSession {
     let manualPasses = CaptureManualPasses()
 
     init(owner: CaptureQueue.Owner, matrix: LiveMatrixSession, intake: CaptureIntakeClient,
-         room: CaptureRoom, delivery: CaptureDelivery, isCurrent: @escaping NativeDispatchGate) {
+         delivery: CaptureDelivery, isCurrent: @escaping NativeDispatchGate) {
         self.owner = owner
         self.matrix = matrix
         self.intake = intake
-        self.room = room
         self.delivery = delivery
         self.isCurrent = isCurrent
     }

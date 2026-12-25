@@ -23,61 +23,6 @@ enum RoomListDiff: Equatable, Sendable {
     case append([String]), clear, pushFront(String), pushBack(String), popFront, popBack
     case insert(index: Int, roomID: String), set(index: Int, roomID: String)
     case remove(index: Int), truncate(length: Int), reset([String])
-}
-
-enum RoomListControllerError: Error, Equatable, Sendable { case invalidDiff }
-
-struct RoomListEntry<Value: Sendable>: Sendable {
-    let roomID: String
-    let value: Value
-}
-
-struct RoomListPublication<Value: Sendable>: Sendable {
-    let generation: UInt64
-    let entries: [RoomListEntry<Value>]
-}
-
-actor RoomListController<Value: Sendable> {
-    typealias RoomReader = @Sendable (String) async -> Value?
-    static var readConcurrency: Int { 12 }
-
-    private let readRoom: RoomReader
-    private var roomIDs = [String]()
-    private var valuesByID = [String: Value]()
-    private var generation: UInt64 = 0
-
-    init(readRoom: @escaping RoomReader) { self.readRoom = readRoom }
-
-    func apply(_ updates: [RoomListDiff]) async throws -> RoomListPublication<Value>? {
-        var proposed = roomIDs
-        let touchedIDs = try Self.apply(updates, to: &proposed)
-        let liveIDs = Set(proposed)
-        var rereadIDs = touchedIDs.filter { liveIDs.contains($0) }
-        var scheduled = Set(rereadIDs)
-        for roomID in proposed where valuesByID[roomID] == nil && scheduled.insert(roomID).inserted {
-            rereadIDs.append(roomID)
-        }
-        generation &+= 1
-        let expectedGeneration = generation
-        roomIDs = proposed
-        guard !rereadIDs.isEmpty else {
-            valuesByID = valuesByID.filter { liveIDs.contains($0.key) }
-            return publication(generation: expectedGeneration)
-        }
-        let readRoom = readRoom
-        let values = await BoundedConcurrency.map(rereadIDs, limit: Self.readConcurrency) { await readRoom($0) }
-        guard generation == expectedGeneration else { return nil }
-        for (roomID, value) in zip(rereadIDs, values) { valuesByID[roomID] = value }
-        valuesByID = valuesByID.filter { liveIDs.contains($0.key) }
-        return publication(generation: expectedGeneration)
-    }
-
-    private func publication(generation: UInt64) -> RoomListPublication<Value> {
-        RoomListPublication(
-            generation: generation,
-            entries: roomIDs.compactMap { id in valuesByID[id].map { RoomListEntry(roomID: id, value: $0) } }
-        )
-    }
 
     static func apply(_ updates: [RoomListDiff], to roomIDs: inout [String]) throws -> [String] {
         var reread = [String]()
@@ -121,6 +66,8 @@ actor RoomListController<Value: Sendable> {
         return reread
     }
 }
+
+enum RoomListControllerError: Error, Equatable, Sendable { case invalidDiff }
 
 struct RoomListReadFence<Value> {
     private var sequence: UInt64 = 0

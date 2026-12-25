@@ -162,7 +162,6 @@ final class Router: RouterOpening {
     static func chatRestoreHold(for entry: PersonalChatRestoreEntry) -> Duration {
         switch entry {
         case .launch: .seconds(3)
-        case .chatsTap: .seconds(1)
         }
     }
 
