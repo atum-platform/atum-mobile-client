@@ -23,6 +23,7 @@ from pathlib import Path
 import json
 import re
 import shutil
+import sys
 import tempfile
 import unicodedata
 import unittest
@@ -439,7 +440,7 @@ class AppReviewBundleVerifierSelfTests(unittest.TestCase):
                     shutil.copytree(resources, Path(tmp) / bundle / f"AtumDesign_{target}.bundle")
             self.assertEqual(self.verifier.scan(app), ([], {"ours": {}, "frameworks": {}}))
 
-    @unittest.skipUnless(shutil.which("plutil"), "plutil requires macOS")
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("plutil"), "plutil requires macOS")
     def test_utf16_openstep_strings_file_is_scanned_and_corrupt_fails_closed(self):
         with tempfile.TemporaryDirectory(prefix="app-review-strings-") as tmp:
             app = Path(tmp) / "AtumMobile.app"

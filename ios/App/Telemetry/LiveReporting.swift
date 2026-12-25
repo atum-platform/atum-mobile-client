@@ -90,7 +90,7 @@ final class LiveReporting {
     private var uploadSession: URLSession?
     /// Serializes a deferred launch purge against a later opt-in in the same
     /// process so `DiagnosticCacheStore.purgeAll` can never race `prepare`.
-    private let purgeGate = OSAllocatedUnfairLock<Bool>(initialState: false)
+    private let purgePending = OSAllocatedUnfairLock(initialState: false)
 
     init(bundle: Bundle = .main, defaults: UserDefaults = .standard) {
         configuration = LiveReportingConfiguration(bundle: bundle)
@@ -129,20 +129,24 @@ final class LiveReporting {
     private func applyCrashRun(_ action: DiagnosticRunPolicy.Action) {
         switch action {
         case .start:
-            purgeGate.withLock { $0 = true }
+            // An immediate opt-in must finish a pending purge before Sentry reads its cache.
+            Self.purgeIfPending(purgePending)
             startCrashReports()
         case .stop:
             stopCrashReports()
         case .purge:
-            let gate = purgeGate
-            let caches = URL.cachesDirectory
-            Task.detached(priority: .utility) {
-                gate.withLock { cancelled in
-                    guard !cancelled else { return }
-                    DiagnosticCacheStore.purgeAll(caches: caches)
-                }
-            }
+            purgePending.withLock { $0 = true }
+            let pending = purgePending
+            Task.detached(priority: .utility) { Self.purgeIfPending(pending) }
         case .none: break
+        }
+    }
+
+    private nonisolated static func purgeIfPending(_ pending: OSAllocatedUnfairLock<Bool>) {
+        pending.withLock { needed in
+            guard needed else { return }
+            DiagnosticCacheStore.purgeAll(caches: .cachesDirectory)
+            needed = false
         }
     }
 

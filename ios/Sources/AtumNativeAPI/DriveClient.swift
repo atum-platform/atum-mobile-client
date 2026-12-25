@@ -1153,7 +1153,8 @@ public extension DriveWriting {
     }
 
     /// Bounded settlement polling shared by non-upload operations and upload
-    /// finalization, honoring server `retryAfterSeconds`.
+    /// finalization. Preserve the fixed poll budget and pass the server's
+    /// retry hint to the caller when that budget is exhausted.
     private func pollSettlement<Result>(
         isCurrent: @escaping NativeDispatchGate,
         step: () async throws -> SettlementStep<Result>
@@ -1169,25 +1170,12 @@ public extension DriveWriting {
                 guard attempt + 1 < settlementPollAttempts else {
                     throw DriveWriteFailure.settlementPending(retryAfter: lastRetryAfter)
                 }
-                if !immediate {
-                    let delay = settlementDelayNanoseconds(retryAfterSeconds: retryAfterSeconds)
-                    if delay > 0 {
-                        try await Task.sleep(nanoseconds: delay)
-                    }
+                if !immediate, settlementPollDelayNanoseconds > 0 {
+                    try await Task.sleep(nanoseconds: settlementPollDelayNanoseconds)
                 }
             }
         }
         throw DriveWriteFailure.settlementPending(retryAfter: lastRetryAfter)
-    }
-
-    private func settlementDelayNanoseconds(retryAfterSeconds: Int?) -> UInt64 {
-        guard settlementPollDelayNanoseconds > 0 else { return 0 }
-        guard settlementPollDelayNanoseconds >= 10_000_000,
-              let retryAfterSeconds, retryAfterSeconds > 0 else {
-            return settlementPollDelayNanoseconds
-        }
-        let serverNanos = UInt64(min(retryAfterSeconds, 5)) * 1_000_000_000
-        return max(settlementPollDelayNanoseconds, serverNanos)
     }
 
     private func settleNonUploadOperation(

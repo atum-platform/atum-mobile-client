@@ -37,6 +37,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     @ObservationIgnored private let syncService: SyncService
     @ObservationIgnored private let scenePhases: LiveScenePhaseRelay
     @ObservationIgnored private let sessionIsCurrent: @MainActor () -> Bool
+    @ObservationIgnored private let resetRenewalBackoff: @MainActor () -> Void
     @ObservationIgnored private let refreshDomainReads: @MainActor () -> Void
     @ObservationIgnored private let transportChanged: @MainActor (SessionLifecyclePolicy.SyncState) -> Void
     @ObservationIgnored private let sendQueueWakeScope: @MainActor (_ readsServer: Bool) async -> SendQueueWakeScope
@@ -62,6 +63,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
 
     init(client: Client, syncService: SyncService, scenePhases: LiveScenePhaseRelay = .shared,
          sessionIsCurrent: @escaping @MainActor () -> Bool,
+         resetRenewalBackoff: @escaping @MainActor () -> Void = {},
          refreshDomainReads: @escaping @MainActor () -> Void,
          transportChanged: @escaping @MainActor (SessionLifecyclePolicy.SyncState) -> Void,
          sendQueueWakeScope: @escaping @MainActor (_ readsServer: Bool) async -> SendQueueWakeScope = { _ in .all }) {
@@ -69,6 +71,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
         self.syncService = syncService
         self.scenePhases = scenePhases
         self.sessionIsCurrent = sessionIsCurrent
+        self.resetRenewalBackoff = resetRenewalBackoff
         self.refreshDomainReads = refreshDomainReads
         self.transportChanged = transportChanged
         self.sendQueueWakeScope = sendQueueWakeScope
@@ -176,6 +179,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     }
 
     private func run(_ actions: [SessionLifecyclePolicy.Action]) {
+        if policy.consumeRenewalBackoffReset() { resetRenewalBackoff() }
         for action in actions {
             switch action {
             case .startSync:

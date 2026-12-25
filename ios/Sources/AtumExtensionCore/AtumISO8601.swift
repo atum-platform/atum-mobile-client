@@ -15,7 +15,17 @@ public enum AtumISO8601 {
     public static func parse(_ value: String) -> Date? {
         guard let normalized = validatedRFC3339(value) else { return nil }
         if normalized.contains(".") {
-            return try? fractional.parse(normalized)
+            // Beyond nanoseconds the legacy formatter's result can differ
+            // from simple truncation. Keep that rare wire format compatible.
+            if value.utf8.count > 30 && value.utf8.dropFirst(20).prefix(10).allSatisfy(isASCIIDigit) {
+                let legacy = ISO8601DateFormatter()
+                legacy.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                return legacy.date(from: value)
+            }
+            guard let parsed = try? fractional.parse(normalized) else { return nil }
+            // Match the formatter's Unix-millisecond conversion, including
+            // Date's reference-epoch rounding at non-integral seconds.
+            return Date(timeIntervalSince1970: (parsed.timeIntervalSince1970 * 1_000).rounded() / 1_000)
         }
         return try? whole.parse(normalized)
     }
@@ -25,15 +35,15 @@ public enum AtumISO8601 {
     /// Uses nearest-millisecond integer rounding to avoid IEEE 754 truncation
     /// and match `ISO8601DateFormatter` output identically.
     public static func format(_ date: Date, fractionalSeconds: Bool = true) -> String {
-        guard fractionalSeconds else {
-            return whole.format(date)
-        }
         let interval = date.timeIntervalSince1970
-        guard interval.isFinite else { return fractional.format(date) }
-        let totalMillis = Int64((interval * 1_000).rounded())
+        guard let totalMillis = Int64(exactly: (interval * 1_000).rounded()),
+              totalMillis >= Int64.min + 999 else {
+            return (fractionalSeconds ? fractional : whole).format(date)
+        }
         let wholeSeconds = totalMillis >= 0 ? totalMillis / 1_000 : (totalMillis - 999) / 1_000
         let millis = Int(totalMillis - wholeSeconds * 1_000)
         let base = whole.format(Date(timeIntervalSince1970: Double(wholeSeconds)))
+        guard fractionalSeconds else { return base }
         guard base.hasSuffix("Z") else { return fractional.format(date) }
         return String(base.dropLast()) + String(format: ".%03dZ", millis)
     }
@@ -64,8 +74,8 @@ public enum AtumISO8601 {
 
     /// Strict RFC 3339 grammar and calendar-bounds validation (rejects rolled
     /// calendar dates like `2026-02-29`, hours >= 24, and trailing garbage that
-    /// `Date.ISO8601FormatStyle` otherwise accepts leniently). Normalizes >6
-    /// fractional digits to 6 digits and two-digit `+HH`/`-HH` offsets to
+    /// `Date.ISO8601FormatStyle` otherwise accepts leniently). Truncates
+    /// fractions to milliseconds and normalizes two-digit `+HH`/`-HH` offsets to
     /// `+HH:00`/`-HH:00`.
     private static func validatedRFC3339(_ value: String) -> String? {
         let b = Array(value.utf8)
@@ -122,9 +132,9 @@ public enum AtumISO8601 {
             return nil
         }
 
-        let needsFractionTrim = fracStart.map { fracEnd - $0 > 6 } ?? false
+        let needsFractionTrim = fracStart.map { fracEnd - $0 > 3 } ?? false
         guard needsFractionTrim || appendZeroMinutes else { return value }
-        var out = String(decoding: b[0..<(needsFractionTrim ? fracStart! + 6 : zoneStart)], as: UTF8.self)
+        var out = String(decoding: b[0..<(needsFractionTrim ? fracStart! + 3 : zoneStart)], as: UTF8.self)
         out += String(decoding: b[zoneStart..<n], as: UTF8.self)
         if appendZeroMinutes { out += ":00" }
         return out

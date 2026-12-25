@@ -19,6 +19,10 @@ final class AtumISO8601Tests: XCTestCase {
             "2026-12-25T10:30:45.12Z",
             "2026-12-25T10:30:45.123Z",
             "2026-12-25T10:30:45.123456Z",
+            "2024-02-29T23:59:59.999999Z",
+            "2024-03-01T00:00:00.999999789-05:30",
+            "2024-03-01T00:00:00.123456789101Z",
+            "1969-12-31T23:59:59.999999+07:00",
             "2026-12-25T10:30:45+07:00",
             "2026-12-25T10:30:45-05:30",
             "2026-12-25T10:30:45.750+09:00",
@@ -33,13 +37,8 @@ final class AtumISO8601Tests: XCTestCase {
             let actual = AtumISO8601.parse(raw)
             XCTAssertNotNil(expected, raw)
             XCTAssertNotNil(actual, raw)
-            if let expected, let actual {
-                // ISO8601DateFormatter truncates sub-millisecond digits; AtumISO8601 preserves microsecond precision.
-                XCTAssertEqual(actual.timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 0.001, raw)
-            }
+            XCTAssertEqual(actual, expected, raw)
         }
-        let micro = try XCTUnwrap(AtumISO8601.parse("2026-12-25T10:30:45.123456Z"))
-        XCTAssertEqual(micro.timeIntervalSince1970, 1_798_194_645.123456, accuracy: 0.000_001)
     }
 
     func testParseHandlesNanosecondFractions() {
@@ -85,7 +84,10 @@ final class AtumISO8601Tests: XCTestCase {
 
         XCTAssertEqual(AtumISO8601.format(fracDate, fractionalSeconds: true), legacyFrac.string(from: fracDate))
         XCTAssertEqual(AtumISO8601.format(wholeDate, fractionalSeconds: true), legacyFrac.string(from: wholeDate))
-        XCTAssertEqual(AtumISO8601.format(wholeDate, fractionalSeconds: false), legacyWhole.string(from: wholeDate))
+        for date in [wholeDate, Date(timeIntervalSince1970: -0.0004), wholeDate.addingTimeInterval(0.9999)] {
+            XCTAssertEqual(AtumISO8601.format(date, fractionalSeconds: false), legacyWhole.string(from: date))
+            XCTAssertEqual(AtumISO8601.format(date), legacyFrac.string(from: date))
+        }
         // Verify nearest-millisecond rounding avoids IEEE 754 float truncation.
         let oneMillis = Date(timeIntervalSince1970: 1_795_999_999.001)
         let oddMillis = Date(timeIntervalSince1970: 1_795_999_999.123)

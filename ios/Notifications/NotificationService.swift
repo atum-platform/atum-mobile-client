@@ -80,7 +80,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             return active
         }
         deliveries.forEach { $0.expire(onDelivery: { Self.log(.systemExpiry) }) }
-        Task { await MatrixNotificationFetcher.shared.dropWarmClient() }
+        // Expiring each delivery cancels its own fetch. A global asynchronous
+        // pause here could instead stop the next push on a reused instance.
     }
 
     private static let logger = Logger(subsystem: "com.atum.mobile.notifications", category: "rich-push")

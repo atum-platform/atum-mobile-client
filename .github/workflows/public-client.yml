@@ -60,6 +60,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Parse native project
         run: plutil -lint ios/AtumMobile.xcodeproj/project.pbxproj
+      - name: Verify OpenStep strings with Apple plutil
+        run: python3 -m unittest discover -s tests -p test_app_review_hygiene.py -k test_utf16_openstep_strings_file
       - name: Select a standard hosted iPhone simulator
         run: |
           set -euo pipefail

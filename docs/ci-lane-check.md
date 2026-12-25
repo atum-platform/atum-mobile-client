@@ -55,6 +55,22 @@ gh workflow run lane-check.yml --ref wip/widgets-foundation \
 Regenerate `ios/AtumMobile.xcodeproj` from `ios/project.yml` with XcodeGen
 2.46.0 (`cd ios && xcodegen generate`).
 
+## Pull request coverage
+
+The public client job runs portable checks on Linux. The OpenStep strings
+test needs Apple's `plutil`, so the macOS app job runs it before building
+`AtumMobileStateTests`. That shared scheme hosts `AtumMobileTests` in the
+app. The RC3 test runs separately with its loopback fixture. UI shards use
+the `AtumMobile` scheme's single archived Products directory.
+
+For lifecycle changes, include `ChatActionsSDKTests` and the notification
+extension tests. Check that a foreground trip resets only transient retry
+delays, a cancelled push cannot pause its successor, and queue cleanup
+finishes before a new SDK client starts. Package tests cover wire timestamp
+precision, deferred voice cleanup and backup exclusion after cache removal.
+Device memory pressure and actual simulator test counts require runtime
+checks.
+
 ## What stays on the build Mac
 
 - TestFlight archive and upload. These need the signing certificate and the

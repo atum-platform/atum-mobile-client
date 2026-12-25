@@ -16,14 +16,22 @@ public actor NotificationFetchGate {
 
     package var waitingCount: Int { waiters.count }
     package var isBusy: Bool { busy }
-    public var hasWaiters: Bool { !waiters.isEmpty }
-    public var isIdle: Bool { !busy && waiters.isEmpty }
-
-    public func run<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
+    /// Hold the slot through cleanup. A separate idle check can race a new
+    /// arrival, or miss the last waiter cancelling during handoff.
+    public func run<T: Sendable>(onDrain: @Sendable () async -> Void = {},
+                                 _ body: @Sendable () async throws -> T) async throws -> T {
         try await acquire()
         defer { release() }
-        try Task.checkCancellation()
-        return try await body()
+        do {
+            try Task.checkCancellation()
+            let value = try await body()
+            if waiters.isEmpty || Task.isCancelled { await onDrain() }
+            return value
+        } catch {
+            // Never pass a failed or expired client's state to the next holder.
+            await onDrain()
+            throw error
+        }
     }
 
     private func acquire() async throws {

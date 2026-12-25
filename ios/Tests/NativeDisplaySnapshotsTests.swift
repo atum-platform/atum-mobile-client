@@ -285,6 +285,12 @@ final class NativeDisplaySnapshotsTests: XCTestCase {
         XCTAssertEqual(try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
         XCTAssertEqual(store.directoryPreparationCount, 5)
 
+        // A previously uncached child can recreate all its parents without a write error.
+        try FileManager.default.removeItem(at: root)
+        store.setPlace(.init(value: .cloud, observedAt: date), for: row.identity, in: generation)
+        XCTAssertEqual(store.place(for: row.identity, in: generation)?.value, .cloud)
+        XCTAssertEqual(try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+
         // retire(clear: true) invalidates the cache so the next scope recreates root cleanly.
         store.retire(clear: true)
         let next = store.activate(scope)

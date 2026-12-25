@@ -184,6 +184,13 @@ enum CommunicationNotification {
 
     // MARK: Deadlines
 
+    private struct DeadlineState<T: Sendable>: Sendable {
+        var continuation: CheckedContinuation<T?, Never>?
+        var work: Task<Void, Never>?
+        var timeout: Task<Void, Never>?
+        var finished = false
+    }
+
     /// The operation's value, or nil once `seconds` pass. Cancels the timeout
     /// sleep task immediately on early completion, and returns immediately at
     /// the deadline even if an SDK/Intents call ignores cancellation.
@@ -195,13 +202,7 @@ enum CommunicationNotification {
     static func firstOf<T: Sendable>(seconds: Double,
                                      sleep: @escaping @Sendable (Double) async throws -> Void,
                                      _ operation: @escaping @Sendable () async throws -> T) async -> T? {
-        struct State: Sendable {
-            var continuation: CheckedContinuation<T?, Never>?
-            var work: Task<Void, Never>?
-            var timeout: Task<Void, Never>?
-            var finished = false
-        }
-        let state = OSAllocatedUnfairLock(initialState: State())
+        let state = OSAllocatedUnfairLock(initialState: DeadlineState<T>())
         @Sendable func complete(_ value: T?) {
             let (continuation, work, timeout) = state.withLock { s
                 -> (CheckedContinuation<T?, Never>?, Task<Void, Never>?, Task<Void, Never>?) in

@@ -14,6 +14,9 @@ actor MatrixNotificationFetcher {
     static let shared = MatrixNotificationFetcher()
     private let gate = NotificationFetchGate(maxWaiters: 4)
     private var warmClient: WarmClient?
+    private var activeFetch: UUID?
+    private var pausing: Task<Void, Never>?
+    private weak var previousClient: Client?
 
     private struct WarmClient {
         let generation: UUID
@@ -25,27 +28,26 @@ actor MatrixNotificationFetcher {
     func fetch(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws
         -> (notification: FetchedNotification, captureID: UUID?) {
         do {
-            return try await gate.run {
+            return try await gate.run(onDrain: { await self.dropWarmClient() }) {
                 try await self.fetchOnce(roomID: roomID, eventID: eventID, copy: copy)
             }
         } catch is NotificationFetchGate.Full {
             throw NotificationFallbackReason.fetchBusy
-        } catch {
-            await dropWarmClientIfIdle()
-            throw error
         }
     }
 
-    /// Releases any warm client immediately (for OS expiry or idle drain).
-    func dropWarmClient() async {
+    private func dropWarmClient(for fetch: UUID? = nil) async {
+        if let fetch, activeFetch != fetch { return }
+        if let pausing { await pausing.value; return }
         guard let warm = warmClient else { return }
         warmClient = nil
-        try? await warm.client.pause()
-    }
-
-    private func dropWarmClientIfIdle() async {
-        guard await gate.isIdle else { return }
-        await dropWarmClient()
+        previousClient = warm.client
+        // Pause outside the cancelled delivery task. Keep the gate occupied
+        // until this completes, including when expiry interrupts an SDK call.
+        let pause = Task { _ = try? await warm.client.pause() }
+        pausing = pause
+        await pause.value
+        pausing = nil
     }
 
     /// One retry and ten-second requests: a waking radio or a slow homeserver
@@ -59,6 +61,18 @@ actor MatrixNotificationFetcher {
         encryptionSyncPollTimeout: 2, encryptionSyncNetworkTimeout: 6)
 
     private func fetchOnce(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws
+        -> (notification: FetchedNotification, captureID: UUID?) {
+        let id = UUID()
+        activeFetch = id
+        defer { activeFetch = nil }
+        return try await withTaskCancellationHandler {
+            try await resolve(roomID: roomID, eventID: eventID, copy: copy)
+        } onCancel: {
+            Task { await self.dropWarmClient(for: id) }
+        }
+    }
+
+    private func resolve(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws
         -> (notification: FetchedNotification, captureID: UUID?) {
         try Task.checkCancellation()
         let reader = try MatrixSessionReader.notificationReader()
@@ -122,9 +136,6 @@ actor MatrixNotificationFetcher {
             )
             try delegate.requireCurrent()
             try Task.checkCancellation()
-            if await !gate.hasWaiters {
-                await dropWarmClient()
-            }
             return (FetchedNotification(result: result, face: face),
                     Self.queuedCaptureID(status, result: result, eventID: eventID))
         } catch {
@@ -144,6 +155,9 @@ actor MatrixNotificationFetcher {
             // Always drop and pause any previous client before building a new one (1 client max).
             await dropWarmClient()
         }
+        try Task.checkCancellation()
+        // A timed-out SDK thumbnail may still own the previous client.
+        guard previousClient == nil else { throw NotificationFallbackReason.fetchBusy }
         let paths: MatrixStorePaths
         do { paths = try MatrixStoreDirectory().requireExisting(generation: ticket.generation) }
         catch let error as MatrixStoreFailure { throw error }
@@ -184,6 +198,7 @@ actor MatrixNotificationFetcher {
                   let curve = await client.encryption().curve25519Key(),
                   let ed = await client.encryption().ed25519Key() else { throw FetchFailure.unavailable }
             try ticket.verifyDeviceKeys(curve25519: curve, ed25519: ed)
+            try Task.checkCancellation()
             warmClient = WarmClient(generation: ticket.generation,
                                     accessToken: ticket.session.accessToken,
                                     client: client,

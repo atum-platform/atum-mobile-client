@@ -409,6 +409,13 @@ public final class NativeDisplaySnapshots {
         let needsCreate = !preparedDirectories.contains(key)
         let needsExclude = excludeFromBackup && !excludedFromBackupDirectories.contains(key)
         guard needsCreate || needsExclude else { return }
+        // Creating a new child with intermediate directories would silently
+        // recreate a deleted root without its backup exclusion.
+        if needsCreate, !excludeFromBackup, let root, !FileManager.default.fileExists(atPath: root.path) {
+            preparedDirectories.removeAll()
+            excludedFromBackupDirectories.removeAll()
+            try prepareDirectory(root, excludeFromBackup: true)
+        }
         directoryPreparationCount += 1
         if needsCreate {
             #if os(iOS)

@@ -66,13 +66,15 @@ final class VoiceNoteFormatTests: XCTestCase {
 
     func testLaunchRemovesOnlyVoiceNoteStaging() throws {
         let staged = try VoiceNoteFile(extension: "caf")
-        let adjacent = staged.url.deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(UUID().uuidString)
+        let stale = VoiceNoteFile.stagingRoot.appendingPathComponent(UUID().uuidString)
+        try Data([0]).write(to: stale)
+        let adjacent = VoiceNoteFile.stagingRoot.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: adjacent) }
         try Data([1]).write(to: staged.url)
         try Data([2]).write(to: adjacent)
         VoiceNoteFile.cleanForLaunch()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.url.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        XCTAssertEqual(try Data(contentsOf: staged.url), Data([1]))
         XCTAssertEqual(try Data(contentsOf: adjacent), Data([2]))
         let next = try VoiceNoteFile(extension: "caf")
         try Data([3]).write(to: next.url)
