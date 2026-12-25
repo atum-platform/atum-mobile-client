@@ -229,7 +229,8 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
     // A successful block has no principal or timestamp. Keep its effect until
     // the next canonical list arrives, including when that read is offline.
     private var confirmedBlocks = [String: Bool]()
-    @ObservationIgnored private var newlyBlockedVisitors = Set<String>()
+    // The blocked section can change while the historical session stays blocked.
+    private var newlyBlockedVisitors = Set<String>()
 
     private func dispatchGate(_ epoch: UInt64) -> NativeDispatchGate {
         { [weak self] in self?.generation == epoch && !Task.isCancelled }

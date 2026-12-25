@@ -309,27 +309,22 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         let api = DeferredThemeAPI()
         store.bind(accountID: "account-1", api: api)
         store.select(companyID: a)
-        var painted: [CompanyWorkspaceThemeColor?] = []
-        var tracking = true
-        func observe() {
-            guard tracking else { return }
+        var previous: CompanyWorkspaceThemeColor?
+        for (index, hex) in ["#112233", "#445566"].enumerated() {
+            let changed = ThemeLockedBox(false)
             let accent = withObservationTracking {
                 store.activeTokens?.light.accent
-            } onChange: {
-                Task { @MainActor in observe() }
-            }
-            painted.append(accent)
-        }
-        observe()
-        defer { tracking = false }
-        for (index, hex) in ["#112233", "#445566"].enumerated() {
+            } onChange: { changed.mutate { $0 = true } }
+            XCTAssertEqual(accent, previous)
             let read = try XCTUnwrap(store.scheduleRefresh())
             await api.waitForCalls(index + 1)
+            XCTAssertFalse(changed.value, "The current theme must stay visible during refresh")
             try api.answer(a, with: .success(view(a, accent: hex)))
             await read.value
-            await Task.yield()
+            XCTAssertTrue(changed.value)
+            previous = Self.color(hex)
+            XCTAssertEqual(store.activeTokens?.light.accent, previous)
         }
-        XCTAssertEqual(painted, [nil, Self.color("#112233"), Self.color("#445566")])
         let stale = try XCTUnwrap(store.scheduleRefresh())
         await api.waitForCalls(3)
         store.bind(accountID: "account-1", api: DeferredThemeAPI())
