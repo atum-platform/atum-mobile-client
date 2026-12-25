@@ -396,9 +396,7 @@ struct ScriptedChatHost: View {
                                         faceKey: scriptedModelFaceKey,
                                         bootstrapStore: scriptedModelBox.store,
                                         agentPrincipal: scriptedModelBox.models.agentPrincipal,
-                                        makeBootstrapBudget: Self.pickerReads.contains("slow-offer")
-                                            ? { PhoneModelPickerRead(sourceLimit: .seconds(25), overallLimit: .seconds(30)) }
-                                            : nil
+                                        makeBootstrapBudget: Self.scriptedBootstrapBudget
                                     ) : nil,
                                 assistantPresentation: script.context.kind == .assistant
                                     ? AssistantPresentationActions(
@@ -962,6 +960,11 @@ struct ScriptedChatHost: View {
 
     private static var allowsScriptedWork: Bool {
         !(workDemo == nil && scriptedConnectionsDemo == "work")
+    }
+
+    private static var scriptedBootstrapBudget: (@MainActor () -> PhoneModelPickerRead)? {
+        guard pickerReads.contains("slow-offer") else { return nil }
+        return { PhoneModelPickerRead(sourceLimit: .seconds(25), overallLimit: .seconds(30)) }
     }
 
     @MainActor private var makeScriptedWork: (@MainActor () -> PhoneModelPickerWorkSelection?)? {
