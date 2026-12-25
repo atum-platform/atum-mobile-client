@@ -1,27 +1,15 @@
 #!/usr/bin/env python3
-"""Project immutable contract-a resource fixtures into the P2-only package.
+"""Shared projection library for immutable frozen provider contract packs.
 
 The full pack digest uses the provider's length-prefixed algorithm at
 7759bc63:spec/_tools/contract_pack.py. This is provenance, not a schema engine.
 """
-import argparse
 import hashlib
 import json
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-PACK = ROOT / "docs/contracts/provider/mobile-native-api/v1"
-OUTPUT = ROOT / "ios/Tests/Fixtures/provider-native-v1"
-MESSAGES = frozenset({
-    "agents.response", "wallet.response", "wallet.history.response",
-    "alias.lookup.response", "alias.current.response", "alias.check.response",
-    "alias.claim.request", "alias.claim.response", "error.response",
-})
 
-
-def generate(pack=None, messages=None, machines=frozenset()):
-    pack = PACK if pack is None else pack
-    messages = MESSAGES if messages is None else messages
+def generate(pack, messages, machines=frozenset()):
     contract = json.loads((pack / "contract.json").read_bytes())
     files = contract["pack_files"]
     if files != sorted(set(files)):
@@ -71,11 +59,3 @@ def write_or_check(output, destination, check):
         for name, body in output.items():
             (destination / name).write_bytes(body)
         print("Generated selected native fixtures from frozen provider pack")
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true")
-    args = parser.parse_args()
-    output = generate()
-    write_or_check(output, OUTPUT, args.check)

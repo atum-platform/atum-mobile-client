@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 public enum GlobalChatSearchScope: Hashable, Sendable {
     case plain, deviceOnly
@@ -466,6 +467,7 @@ public enum ChatHistorySearch {
     @MainActor
     public static func find(eventID: String, snapshot: @MainActor () -> Snapshot,
                             timelineGeneration: (@MainActor () -> UInt64)? = nil,
+                            projectionChanges: (@MainActor () -> AsyncStream<Void>)? = nil,
                             loadPage: @MainActor () async -> Page,
                             placeMatch: @MainActor (RoutedMatch) async throws -> Bool = { _ in true }) async -> Progress {
         var replacedGeneration: UInt64?
@@ -481,11 +483,23 @@ public enum ChatHistorySearch {
             // Share the wait budget across reattachments in this walk.
             let deadline = ContinuousClock.now + projectionWaitRemaining
             defer { projectionWaitRemaining = max(.zero, ContinuousClock.now.duration(to: deadline)) }
+            if let projectionChanges {
+                return await waitOnProjectionStream(
+                    projectionChanges(),
+                    until: deadline,
+                    isPending: projectionIsPending
+                )
+            }
             while projectionIsPending() {
                 let now = ContinuousClock.now
                 guard now < deadline else { return .failed }
-                do { try await Task.sleep(until: min(now + .milliseconds(100), deadline), clock: .continuous) }
-                catch { return .cancelled }
+                if let phase = await waitForObservedProjectionChange(
+                    until: deadline,
+                    fallbackDeadline: min(now + .milliseconds(100), deadline),
+                    isPending: projectionIsPending
+                ) {
+                    return phase
+                }
             }
             return nil
         }
@@ -540,6 +554,88 @@ public enum ChatHistorySearch {
                              }
                              return page
                          })
+    }
+
+    @MainActor
+    private static func waitOnProjectionStream(
+        _ stream: AsyncStream<Void>,
+        until deadline: ContinuousClock.Instant,
+        isPending: @MainActor () -> Bool
+    ) async -> Phase? {
+        guard isPending() else { return nil }
+        let (signal, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let forwarder = Task { @MainActor in
+            for await _ in stream {
+                continuation.yield(())
+            }
+        }
+        let timer = Task {
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            continuation.finish()
+        }
+        defer {
+            forwarder.cancel()
+            timer.cancel()
+            continuation.finish()
+        }
+        return await withTaskCancellationHandler {
+            var iterator = signal.makeAsyncIterator()
+            while isPending() {
+                if Task.isCancelled { return .cancelled }
+                if ContinuousClock.now >= deadline { return .failed }
+                guard await iterator.next() != nil else {
+                    if Task.isCancelled { return .cancelled }
+                    return isPending() ? .failed : nil
+                }
+            }
+            return nil
+        } onCancel: {
+            continuation.finish()
+        }
+    }
+
+    @MainActor
+    private static func waitForObservedProjectionChange(
+        until deadline: ContinuousClock.Instant,
+        fallbackDeadline: ContinuousClock.Instant,
+        isPending: @MainActor () -> Bool
+    ) async -> Phase? {
+        if #available(macOS 14.0, iOS 17.0, *) {
+            let (signal, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let stillPending = withObservationTracking {
+                isPending()
+            } onChange: {
+                continuation.yield(())
+                continuation.finish()
+            }
+            guard stillPending else {
+                continuation.finish()
+                return nil
+            }
+            let timer = Task {
+                do { try await Task.sleep(until: fallbackDeadline, clock: .continuous) }
+                catch { return }
+                continuation.finish()
+            }
+            defer {
+                timer.cancel()
+                continuation.finish()
+            }
+            await withTaskCancellationHandler {
+                var iterator = signal.makeAsyncIterator()
+                _ = await iterator.next()
+            } onCancel: {
+                continuation.finish()
+            }
+            if Task.isCancelled { return .cancelled }
+            if ContinuousClock.now >= deadline && isPending() { return .failed }
+            return nil
+        } else {
+            do { try await Task.sleep(until: fallbackDeadline, clock: .continuous) }
+            catch { return .cancelled }
+            return nil
+        }
     }
 
     @MainActor

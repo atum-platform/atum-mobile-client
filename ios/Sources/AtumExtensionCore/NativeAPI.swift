@@ -187,13 +187,7 @@ public struct NativeTimestamp: Decodable, Hashable, Sendable {
             pattern: "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?(Z|[+-][0-9]{2}(:[0-9]{2})?)")
     }
     /// Preserve the wire value; date conversion is presentation, not identity.
-    public var date: Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: rawValue) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: rawValue)
-    }
+    public var date: Date? { AtumISO8601.parse(rawValue) }
 }
 
 /// Formats with Foundation's `FormatStyle`, which reuses its ICU formatter per

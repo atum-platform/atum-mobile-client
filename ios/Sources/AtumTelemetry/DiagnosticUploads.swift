@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // Opt-out has three parts, kept deliberately simple (review round 3):
 // 1. Egress is gated when each request starts, by a URLProtocol in the
@@ -15,38 +16,32 @@ import Foundation
 /// configured before Sentry starts. With no gate, or with a revoked one,
 /// requests to the Sentry host fail.
 public enum DiagnosticEgress {
-    private final class State: @unchecked Sendable {
-        let lock = NSLock()
+    private struct State: @unchecked Sendable {
         var host: String?
         var gate: DiagnosticReportingGate?
         var forwarding: URLSession?
     }
 
-    private static let state = State()
+    private static let state = OSAllocatedUnfairLock(initialState: State())
 
     /// Gates the DSN's host with `gate`. Call before creating `makeSession()`.
     public static func configure(dsn: String, gate: DiagnosticReportingGate) {
         let host = URLComponents(string: dsn)?.host?.lowercased()
-        state.lock.lock()
-        state.host = host
-        state.gate = gate
-        state.lock.unlock()
+        state.withLock {
+            $0.host = host
+            $0.gate = gate
+        }
     }
 
     /// Whether `url` is the gated Sentry host.
     static func handles(_ url: URL?) -> Bool {
         guard let host = url?.host?.lowercased() else { return false }
-        state.lock.lock()
-        defer { state.lock.unlock() }
-        return state.host == host
+        return state.withLock { $0.host == host }
     }
 
     /// Whether a request may leave the phone now.
     static var isOpen: Bool {
-        state.lock.lock()
-        let gate = state.gate
-        state.lock.unlock()
-        return gate?.isAllowed == true
+        state.withLock { $0.gate }?.isAllowed == true
     }
 
     /// The session handed to Sentry (`Options.urlSession`): ephemeral, with
@@ -61,18 +56,16 @@ public enum DiagnosticEgress {
     /// The inner session that carries allowed requests. It does not include
     /// the egress protocol. Tests replace its configuration.
     static var forwardingSession: URLSession {
-        state.lock.lock()
-        defer { state.lock.unlock() }
-        if let session = state.forwarding { return session }
-        let session = URLSession(configuration: ephemeralConfiguration())
-        state.forwarding = session
-        return session
+        state.withLock { box in
+            if let session = box.forwarding { return session }
+            let session = URLSession(configuration: ephemeralConfiguration())
+            box.forwarding = session
+            return session
+        }
     }
 
     static func setForwardingConfiguration(_ configuration: URLSessionConfiguration?) {
-        state.lock.lock()
-        state.forwarding = configuration.map { URLSession(configuration: $0) }
-        state.lock.unlock()
+        state.withLock { $0.forwarding = configuration.map { URLSession(configuration: $0) } }
     }
 
     static func ephemeralConfiguration() -> URLSessionConfiguration {
@@ -92,12 +85,15 @@ public enum DiagnosticEgress {
 /// relays the response, data and error. Client callbacks run on the thread
 /// that started loading, as URLProtocol requires.
 public final class DiagnosticEgressProtocol: URLProtocol, @unchecked Sendable {
-    private let lock = NSLock()
-    private var forwarded: URLSessionDataTask?
-    /// Set by `stopLoading()`. Checked on the loading thread before every
-    /// client callback, so a cancellation (or an already-queued success)
-    /// never reaches a load the system has stopped.
-    private var stopped = false
+    private struct LoadState: @unchecked Sendable {
+        var forwarded: URLSessionDataTask?
+        /// Set by `stopLoading()`. Checked on the loading thread before every
+        /// client callback, so a cancellation (or an already-queued success)
+        /// never reaches a load the system has stopped.
+        var stopped = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: LoadState())
 
     public override class func canInit(with request: URLRequest) -> Bool {
         DiagnosticEgress.handles(request.url)
@@ -134,25 +130,22 @@ public final class DiagnosticEgressProtocol: URLProtocol, @unchecked Sendable {
                 self.client?.urlProtocolDidFinishLoading(self)
             }
         }
-        lock.lock()
-        forwarded = task
-        lock.unlock()
+        state.withLock { $0.forwarded = task }
         task.resume()
     }
 
     public override func stopLoading() {
-        lock.lock()
-        stopped = true
-        let task = forwarded
-        forwarded = nil
-        lock.unlock()
+        let task = state.withLock { box -> URLSessionDataTask? in
+            box.stopped = true
+            let task = box.forwarded
+            box.forwarded = nil
+            return task
+        }
         task?.cancel()
     }
 
     private var isStopped: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return stopped
+        state.withLock { $0.stopped }
     }
 
     static func read(_ stream: InputStream) -> Data {

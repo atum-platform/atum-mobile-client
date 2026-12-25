@@ -32,7 +32,6 @@ SOURCES = [
     ("Math fonts — SIL Open Font License", NOTICES + "MathFonts-OFL.txt"),
     ("Math fonts — GUST Font License", NOTICES + "MathFonts-GUST-FONT-LICENSE.txt"),
     ("Math fonts — LaTeX Project Public License", NOTICES + "MathFonts-LPPL-1.3c.txt"),
-    ("Cormorant Garamond", "ios/Vendor/AtumDesign/fonts/CormorantGaramond-native-OFL.txt"),
 ]
 
 

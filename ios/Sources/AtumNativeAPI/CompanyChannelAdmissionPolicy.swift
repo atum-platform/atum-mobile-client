@@ -183,27 +183,6 @@ public enum CompanyChannelCommandRunner {
     }
 }
 
-// MARK: Reconnect (a removed device loses access)
-
-/// What one authoritative admitted-directory read changes on this phone
-/// (Mattermost: a removed member's channel leaves the sidebar and its open
-/// screen closes; `app/actions/remote/channel.ts` `handleKickFromChannel`).
-public struct CompanyChannelAccessChange: Equatable, Sendable {
-    /// Rooms this phone held for the company that the platform no longer admits it to.
-    public let revokedRoomIDs: Set<String>
-    /// Rooms newly admitted (a join, an add, an accepted invitation).
-    public let admittedRoomIDs: Set<String>
-
-    public static func between(previous: Set<String>, current directory: CompanyAdmittedChannelDirectory)
-        -> CompanyChannelAccessChange {
-        let now = Set(directory.channels.compactMap { snapshot in
-            snapshot.selfAdmission.state == .active ? snapshot.readyRoomID : nil
-        })
-        return CompanyChannelAccessChange(revokedRoomIDs: previous.subtracting(now),
-                                          admittedRoomIDs: now.subtracting(previous))
-    }
-}
-
 // MARK: Browse (Mattermost `browse_channels`)
 
 public enum CompanyChannelBrowseFilter: String, CaseIterable, Sendable {

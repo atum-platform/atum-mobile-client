@@ -1147,6 +1147,37 @@ public extension DriveWriting {
         }
     }
 
+    private enum SettlementStep<Result> {
+        case settled(Result)
+        case retry(retryAfterSeconds: Int?, immediate: Bool = false)
+    }
+
+    /// Bounded settlement polling shared by non-upload operations and upload
+    /// finalization. Preserve the fixed poll budget and pass the server's
+    /// retry hint to the caller when that budget is exhausted.
+    private func pollSettlement<Result>(
+        isCurrent: @escaping NativeDispatchGate,
+        step: () async throws -> SettlementStep<Result>
+    ) async throws -> Result {
+        var lastRetryAfter: Int?
+        for attempt in 0..<settlementPollAttempts {
+            guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+            switch try await step() {
+            case let .settled(value):
+                return value
+            case let .retry(retryAfterSeconds, immediate):
+                lastRetryAfter = retryAfterSeconds
+                guard attempt + 1 < settlementPollAttempts else {
+                    throw DriveWriteFailure.settlementPending(retryAfter: lastRetryAfter)
+                }
+                if !immediate, settlementPollDelayNanoseconds > 0 {
+                    try await Task.sleep(nanoseconds: settlementPollDelayNanoseconds)
+                }
+            }
+        }
+        throw DriveWriteFailure.settlementPending(retryAfter: lastRetryAfter)
+    }
+
     private func settleNonUploadOperation(
         initial: DriveWriteOperationDocument,
         operationKey: String,
@@ -1154,52 +1185,46 @@ public extension DriveWriting {
         expectedKind: DriveWriteGrant,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveWriteOperationDocument {
+        enum FetchMode { case initial, read, repost }
         var doc = initial
+        var fetchMode: FetchMode = .initial
         var reposted = false
-        for attempt in 0..<settlementPollAttempts {
+        return try await pollSettlement(isCurrent: isCurrent) {
+            switch fetchMode {
+            case .initial:
+                break
+            case .read:
+                doc = try await readOperation(operationKey: operationKey, isCurrent: isCurrent)
+                guard doc.kind == expectedKind else { throw DriveWriteFailure.invalidResponse }
+            case .repost:
+                doc = try await postOperation(
+                    operationKey: operationKey,
+                    body: repostBody,
+                    expectedKind: expectedKind,
+                    isCurrent: isCurrent
+                )
+            }
             switch doc.state {
             case .committed:
-                return doc
+                return .settled(doc)
             case .conflict:
                 throw DriveWriteFailure.alreadyExists
             case .failed:
                 throw mapOperationFailureReason(doc.reason)
             case .unknown:
-                if doc.sealed {
-                    throw DriveWriteFailure.publicationUnconfirmed
-                }
-                if attempt + 1 >= settlementPollAttempts {
-                    throw DriveWriteFailure.settlementPending(retryAfter: doc.retryAfterSeconds)
-                }
-                if settlementPollDelayNanoseconds > 0 {
-                    try await Task.sleep(nanoseconds: settlementPollDelayNanoseconds)
-                }
-                guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
-                doc = try await readOperation(operationKey: operationKey, isCurrent: isCurrent)
-                guard doc.kind == expectedKind else { throw DriveWriteFailure.invalidResponse }
+                if doc.sealed { throw DriveWriteFailure.publicationUnconfirmed }
+                fetchMode = .read
+                return .retry(retryAfterSeconds: doc.retryAfterSeconds)
             case .pending:
-                if attempt + 1 >= settlementPollAttempts {
-                    throw DriveWriteFailure.settlementPending(retryAfter: doc.retryAfterSeconds)
-                }
                 if doc.resume == "repost", !reposted {
                     reposted = true
-                    doc = try await postOperation(
-                        operationKey: operationKey,
-                        body: repostBody,
-                        expectedKind: expectedKind,
-                        isCurrent: isCurrent
-                    )
-                } else {
-                    if settlementPollDelayNanoseconds > 0 {
-                        try await Task.sleep(nanoseconds: settlementPollDelayNanoseconds)
-                    }
-                    guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
-                    doc = try await readOperation(operationKey: operationKey, isCurrent: isCurrent)
-                    guard doc.kind == expectedKind else { throw DriveWriteFailure.invalidResponse }
+                    fetchMode = .repost
+                    return .retry(retryAfterSeconds: doc.retryAfterSeconds, immediate: true)
                 }
+                fetchMode = .read
+                return .retry(retryAfterSeconds: doc.retryAfterSeconds)
             }
         }
-        throw DriveWriteFailure.settlementPending(retryAfter: doc.retryAfterSeconds)
     }
 
     private func settleUploadOperation(
@@ -1214,9 +1239,7 @@ public extension DriveWriting {
         transferURL: URL,
         isCurrent: @escaping NativeDispatchGate
     ) async throws -> DriveUploadReceipt {
-        var lastRetryAfter: Int?
-        for attempt in 0..<settlementPollAttempts {
-            guard !Task.isCancelled, isCurrent() else { throw DriveWriteFailure.cancelled }
+        try await pollSettlement(isCurrent: isCurrent) {
             let doc = try await readOperation(operationKey: operationKey, isCurrent: isCurrent)
             guard doc.operationKey == operationKey, doc.kind == .upload else {
                 throw DriveWriteFailure.invalidResponse
@@ -1232,17 +1255,10 @@ public extension DriveWriting {
                 checksum: checksum,
                 transferURL: transferURL
             ) {
-                return committed
+                return .settled(committed)
             }
-            lastRetryAfter = doc.retryAfterSeconds
-            if attempt + 1 >= settlementPollAttempts {
-                throw DriveWriteFailure.settlementPending(retryAfter: lastRetryAfter)
-            }
-            if settlementPollDelayNanoseconds > 0 {
-                try await Task.sleep(nanoseconds: settlementPollDelayNanoseconds)
-            }
+            return .retry(retryAfterSeconds: doc.retryAfterSeconds)
         }
-        throw DriveWriteFailure.settlementPending(retryAfter: lastRetryAfter)
     }
 
     private func verifyOrThrowTerminalUpload(
@@ -1684,21 +1700,7 @@ private struct GraphItem: Decodable {
     }
 
     private static func date(_ value: String) -> Date? {
-        let precise = ISO8601DateFormatter()
-        precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let parsed = precise.date(from: value) { return parsed }
-        if let dot = value.firstIndex(of: ".") {
-            let suffix = value[dot...]
-            if let zone = suffix.firstIndex(where: { $0 == "Z" || $0 == "+" || $0 == "-" }) {
-                let fraction = value[value.index(after: dot)..<zone]
-                if fraction.count > 6 {
-                    let shortened = String(value[..<value.index(after: dot)])
-                        + String(fraction.prefix(6)) + String(value[zone...])
-                    if let parsed = precise.date(from: shortened) { return parsed }
-                }
-            }
-        }
-        return ISO8601DateFormatter().date(from: value)
+        AtumISO8601.parse(value)
     }
 }
 

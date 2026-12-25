@@ -251,17 +251,6 @@ final class CompanyChannelAdmissionTests: XCTestCase {
 
     // MARK: Reconnect
 
-    func testARemovedDeviceLosesTheRoomOnTheNextAuthoritativeRead() throws {
-        let kept = F.snapshot(channel: F.channel(id: F.general, name: "general", visibility: "public",
-                                                 systemKey: "default"),
-                              room: #"{"state":"ready","roomId":"!general:example.test"}"#)
-        let directory = try NativeAPI.decode(CompanyAdmittedChannelDirectory.self, from: F.directory([kept]))
-        let change = CompanyChannelAccessChange.between(previous: ["!general:example.test", "!design:example.test"],
-                                                        current: directory)
-        XCTAssertEqual(change.revokedRoomIDs, ["!design:example.test"])
-        XCTAssertTrue(change.admittedRoomIDs.isEmpty)
-    }
-
     func testTheAdmittedDirectoryReplacesTheCompanysChannelClaims() throws {
         var rooms = CompanyRoomDirectory()
         let company = try NativeID(F.company)

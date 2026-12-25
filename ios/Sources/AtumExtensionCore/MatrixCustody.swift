@@ -109,7 +109,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         let envelope = MatrixCustodyRecord.Envelope(version: 1, installationID: installation.id, generation: generation,
             issuer: grant.identity.issuer, subject: grant.identity.subject, session: session,
             passphrase: passphrase, phase: .prepared, deviceKeys: nil,
-            refreshAttempt: nil)
+            refreshAttempt: nil, cachedMASMetadata: .init(validating: metadata))
         try persist(envelope, replacing: false)
         return MatrixCustodyTicket(envelope: envelope)
     }
@@ -152,7 +152,8 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             expiresAt: Date(timeIntervalSince1970: 0))
         let envelope = MatrixCustodyRecord.Envelope(version: 1, installationID: installation.id, generation: generation,
             issuer: metadata.issuer, subject: subject, session: session, passphrase: passphrase,
-            phase: .prepared, deviceKeys: nil, sdkOAuth: true, sdkRevocationEndpoint: metadata.revocationEndpoint)
+            phase: .prepared, deviceKeys: nil, sdkOAuth: true, sdkRevocationEndpoint: metadata.revocationEndpoint,
+            cachedMASMetadata: .init(validating: metadata))
         try persist(envelope, replacing: false)
         return MatrixCustodyTicket(envelope: envelope)
     }
@@ -246,7 +247,8 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         let envelope = MatrixCustodyRecord.Envelope(version: old.version, installationID: old.installationID,
             generation: old.generation, issuer: old.issuer, subject: old.subject, session: verified,
             passphrase: old.passphrase, phase: .prepared, deviceKeys: nil, sdkOAuth: true,
-            sdkRevocationEndpoint: old.sdkRevocationEndpoint)
+            sdkRevocationEndpoint: old.sdkRevocationEndpoint,
+            cachedMASMetadata: old.cachedMASMetadata ?? .init(validating: metadata))
         try persist(envelope, replacing: true)
         return MatrixCustodyTicket(envelope: envelope)
     }
@@ -407,7 +409,8 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         let ready = MatrixCustodyRecord.Envelope(version: old.version, installationID: old.installationID, generation: old.generation,
             issuer: old.issuer, subject: old.subject, session: old.session, passphrase: old.passphrase,
             phase: .ready, deviceKeys: .init(curve: curve25519, ed: ed25519),
-            refreshAttempt: nil, sdkOAuth: old.sdkOAuth, sdkRevocationEndpoint: old.sdkRevocationEndpoint)
+            refreshAttempt: nil, sdkOAuth: old.sdkOAuth, sdkRevocationEndpoint: old.sdkRevocationEndpoint,
+            cachedMASMetadata: old.cachedMASMetadata ?? .init(validating: metadata))
         try persist(ready, replacing: true, onWrite: onReadyWrite)
         return MatrixCustodyTicket(envelope: ready)
     }
@@ -486,7 +489,8 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
             issuer: current.issuer, subject: current.subject, session: session,
             passphrase: current.passphrase, phase: current.phase,
             deviceKeys: current.deviceKeys, refreshAttempt: record.attempt, refreshRetryAt: record.retryAt,
-            sdkOAuth: current.sdkOAuth, sdkRevocationEndpoint: current.sdkRevocationEndpoint)
+            sdkOAuth: current.sdkOAuth, sdkRevocationEndpoint: current.sdkRevocationEndpoint,
+            cachedMASMetadata: .init(validating: metadata) ?? current.cachedMASMetadata)
         try persist(updated, replacing: true)
     }
     private func persist(_ envelope: MatrixCustodyRecord.Envelope, replacing: Bool,

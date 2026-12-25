@@ -79,6 +79,28 @@ final class ChatActionsSDKTests: XCTestCase {
         await lifecycle.stop()
     }
 
+    func testExpiredForegroundTripResetsRetryOnceWithoutStartingSync() async {
+        let phases = LiveScenePhaseRelay()
+        let client = LifecycleFixtureClient(noHandle: .init())
+        let service = LifecycleFixtureService(noHandle: .init())
+        var resets = 0
+        let lifecycle = SessionLifecycle(client: client, syncService: service, scenePhases: phases,
+            sessionIsCurrent: { false }, resetRenewalBackoff: { resets += 1 },
+            refreshDomainReads: {}, transportChanged: { _ in })
+        lifecycle.start()
+        phases.deliver(.active)
+        XCTAssertEqual(resets, 0)
+        phases.deliver(.background)
+        phases.deliverWillEnterForeground()
+        phases.deliver(.active)
+        XCTAssertEqual(resets, 1)
+        phases.deliver(.background)
+        phases.deliver(.active)
+        XCTAssertEqual(resets, 2)
+        await lifecycle.stop()
+        XCTAssertEqual(service.starts, 0)
+    }
+
     func testQueuedForegroundWorkRechecksTheSessionBeforeCallingMatrix() async {
         enum Scenario: CaseIterable { case current, roomScoped, expired, expiresDuringStart, retired }
         for scenario in Scenario.allCases {

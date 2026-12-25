@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-VENDOR = ROOT / "ios/Vendor/AtumDesign"
+PROVENANCE = ROOT / "ios/Tests/Fixtures/app-icon/atum-app-icon-1024.json"
 CATALOG = ROOT / "ios/App/Assets.xcassets/AppIcon.appiconset"
 
 
@@ -20,13 +20,8 @@ class AppIconTests(unittest.TestCase):
         filename = entries[0]["filename"]
         self.assertEqual(Path(filename).name, filename)
         installed = (CATALOG / filename).read_bytes()
-        resource = "app-icon/atum-app-icon-1024.png"
-        exported = (VENDOR / resource).read_bytes()
-        manifest = json.loads((VENDOR / "manifest.json").read_text())
-        provenance = json.loads((VENDOR / "app-icon/atum-app-icon-1024.json").read_text())
-        self.assertEqual(installed, exported)
+        provenance = json.loads(PROVENANCE.read_text())
         digest = hashlib.sha256(installed).hexdigest()
-        self.assertEqual(digest, manifest["files"][resource])
         self.assertEqual(digest, provenance["resource"]["sha256"])
         self.assertEqual(provenance["source"]["path"], "apps/desktop/assets/icon-mac.svg")
 

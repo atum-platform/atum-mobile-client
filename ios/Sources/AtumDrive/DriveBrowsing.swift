@@ -54,18 +54,18 @@ public enum DriveTimeFormat {
     /// "Up to date · 14:32": when this listing last came from the server.
     public static func syncTime(_ at: Date, now: Date, locale: Locale,
                                 timeZone: TimeZone = .current) -> String {
-        formatter(locale: locale, timeZone: timeZone,
-                  date: sameDay(at, now, timeZone: timeZone) ? .none : .medium,
-                  time: .short).string(from: at)
+        format(at, locale: locale, timeZone: timeZone,
+               date: sameDay(at, now, timeZone: timeZone) ? .omitted : .abbreviated,
+               time: .shortened)
     }
 
     /// A file's modified time as Finder lists it.
     public static func modified(_ at: Date, now: Date, locale: Locale,
                                 timeZone: TimeZone = .current) -> String {
         let today = sameDay(at, now, timeZone: timeZone)
-        return formatter(locale: locale, timeZone: timeZone,
-                         date: today ? .none : .medium,
-                         time: today ? .short : .none).string(from: at)
+        return format(at, locale: locale, timeZone: timeZone,
+                      date: today ? .omitted : .abbreviated,
+                      time: today ? .shortened : .omitted)
     }
 
     private static func sameDay(_ a: Date, _ b: Date, timeZone: TimeZone) -> Bool {
@@ -74,15 +74,12 @@ public enum DriveTimeFormat {
         return calendar.isDate(a, inSameDayAs: b)
     }
 
-    private static func formatter(locale: Locale, timeZone: TimeZone,
-                                  date: DateFormatter.Style,
-                                  time: DateFormatter.Style) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = timeZone
-        formatter.dateStyle = date
-        formatter.timeStyle = time
-        return formatter
+    private static func format(_ date: Date, locale: Locale, timeZone: TimeZone,
+                               date dateStyle: Date.FormatStyle.DateStyle,
+                               time timeStyle: Date.FormatStyle.TimeStyle) -> String {
+        var style = Date.FormatStyle(date: dateStyle, time: timeStyle, locale: locale)
+        style.timeZone = timeZone
+        return date.formatted(style)
     }
 }
 

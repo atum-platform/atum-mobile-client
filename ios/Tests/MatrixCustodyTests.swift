@@ -674,4 +674,171 @@ final class MatrixCustodyTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: crypto.path))
         XCTAssertThrowsError(try directory.requireExisting(generation: UUID()))
     }
+
+    @MainActor func testCachedMASMetadataSkipsDiscoveryAndDecodesLegacyRecordsCleanly() async throws {
+        let (ops, store, marker, dir) = try setup(); defer { try? FileManager.default.removeItem(at: dir) }
+        let ready = try store.commitPrepared(prepared(store, marker), marker: marker,
+                                             curve25519: key, ed25519: key)
+        let metadata = try Self.metadata()
+        XCTAssertEqual(ready.envelope.cachedMASMetadata?.tokenEndpoint, metadata.tokenEndpoint)
+
+        let lockURL = dir.appendingPathComponent("refresh.lock")
+        final class LiveOpsReader: MatrixKeychainReading, @unchecked Sendable {
+            let read: @Sendable ([String: Any]) -> (OSStatus, CFTypeRef?)
+            init(_ read: @escaping @Sendable ([String: Any]) -> (OSStatus, CFTypeRef?)) { self.read = read }
+            func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) { read(query) }
+        }
+        let reader = MatrixSessionReader(clients: try Self.clients(), metadata: metadata,
+                                         operations: LiveOpsReader { query in
+                                             MainActor.assumeIsolated { ops.copy(query) }
+                                         })
+        let scope = "openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:P2-SYNTHETIC"
+        let makeReply: (String) throws -> OIDCRefreshReply = { access in
+            let response = try OIDCTokenResponse.decode(JSONSerialization.data(withJSONObject: [
+                "token_type": "Bearer", "access_token": access,
+                "refresh_token": "rotated-\(access)", "expires_in": 400, "scope": scope]))
+            return OIDCRefreshReply(response: response, jwks: Data())
+        }
+
+        // 1. With cachedMASMetadata present, NSE refresh skips .well-known discovery completely.
+        var discoveryCalls = 0
+        var refreshEndpoints: [URL?] = []
+        let updated = try await MatrixNotificationSession.current(
+            now: { Date(timeIntervalSince1970: 300) },
+            reader: reader,
+            expectedIssuer: metadata.issuer,
+            clients: try Self.clients(),
+            acquireLease: { try MatrixRefreshLease.acquire(at: lockURL) },
+            requireStore: { _ in },
+            makeKeychain: { generation, clients, m in
+                MatrixSessionKeychain(generation: generation, clients: clients, metadata: m,
+                                      operations: ops, refreshLockURL: lockURL)
+            },
+            discoverMetadata: {
+                discoveryCalls += 1
+                return metadata
+            },
+            exchange: { request, _ in
+                refreshEndpoints.append(request.url)
+                return try makeReply("cached-access")
+            }
+        )
+        XCTAssertEqual(updated.session.accessToken, "cached-access")
+        XCTAssertEqual(discoveryCalls, 0, "cached MASMetadata must skip .well-known discovery RTT")
+        XCTAssertEqual(refreshEndpoints, [metadata.tokenEndpoint])
+    }
+
+    @MainActor func testNotificationSessionFallsBackToLiveDiscoveryWhenMissingOrMovedEndpoint() async throws {
+        let (ops, store, marker, dir) = try setup(); defer { try? FileManager.default.removeItem(at: dir) }
+        let ready = try store.commitPrepared(prepared(store, marker), marker: marker,
+                                             curve25519: key, ed25519: key)
+        let metadata = try Self.metadata()
+        let lockURL = dir.appendingPathComponent("refresh.lock")
+        let scope = "openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:P2-SYNTHETIC"
+
+        // Live-view reader backed directly by ops.item so readback after refresh sees the newly persisted record.
+        final class LiveOpsReader: MatrixKeychainReading, @unchecked Sendable {
+            let read: @Sendable ([String: Any]) -> (OSStatus, CFTypeRef?)
+            init(_ read: @escaping @Sendable ([String: Any]) -> (OSStatus, CFTypeRef?)) { self.read = read }
+            func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) { read(query) }
+        }
+        let reader = MatrixSessionReader(clients: try Self.clients(), metadata: metadata,
+                                         operations: LiveOpsReader { query in
+                                             MainActor.assumeIsolated { ops.copy(query) }
+                                         })
+
+        // Case A: Legacy persisted Keychain record without `cachedMASMetadata` decodes cleanly & uses live discovery.
+        var legacyItem = try XCTUnwrap(ops.item)
+        var legacyJSON = try JSONSerialization.jsonObject(
+            with: try XCTUnwrap(legacyItem[kSecValueData as String] as? Data)) as! [String: Any]
+        legacyJSON.removeValue(forKey: "cachedMASMetadata")
+        legacyItem[kSecValueData as String] = try JSONSerialization.data(withJSONObject: legacyJSON)
+        ops.item = legacyItem
+        XCTAssertNil(try reader.loadForRefresh().envelope.cachedMASMetadata)
+
+        var discoveryCalls = 0
+        let refreshedLegacy = try await MatrixNotificationSession.current(
+            now: { Date(timeIntervalSince1970: 300) },
+            reader: reader,
+            expectedIssuer: metadata.issuer,
+            clients: try Self.clients(),
+            acquireLease: { try MatrixRefreshLease.acquire(at: lockURL) },
+            requireStore: { _ in },
+            makeKeychain: { generation, clients, m in
+                MatrixSessionKeychain(generation: generation, clients: clients, metadata: m,
+                                      operations: ops, refreshLockURL: lockURL)
+            },
+            discoverMetadata: {
+                discoveryCalls += 1
+                return metadata
+            },
+            exchange: { _, _ in
+                let response = try OIDCTokenResponse.decode(JSONSerialization.data(withJSONObject: [
+                    "token_type": "Bearer", "access_token": "legacy-refreshed",
+                    "refresh_token": "legacy-refresh-2", "expires_in": 400, "scope": scope]))
+                return OIDCRefreshReply(response: response, jwks: Data())
+            }
+        )
+        XCTAssertEqual(discoveryCalls, 1)
+        XCTAssertEqual(refreshedLegacy.session.accessToken, "legacy-refreshed")
+        XCTAssertEqual(refreshedLegacy.envelope.cachedMASMetadata?.tokenEndpoint, metadata.tokenEndpoint,
+                       "refresh backfills cachedMASMetadata for future pushes")
+
+        // Case B: Cached endpoint returns 404 (moved) -> rolls back spend journal, runs live discovery, succeeds.
+        let movedMetadata = try MASMetadata.decode(JSONSerialization.data(withJSONObject: [
+            "issuer": "https://auth.atum.test/",
+            "authorization_endpoint": "https://auth.atum.test/authorize",
+            "token_endpoint": "https://auth.atum.test/oauth2/token",
+            "jwks_uri": "https://auth.atum.test/keys",
+            "revocation_endpoint": "https://auth.atum.test/revoke",
+            "id_token_signing_alg_values_supported": ["ES256"],
+            "code_challenge_methods_supported": ["S256"],
+        ]), expectedIssuer: "https://auth.atum.test/")
+        var movedDiscoveryCalls = 0
+        var triedEndpoints: [URL?] = []
+        let movedResult = try await MatrixNotificationSession.current(
+            now: { Date(timeIntervalSince1970: 800) },
+            reader: reader,
+            expectedIssuer: metadata.issuer,
+            clients: try Self.clients(),
+            acquireLease: { try MatrixRefreshLease.acquire(at: lockURL) },
+            requireStore: { _ in },
+            makeKeychain: { generation, clients, m in
+                MatrixSessionKeychain(generation: generation, clients: clients, metadata: m,
+                                      operations: ops, refreshLockURL: lockURL)
+            },
+            discoverMetadata: {
+                movedDiscoveryCalls += 1
+                return movedMetadata
+            },
+            exchange: { request, _ in
+                triedEndpoints.append(request.url)
+                if request.url == metadata.tokenEndpoint {
+                    throw OIDCRefreshFailure(.responded, stage: .token, status: 404)
+                }
+                let response = try OIDCTokenResponse.decode(JSONSerialization.data(withJSONObject: [
+                    "token_type": "Bearer", "access_token": "moved-access",
+                    "refresh_token": "moved-refresh", "expires_in": 400, "scope": scope]))
+                return OIDCRefreshReply(response: response, jwks: Data())
+            }
+        )
+        XCTAssertEqual(movedDiscoveryCalls, 1)
+        XCTAssertEqual(triedEndpoints, [metadata.tokenEndpoint, movedMetadata.tokenEndpoint])
+        XCTAssertEqual(movedResult.session.accessToken, "moved-access")
+        XCTAssertEqual(movedResult.envelope.cachedMASMetadata?.tokenEndpoint, movedMetadata.tokenEndpoint)
+
+        // Case C: Invalid cachedMASMetadata (foreign host) is rejected by validation.
+        var badEnvelope = ready.envelope
+        badEnvelope.cachedMASMetadata = MatrixCustodyRecord.CachedMASMetadata(
+            issuer: metadata.issuer,
+            authorizationEndpoint: metadata.authorizationEndpoint,
+            tokenEndpoint: URL(string: "https://evil.test/token")!,
+            jwksURI: metadata.jwksURI,
+            revocationEndpoint: metadata.revocationEndpoint,
+            signingAlgorithms: ["ES256"]
+        )
+        XCTAssertThrowsError(try MatrixCustodyRecord.validate(
+            badEnvelope, issuer: metadata.issuer, clientID: try Self.clients().matrix
+        ))
+    }
 }

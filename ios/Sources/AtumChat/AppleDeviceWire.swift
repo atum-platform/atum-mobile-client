@@ -263,11 +263,7 @@ struct AppleWireFields {
 enum AppleWireTime {
     static func instant(_ text: String) -> Date? {
         guard text.utf8.count <= 40, hasExplicitOffset(text) else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        if let date = formatter.date(from: text) { return date }
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: text)
+        return AtumISO8601.parse(text)
     }
 
     /// UTC with `Z`. A whole second is written without a fraction; any
@@ -275,13 +271,10 @@ enum AppleWireTime {
     /// keeps, so a parsed fractional instant re-encodes without loss.
     static func string(_ date: Date) -> String {
         let millis = (date.timeIntervalSince1970 * 1_000).rounded()
-        let formatter = ISO8601DateFormatter()
-        guard millis.truncatingRemainder(dividingBy: 1_000) != 0 else {
-            formatter.formatOptions = [.withInternetDateTime]
-            return formatter.string(from: Date(timeIntervalSince1970: millis / 1_000))
-        }
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: Date(timeIntervalSince1970: millis / 1_000))
+        return AtumISO8601.format(
+            Date(timeIntervalSince1970: millis / 1_000),
+            fractionalSeconds: millis.truncatingRemainder(dividingBy: 1_000) != 0
+        )
     }
 
     private static func hasExplicitOffset(_ text: String) -> Bool {

@@ -8,7 +8,6 @@ import AtumExtensionCore
 
 final class NotificationService: UNNotificationServiceExtension, @unchecked Sendable {
     private let lock = NSLock()
-    private var expired = false
     private var pending: [UUID: PushDelivery<NotificationSnapshot>] = [:]
 
     override func didReceive(_ request: UNNotificationRequest,
@@ -24,12 +23,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             self?.lock.withLock { _ = self?.pending.removeValue(forKey: id) }
             contentHandler(content.content)
         }
-        let shouldStart = lock.withLock {
-            guard !expired else { return false }
-            pending[id] = delivery
-            return true
-        }
-        guard shouldStart else { delivery.expire(onDelivery: { Self.log(.systemExpiry) }); return }
+        lock.withLock { pending[id] = delivery }
         let copy = Self.copy(bundle: .main)
         #if DEBUG && targetEnvironment(simulator)
         let scripted = Self.scriptedFixture(request.content.userInfo)
@@ -81,10 +75,13 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 
     override func serviceExtensionTimeWillExpire() {
         let deliveries = lock.withLock {
-            expired = true
-            return Array(pending.values)
+            let active = Array(pending.values)
+            pending.removeAll()
+            return active
         }
         deliveries.forEach { $0.expire(onDelivery: { Self.log(.systemExpiry) }) }
+        // Expiring each delivery cancels its own fetch. A global asynchronous
+        // pause here could instead stop the next push on a reused instance.
     }
 
     private static let logger = Logger(subsystem: "com.atum.mobile.notifications", category: "rich-push")

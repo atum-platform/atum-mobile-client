@@ -25,10 +25,11 @@ ROOT = Path(__file__).resolve().parents[1]
 ECLIPSE_ASSET = Path("ios/App/Assets.xcassets/AtumEclipseMark.imageset/eclipse.svg")
 LOCALES = {"en", "vi", "ja", "zh", "zh-Hant"}
 POLICY = Path("scripts/design-ship-policy.json")
-POLICY_FIELDS = {"schemaVersion", "dropKeyPrefixes", "dropKeys", "dropNamespaces", "keepKeys",
+POLICY_FIELDS = {"schemaVersion", "dropFiles", "dropKeyPrefixes", "dropKeys", "dropNamespaces", "keepKeys",
                  "renameKeys", "overrides", "dropJsonEntries"}
 COPY_FILES = {"Localizable.xcstrings", "copy-contract.json", "phone-copy-map.json"}
 REQUIRED = {"atum-kit-tokens.json", "Localizable.xcstrings", "copy-contract.json", "copy-inventory.json", "colors.json", "tokens.json", "glyphs.json", "ATTRIBUTION.md", "fixtures/playground.json", "fixtures/phone.json", "marks/eclipse.json", "marks/atom.json", "marks/proton.json"}
+SHIPPED_REQUIRED = {"atum-kit-tokens.json", "Localizable.xcstrings", "copy-contract.json", "marks/atom.json"}
 
 
 class ImportFailure(Exception):
@@ -66,7 +67,7 @@ def safe_path(path):
     return path
 
 
-def validate(files):
+def validate(files, shipped=False):
     if "manifest.json" not in files:
         raise ImportFailure("Missing manifest.json; regenerate desktop exports")
     manifest = parse_json(files["manifest.json"])
@@ -76,9 +77,10 @@ def validate(files):
     if manifest.get("developmentLanguage") != "vi" or not isinstance(locales, list) or any(not isinstance(locale, str) for locale in locales) or len(locales) != len(LOCALES) or set(locales) != LOCALES:
         raise ImportFailure("Expected Vietnamese development language and all five locales")
     hashes = manifest.get("files")
-    if not isinstance(hashes, dict) or not REQUIRED <= hashes.keys():
+    required = SHIPPED_REQUIRED if shipped else REQUIRED
+    if not isinstance(hashes, dict) or not required <= hashes.keys():
         raise ImportFailure("Incomplete design-export manifest")
-    if not any(path.startswith("fixtures/") for path in hashes) or not any(path.startswith("marks/") for path in hashes):
+    if (not shipped and not any(path.startswith("fixtures/") for path in hashes)) or not any(path.startswith("marks/") for path in hashes):
         raise ImportFailure("Missing fixture or mark resources")
     for path, expected in hashes.items():
         safe_path(path)
@@ -110,8 +112,12 @@ def load_policy(data):
         raise ImportFailure("Unsupported ship policy; expected schema version 1 with every field")
     if json_bytes(policy) != data:
         raise ImportFailure("Ship policy must be canonical sorted JSON (two-space indent, trailing newline)")
-    for field in ("dropKeyPrefixes", "dropKeys", "dropNamespaces", "keepKeys"):
+    for field in ("dropFiles", "dropKeyPrefixes", "dropKeys", "dropNamespaces", "keepKeys"):
         _sorted_unique_strings(policy[field], field)
+    for path in policy["dropFiles"]:
+        safe_path(path)
+        if path == "manifest.json" or path in SHIPPED_REQUIRED:
+            raise ImportFailure(f"Ship policy cannot drop required resource: {path}")
     if any(not prefix.endswith(".") for prefix in policy["dropKeyPrefixes"]):
         raise ImportFailure("Ship policy dropKeyPrefixes must end with '.'")
     if any(namespace.endswith(".") for namespace in policy["dropNamespaces"]):
@@ -134,6 +140,8 @@ def load_policy(data):
         safe_path(path)
         if not path.endswith(".json") or path == "manifest.json" or path in COPY_FILES:
             raise ImportFailure(f"Ship policy cannot drop entries from {path}")
+        if path in policy["dropFiles"]:
+            raise ImportFailure(f"Ship policy drops both {path} and entries inside it")
         _sorted_unique_strings(names, f"dropJsonEntries[{path}]")
     keep = set(policy["keepKeys"])
     if keep & (set(policy["dropKeys"]) | set(renames)):
@@ -194,8 +202,11 @@ def apply_ship_policy(files, policy, fresh=False):
         stale += [prefix for prefix in policy["dropKeyPrefixes"] if not any(k.startswith(prefix) for k in keys)]
         stale += [ns for ns in policy["dropNamespaces"] if not any(k == ns or k.startswith(ns + ".") for k in keys)]
         stale += [key for key in policy["renameKeys"] if key not in keys]
+        stale += [path for path in policy["dropFiles"] if path not in files]
         if stale:
             raise ImportFailure("Ship policy entries match nothing in this export; update the policy: " + ", ".join(sorted(stale)[:10]))
+    for path in policy["dropFiles"]:
+        files.pop(path, None)
     for source, target in policy["renameKeys"].items():
         if source in keys and target in keys:
             raise ImportFailure(f"Ship policy rename target already exists: {target}")
@@ -272,7 +283,7 @@ def apply_ship_policy(files, policy, fresh=False):
     manifest = parse_json(files["manifest.json"])
     manifest["files"] = {path: digest(files[path]) for path in manifest["files"] if path in files}
     files["manifest.json"] = json_bytes(manifest)
-    validate(files)
+    validate(files, shipped=bool(policy["dropFiles"]))
     return files
 
 
@@ -323,14 +334,17 @@ def read_policy(root):
     return load_policy(data), digest(data)
 
 
-def lock_bytes(revision, files, export_manifest_sha256, policy_sha256):
-    return json_bytes({"schemaVersion": 1, "repository": REPOSITORY, "revision": revision,
-                       "manifestSha256": digest(files["manifest.json"]),
-                       "exportManifestSha256": export_manifest_sha256,
-                       "shipPolicySha256": policy_sha256})
+def lock_bytes(revision, files, export_manifest_sha256, policy_sha256, eclipse_svg_sha256=None):
+    payload = {"schemaVersion": 1, "repository": REPOSITORY, "revision": revision,
+               "manifestSha256": digest(files["manifest.json"]),
+               "exportManifestSha256": export_manifest_sha256,
+               "shipPolicySha256": policy_sha256}
+    if eclipse_svg_sha256 is not None:
+        payload["eclipseSvgSha256"] = eclipse_svg_sha256
+    return json_bytes(payload)
 
 
-def replace_vendor(root, files, lock_data):
+def replace_vendor(root, files, lock_data, mark_svg=None):
     """Swap the vendor folder, pin and compiled mark together; restore all three on failure."""
     vendor = root / "ios/Vendor/AtumDesign"
     lock = root / "atum-design.lock"
@@ -346,7 +360,7 @@ def replace_vendor(root, files, lock_data):
         new_lock = staging / "lock"
         new_lock.write_bytes(lock_data)
         new_mark = staging / "eclipse.svg"
-        new_mark.write_bytes(eclipse_svg(files))
+        new_mark.write_bytes(eclipse_svg(files) if mark_svg is None else mark_svg)
         mark_path = root / ECLIPSE_ASSET
         mark_path.parent.mkdir(parents=True, exist_ok=True)
         old_vendor = staging / "old"
@@ -374,8 +388,12 @@ def install(root, files, revision):
     """Validate the pristine export, apply the ship policy, then install it with its pin."""
     validate(files)
     policy, policy_sha256 = read_policy(root)
+    mark_svg = eclipse_svg(files)
     shipped = apply_ship_policy(files, policy, fresh=True)
-    replace_vendor(root, shipped, lock_bytes(revision, shipped, digest(files["manifest.json"]), policy_sha256))
+    svg_sha = digest(mark_svg) if "marks/eclipse.json" not in shipped else None
+    replace_vendor(root, shipped,
+                   lock_bytes(revision, shipped, digest(files["manifest.json"]), policy_sha256, svg_sha),
+                   mark_svg=mark_svg)
 
 
 def read_lock(root):
@@ -388,7 +406,7 @@ def read_lock(root):
     return lock
 
 
-def read_vendor(root):
+def read_vendor(root, shipped=False):
     vendor = root / "ios/Vendor/AtumDesign"
     files = {}
     if vendor.is_symlink():
@@ -401,7 +419,7 @@ def read_vendor(root):
         if not path.is_file():
             raise ImportFailure("Vendor resources must be regular files")
         files[safe_path(path.relative_to(vendor).as_posix())] = path.read_bytes()
-    validate(files)
+    validate(files, shipped=shipped)
     return files
 
 
@@ -412,34 +430,51 @@ def apply_committed_policy(root):
     removed needs a fresh import from the producer revision.
     """
     lock = read_lock(root)
-    files = read_vendor(root)
+    policy, policy_sha256 = read_policy(root)
+    files = read_vendor(root, shipped=bool(policy["dropFiles"]))
     if digest(files["manifest.json"]) != lock.get("manifestSha256"):
         raise ImportFailure("Manifest does not match atum-design.lock")
     # A pin written before the ship policy existed was the pristine export.
     export_sha256 = lock.get("exportManifestSha256", lock["manifestSha256"])
     if not isinstance(export_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", export_sha256):
         raise ImportFailure("Invalid exportManifestSha256 in atum-design.lock")
-    policy, policy_sha256 = read_policy(root)
+    mark_path = root / ECLIPSE_ASSET
+    if "marks/eclipse.json" in files:
+        mark_svg = eclipse_svg(files)
+    elif mark_path.is_file() and not mark_path.is_symlink():
+        mark_svg = mark_path.read_bytes()
+    else:
+        raise ImportFailure("Missing compiled eclipse image asset")
     # The first application runs on the pristine export, so a stale entry is loud there too.
     shipped = apply_ship_policy(files, policy, fresh="exportManifestSha256" not in lock)
-    replace_vendor(root, shipped, lock_bytes(lock["revision"], shipped, export_sha256, policy_sha256))
+    svg_sha = digest(mark_svg) if "marks/eclipse.json" not in shipped else None
+    replace_vendor(root, shipped,
+                   lock_bytes(lock["revision"], shipped, export_sha256, policy_sha256, svg_sha),
+                   mark_svg=mark_svg)
 
 
 def verify(root):
     lock = read_lock(root)
-    files = read_vendor(root)
+    policy, policy_sha256 = read_policy(root)
+    files = read_vendor(root, shipped=bool(policy["dropFiles"]))
     if digest(files["manifest.json"]) != lock.get("manifestSha256"):
         raise ImportFailure("Manifest does not match atum-design.lock")
     if not isinstance(lock.get("exportManifestSha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", lock["exportManifestSha256"]):
         raise ImportFailure("atum-design.lock lacks the pristine exportManifestSha256")
-    policy, policy_sha256 = read_policy(root)
     if lock.get("shipPolicySha256") != policy_sha256:
         raise ImportFailure(f"{POLICY} changed since the vendor was filtered; run --apply-ship-policy")
     if apply_ship_policy(files, policy) != files:
         raise ImportFailure("Vendor resources do not match the ship policy; run --apply-ship-policy")
     mark_path = root / ECLIPSE_ASSET
-    if not mark_path.is_file() or mark_path.is_symlink() or mark_path.read_bytes() != eclipse_svg(files):
-        raise ImportFailure("Eclipse image asset does not match the design export")
+    if "marks/eclipse.json" in files:
+        if not mark_path.is_file() or mark_path.is_symlink() or mark_path.read_bytes() != eclipse_svg(files):
+            raise ImportFailure("Eclipse image asset does not match the design export")
+    else:
+        expected_svg_sha = lock.get("eclipseSvgSha256")
+        if (not isinstance(expected_svg_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_svg_sha)
+                or not mark_path.is_file() or mark_path.is_symlink()
+                or digest(mark_path.read_bytes()) != expected_svg_sha):
+            raise ImportFailure("Eclipse image asset does not match atum-design.lock")
     return lock
 
 

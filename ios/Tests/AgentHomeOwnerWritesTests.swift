@@ -168,30 +168,3 @@ final class AgentHomeProgressPollingTests: XCTestCase {
         XCTAssertEqual(AgentHomeProgressPolling.classify(CancellationError()), .cancelled)
     }
 }
-
-final class AgentHomeCardRouteTests: XCTestCase {
-    func testTheFirstReadWaitsInsteadOfFlashingEitherRow() {
-        XCTAssertEqual(AgentHomeCardRoute(.pending), .waiting)
-    }
-
-    func testPlacementIsOfferedOnlyWhenThePlatformAdvertisesIt() {
-        XCTAssertEqual(AgentHomeCardRoute(.answered(.available)), .placement)
-    }
-
-    func testEveryOtherSettledStateKeepsTheLegacyModelEditor() {
-        XCTAssertEqual(AgentHomeCardRoute(.answered(.unavailable(.clientUpdateRequired))), .legacyEditor)
-        XCTAssertEqual(AgentHomeCardRoute(.answered(.unavailable(.platformNotReady))), .legacyEditor)
-        XCTAssertEqual(AgentHomeCardRoute(.unavailable), .legacyEditor)
-        XCTAssertEqual(AgentHomeCardRoute(.failed), .legacyEditor)
-    }
-
-    /// The assistant's Mac is not answering: the platform advertises no move, yet the owner can still
-    /// wait, move to the cloud knowingly, or cancel, so the sheet stays. Only for that one reason.
-    func testASheetStaysReachableWhileTheHomeMacIsNotAnswering() {
-        XCTAssertEqual(AgentHomeCardRoute(.answered(.unavailable(.platformNotReady), waitingForHome: true)), .placement)
-        // A client that must update, or a platform that is not ready for a cloud home, is not that wait.
-        XCTAssertEqual(AgentHomeCardRoute(.answered(.unavailable(.clientUpdateRequired), waitingForHome: true)), .legacyEditor)
-        XCTAssertEqual(AgentHomeCardRoute(.answered(.unavailable(.platformNotReady), waitingForHome: false)), .legacyEditor)
-        XCTAssertEqual(AgentHomeCardRoute(.answered(.available, waitingForHome: true)), .placement)
-    }
-}

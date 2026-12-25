@@ -21,6 +21,26 @@ final class NotificationFetchGateTests: XCTestCase {
         XCTAssertFalse(busy)
     }
 
+    func testDrainFinishesBeforeAnArrivingClientCanStart() async throws {
+        let gate = NotificationFetchGate()
+        let probe = Probe(), latch = Latch()
+        let first = Task {
+            try await gate.run(onDrain: {
+                await probe.enter("pause")
+                await latch.wait()
+                await probe.exit()
+            }) { "A" }
+        }
+        await eventually { await probe.order == ["pause"] }
+        let second = start(gate, "B", probe)
+        await eventually { await gate.waitingCount == 1 }
+        await latch.open()
+        _ = try await first.value
+        _ = try await second.value
+        let maxActive = await probe.maxActive
+        XCTAssertEqual(maxActive, 1)
+    }
+
     func testFullQueueFailsAtOnceWhileAdmittedCallsComplete() async throws {
         let gate = NotificationFetchGate(maxWaiters: 2)
         let probe = Probe(), latch = Latch()

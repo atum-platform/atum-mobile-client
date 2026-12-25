@@ -228,16 +228,6 @@ final class DriveFeatureModelTests: XCTestCase {
             XCTAssertEqual(DrivePresentationPolicy.connectionCopy(
                 connection: state, hasItems: false, directory: .failed), .unavailable)
         }
-        if case .serviceUnavailable = DriveAccessFailurePolicy.state(for: .storageUnavailable) {
-            // Expected: a locked Keychain is retryable and never asks the person to sign in.
-        } else {
-            XCTFail("storage-unavailable OIDC custody must stay retryable")
-        }
-        if case .reauthenticationRequired = DriveAccessFailurePolicy.state(for: .reauthenticationRequired) {
-            // Expected.
-        } else {
-            XCTFail("a refused grant still requires sign-in")
-        }
     }
 
     func testDownloadReauthenticationBecomesSignInStateWithoutGenericAlert() async throws {

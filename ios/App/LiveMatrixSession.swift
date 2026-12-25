@@ -281,6 +281,7 @@ final class LiveMatrixSession {
     var onSessionReady: (() -> Void)?
     var onSyncRecovered: (() -> Void)?
     var onSyncHealthChanged: ((Bool) -> Void)?
+    var onResetRenewalBackoff: (() -> Void)?
     var onForegroundReturn: (() -> Void)?
     var sendQueueWakeScope: (@MainActor (_ readsServer: Bool) async -> SendQueueWakeScope)?
     var onInitialSyncCompleted: (() -> Void)?
@@ -1822,6 +1823,10 @@ final class LiveMatrixSession {
                     (try? sessionRuntime.requireCurrent()) != nil
                         && !MobileMatrixSessionKeepAlivePolicy.needsRefresh(
                             expiresAt: sessionRuntime.ticket.session.expiresAt, now: Date())
+                },
+                resetRenewalBackoff: { [weak self] in
+                    guard let self, self.sessionEpoch == expectedEpoch else { return }
+                    self.onResetRenewalBackoff?()
                 },
                 refreshDomainReads: { [weak self] in self?.onForegroundReturn?() },
                 transportChanged: { [weak self] state in

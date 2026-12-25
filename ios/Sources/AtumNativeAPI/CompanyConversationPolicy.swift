@@ -379,25 +379,6 @@ public enum ConversationTypeGuard {
     }
 }
 
-/// What the open chat may be. A chat that was a conversation, or a room that claims the type, never
-/// becomes an ordinary chat with an ordinary composer: without current authority it is `closed`.
-public enum ConversationChatGate {
-    public enum State: Equatable, Sendable {
-        /// Not a conversation at all.
-        case ordinary
-        /// A conversation with a current directory record: composer and menu available.
-        case active
-        /// Shown if it can be, composer and every write closed.
-        case closed
-    }
-
-    public static func state(wasConversation: Bool, hasAuthority: Bool, isFresh: Bool,
-                             claimsType: Bool) -> State {
-        guard wasConversation || claimsType || hasAuthority else { return .ordinary }
-        return hasAuthority && isFresh ? .active : .closed
-    }
-}
-
 // MARK: Convergence
 
 /// Open → the conversation's room ready → invitation synced → join → select,

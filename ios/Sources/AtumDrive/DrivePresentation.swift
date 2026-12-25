@@ -69,9 +69,3 @@ public enum DriveExitReason: Equatable, Sendable {
     case signInAgain
     case forcedSessionEnd
 }
-
-public enum DriveAccessFailurePolicy {
-    public static func state(for failure: OIDCGrantFailure) -> LiveDriveAccessState {
-        failure == .storageUnavailable ? .serviceUnavailable : .reauthenticationRequired
-    }
-}

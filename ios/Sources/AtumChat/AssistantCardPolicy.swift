@@ -215,25 +215,3 @@ public enum AssistantCardEntry: String, Sendable {
     case chatInfo
     case settingsRoster
 }
-
-public enum AssistantCardPlacement: Equatable, Sendable {
-    case inlineCard
-    case pushedCard
-}
-
-public enum AssistantCardNavigation {
-    public static func placement(for entry: AssistantCardEntry) -> AssistantCardPlacement {
-        switch entry {
-        case .chatInfo: .inlineCard
-        case .settingsRoster: .pushedCard
-        }
-    }
-
-    /// The one screen is the card itself. Kept as a named answer so a later
-    /// entry point cannot quietly grow an "edit" step again.
-    public static func opensSeparateEditScreen(for entry: AssistantCardEntry) -> Bool {
-        switch entry {
-        case .chatInfo, .settingsRoster: false
-        }
-    }
-}

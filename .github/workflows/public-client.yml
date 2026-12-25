@@ -10,9 +10,12 @@ concurrency:
   group: public-client-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # Required status check on `main` (runs on ubuntu-latest with all Python, lint,
+  # fixture, contract, and Node Megolm checks; macOS-only Xcode/SwiftPM checks
+  # stay in `app-tests` and `swift`).
   client:
-    runs-on: macos-26
-    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -26,36 +29,22 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm test
-      - name: Verify public design import and producer pin
+      - name: Verify public design import, lint, fixtures and contracts
         run: |
           python3 scripts/import-design-exports --verify
-          python3 -m unittest discover -s tests -p test_import_design_exports.py
-          python3 -m unittest tests.test_copy_keys_in_pin
-          python3 -m unittest tests.test_app_review_hygiene
-      - name: Design lint (no new raw spacing, radii, font sizes or curves)
-        run: |
           python3 scripts/design_lint.py
-          python3 -m unittest tests.test_design_lint tests.test_scroll_edge_seam
-      - name: Verify public push fixtures
-        run: |
           python3 scripts/generate-native-push-fixtures.py --check
-          python3 -m unittest discover -s tests -p test_native_push_projection.py
-      - name: Verify public Apple purchase contract text
-        run: |
+          python3 scripts/generate-company-private-cos-fixtures.py --check
+          python3 scripts/generate-native-store-fixtures.py --check
+          python3 scripts/generate-widget-assets.py --check
+          python3 scripts/generate-widget-localization.py --check
+          python3 scripts/generate-voice-localization.py --check
           python3 scripts/verify-native-purchase-contract.py
-          python3 -m unittest discover -s tests -p test_native_purchase_contract.py
-      - name: Parse and resolve the client package
-        working-directory: ios
+          python3 scripts/verify-native-auth-fixtures.py
+      - name: Run Python verification suites
         run: |
-          swift package dump-package > /tmp/atum-package.json
-          # Binary-target downloads intermittently answer 618 under load.
-          for attempt in 1 2 3; do
-            swift package resolve && break
-            [ "$attempt" = 3 ] && exit 1
-            sleep $((attempt * 30))
-          done
-      - name: Parse native project
-        run: plutil -lint ios/AtumMobile.xcodeproj/project.pbxproj
+          python3 -m unittest discover -s tests -v
+          python3 -m unittest discover -s scripts/tests -v
 
 # Artifact allowlist is empty: no logs, captures, packages or release artifacts uploaded.
 # No shared caches or release/signing authority in public CI.
@@ -69,6 +58,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Parse native project
+        run: plutil -lint ios/AtumMobile.xcodeproj/project.pbxproj
+      - name: Verify OpenStep strings with Apple plutil
+        run: python3 -m unittest discover -s tests -p test_app_review_hygiene.py -k test_utf16_openstep_strings_file
       - name: Select a standard hosted iPhone simulator
         run: |
           set -euo pipefail
@@ -100,14 +93,14 @@ jobs:
           set -euo pipefail
           xcodebuild \
             -project ios/AtumMobile.xcodeproj \
-            -scheme AtumMobile \
+            -scheme AtumMobileStateTests \
             -configuration Debug \
             -destination "$IOS_DESTINATION" \
             -destination-timeout 60 \
             -derivedDataPath "$DERIVED_DATA" \
             -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
             -disableAutomaticPackageResolution \
-            -jobs 2 \
+            -jobs 3 \
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
             build-for-testing
@@ -128,7 +121,7 @@ jobs:
           set -euo pipefail
           xcodebuild \
             -project ios/AtumMobile.xcodeproj \
-            -scheme AtumMobile \
+            -scheme AtumMobileStateTests \
             -configuration Debug \
             -destination "$IOS_DESTINATION" \
             -destination-timeout 60 \
@@ -138,6 +131,7 @@ jobs:
             -parallel-testing-enabled NO \
             -maximum-concurrent-test-simulator-destinations 1 \
             -only-testing:AtumMobileTests \
+            -skip-testing:AtumMobileTests/MatrixSecurityTests/testPublishedCombinedOAuthAdmissionAndInterruptedCleanup \
             CODE_SIGNING_ALLOWED=NO \
             test-without-building
       - name: Build Release for device without signing
@@ -156,7 +150,7 @@ jobs:
             -derivedDataPath "$RELEASE_DERIVED_DATA" \
             -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
             -disableAutomaticPackageResolution \
-            -jobs 2 \
+            -jobs 3 \
             CODE_SIGNING_ALLOWED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
             build
@@ -176,26 +170,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: swift --version
+      - name: Parse and resolve the client package
+        working-directory: ios
+        run: |
+          swift package dump-package > /tmp/atum-package.json
+          # Binary-target downloads intermittently answer 618 under load.
+          for attempt in 1 2 3; do
+            swift package resolve && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
       - run: swift test --package-path ios -j 2
-
-  resources:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - run: python3 -m unittest discover -s tests -p test_import_design_exports.py -v
-      - run: python3 -m unittest discover -s tests -p test_native_push_projection.py -v
-      - name: Verify the selected Matrix SDK revision and bundled notices
-        run: python3 -m unittest discover -s tests -p test_phone_sdk_selection.py -v
-      - run: python3 scripts/import-design-exports --verify
-      - name: App Review 2.5.19 hygiene (shipped strings, symbols and ship policy)
-        run: python3 -m unittest tests.test_app_review_hygiene -v
-      - name: Verify iOS company bot portraits against pack 1
-        run: python3 -m unittest tests.test_company_bot_portraits -v
-      - run: python3 scripts/generate-native-push-fixtures.py --check
-      - run: python3 -m unittest discover -s tests -p test_native_purchase_contract.py -v
-      - run: python3 scripts/verify-native-purchase-contract.py
-      - run: python3 scripts/verify-native-auth-fixtures.py

@@ -114,10 +114,8 @@ public enum ProbeLog {
     /// The record `mark` writes, with the clock injected (tests).
     public static func record(_ point: ProbePoint, id: String?, fields: [String: String],
                               uptime: TimeInterval, now: Date) -> ProbeRecord {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return ProbeRecord(point: point.rawValue, uptimeMs: (uptime * 1000).rounded(),
-                           wall: formatter.string(from: now), id: id, fields: fields)
+        ProbeRecord(point: point.rawValue, uptimeMs: (uptime * 1000).rounded(),
+                    wall: AtumISO8601.format(now, fractionalSeconds: true), id: id, fields: fields)
     }
     #endif
 }

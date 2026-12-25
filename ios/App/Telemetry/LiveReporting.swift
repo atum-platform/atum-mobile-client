@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import AtumTelemetry
 
 #if canImport(Sentry)
@@ -87,6 +88,9 @@ final class LiveReporting {
     private var crashRuns = DiagnosticRunPolicy()
     private var diagnosticID: String?
     private var uploadSession: URLSession?
+    /// Serializes a deferred launch purge against a later opt-in in the same
+    /// process so `DiagnosticCacheStore.purgeAll` can never race `prepare`.
+    private let purgePending = OSAllocatedUnfairLock(initialState: false)
 
     init(bundle: Bundle = .main, defaults: UserDefaults = .standard) {
         configuration = LiveReportingConfiguration(bundle: bundle)
@@ -98,15 +102,19 @@ final class LiveReporting {
     }
 
     /// Called once from the app's launch. A configured crash reporter starts
-    /// before the first scene; app_opened is the one launch event.
+    /// before the first scene; non-critical disk purges and `app_opened`
+    /// telemetry defer off the cold-launch critical path.
     func start() {
         guard !started else { return }
         started = true
         // With crash reports off, everything an earlier run stored is deleted
-        // now, while no Sentry runs in this process.
+        // off the main thread while no Sentry runs in this process.
         applyCrashRun(crashRuns.launch(consented: crashReportsEnabled))
         if usageDataEnabled {
-            capture(.appOpened)
+            Task(priority: .utility) { @MainActor [weak self] in
+                guard let self, self.usageDataEnabled else { return }
+                self.capture(.appOpened)
+            }
         }
     }
 
@@ -120,10 +128,25 @@ final class LiveReporting {
 
     private func applyCrashRun(_ action: DiagnosticRunPolicy.Action) {
         switch action {
-        case .start: startCrashReports()
-        case .stop: stopCrashReports()
-        case .purge: DiagnosticCacheStore.purgeAll(caches: URL.cachesDirectory)
+        case .start:
+            // An immediate opt-in must finish a pending purge before Sentry reads its cache.
+            Self.purgeIfPending(purgePending)
+            startCrashReports()
+        case .stop:
+            stopCrashReports()
+        case .purge:
+            purgePending.withLock { $0 = true }
+            let pending = purgePending
+            Task.detached(priority: .utility) { Self.purgeIfPending(pending) }
         case .none: break
+        }
+    }
+
+    private nonisolated static func purgeIfPending(_ pending: OSAllocatedUnfairLock<Bool>) {
+        pending.withLock { needed in
+            guard needed else { return }
+            DiagnosticCacheStore.purgeAll(caches: .cachesDirectory)
+            needed = false
         }
     }
 

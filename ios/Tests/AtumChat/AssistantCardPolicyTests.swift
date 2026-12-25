@@ -91,11 +91,4 @@ final class AssistantCardPolicyTests: XCTestCase {
         personality.draft = ""
         XCTAssertEqual(personality.pendingSave(), "")
     }
-
-    func testTheCardIsInlineInChatInfoAndPushedFromSettingsWithNoEditScreen() {
-        XCTAssertEqual(AssistantCardNavigation.placement(for: .chatInfo), .inlineCard)
-        XCTAssertEqual(AssistantCardNavigation.placement(for: .settingsRoster), .pushedCard)
-        XCTAssertFalse(AssistantCardNavigation.opensSeparateEditScreen(for: .chatInfo))
-        XCTAssertFalse(AssistantCardNavigation.opensSeparateEditScreen(for: .settingsRoster))
-    }
 }

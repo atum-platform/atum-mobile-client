@@ -285,21 +285,3 @@ public enum AgentHomeModelRows {
         }.first
     }
 }
-
-public enum AgentHomeReadback: Equatable, Sendable {
-    case applied
-    case pending
-    case unavailable(AgentHomeModelApplication.Reason)
-
-    public init(_ application: AgentHomeModelApplication) {
-        switch application.status {
-        case .applied: self = .applied
-        case .pending: self = .pending
-        case .unavailable: self = .unavailable(application.reason!)
-        }
-    }
-
-    /// Pending/unavailable means wait. It never grants a phone-side or paid
-    /// Atum fallback for a Mac connection.
-    public var mayAnswer: Bool { self == .applied }
-}

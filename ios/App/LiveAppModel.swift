@@ -9397,6 +9397,13 @@ final class LiveAppModel {
                 )
             }
         }
+        matrix.onResetRenewalBackoff = { [weak self, weak matrix] in
+            guard let self, let matrix, self.liveMatrix === matrix, !self.signOutInProgress,
+                  !self.renewalRetry.custodyRefused, self.renewalRetry.consecutiveFailures > 0 else { return }
+            // Keep lastRenewalAttemptAt so rapid foreground trips still respect the minimum spacing.
+            self.renewalRetry = .init()
+            self.wakeSessionKeepAlive()
+        }
         matrix.onForegroundReturn = { [weak self, weak matrix] in
             guard let self, let matrix, self.liveMatrix === matrix else { return }
             // RD-9: Drive uploads paused offline resume once Drive confirms

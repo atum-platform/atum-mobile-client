@@ -3,75 +3,6 @@ import Foundation
 /// Small, platform-neutral policies shared by the live iOS adapter and its
 /// host tests. These values are behavior contracts, not Matrix credentials or
 /// SDK state.
-public enum MobileMatrixVerificationStatus: Equatable, Sendable {
-    case unknown
-    case verified
-    case unverified
-}
-
-public enum MobileMatrixTrustPolicy {
-    /// Only an affirmative SDK verification result can authorize a send.
-    public static func canSend(_ status: MobileMatrixVerificationStatus) -> Bool {
-        status == .verified
-    }
-}
-
-public enum MobileMatrixSASFormat: Equatable, Sendable {
-    case emoji
-    case decimal
-}
-
-public enum MobileMatrixSASPolicy {
-    /// Matrix SAS is exactly seven emoji or three decimal values. Refuse any
-    /// incomplete or future shape until the client deliberately supports it.
-    public static func isComplete(format: MobileMatrixSASFormat, count: Int) -> Bool {
-        switch format {
-        case .emoji: count == 7
-        case .decimal: count == 3
-        }
-    }
-
-    /// The Matrix emoji SAS indices contain the same leading bits as the
-    /// standard three-value decimal SAS. The pinned Swift SDK prefers the
-    /// negotiated emoji callback and supplies those authenticated indices, so
-    /// convert the representation without inventing or truncating a code.
-    public static func decimals(fromEmojiIndices indices: [UInt8]) -> [UInt16]? {
-        guard indices.count == 7, indices.allSatisfy({ $0 <= 63 }) else {
-            return nil
-        }
-
-        let values = indices.map(UInt16.init)
-        let byte0 = (values[0] << 2) | (values[1] >> 4)
-        let byte1 = ((values[1] & 0x0f) << 4) | (values[2] >> 2)
-        let byte2 = ((values[2] & 0x03) << 6) | values[3]
-        let byte3 = (values[4] << 2) | (values[5] >> 4)
-        let byte4 = ((values[5] & 0x0f) << 4) | (values[6] >> 2)
-
-        return decimals(fromSASBytes: [UInt8(byte0), UInt8(byte1), UInt8(byte2),
-                                       UInt8(byte3), UInt8(byte4)])
-    }
-
-    /// Matrix Client-Server API SAS decimal representation: split the first
-    /// five HKDF bytes into three 13-bit values and add 1000 to each.
-    public static func decimals(fromSASBytes bytes: [UInt8]) -> [UInt16]? {
-        guard bytes.count == 5 else { return nil }
-        let values = bytes.map(UInt16.init)
-        return [
-            ((values[0] << 5) | (values[1] >> 3)) + 1_000,
-            (((values[1] & 0x07) << 10) | (values[2] << 2) | (values[3] >> 6)) + 1_000,
-            (((values[3] & 0x3f) << 7) | (values[4] >> 1)) + 1_000
-        ]
-    }
-
-    public static func validatedDecimals(_ values: [UInt16]) -> [UInt16]? {
-        guard values.count == 3,
-              values.allSatisfy({ (1_000...9_191).contains($0) }) else {
-            return nil
-        }
-        return values
-    }
-}
-
 public enum MobileMatrixVerificationPolicy {
     /// Each human-controlled leg may wait this long. The access grant must
     /// outlive both legs plus a small transport/refresh margin before a new
@@ -85,12 +16,6 @@ public enum MobileMatrixVerificationPolicy {
         let remaining = expiresAt.timeIntervalSince(now)
         return !remaining.isFinite || remaining <= minimumSessionLifetimeSeconds
     }
-}
-
-public enum MobileMatrixHistoryPolicy {
-    public static let initialPageCount = 4
-    public static let initialPageSize: UInt16 = 50
-    public static let maximumInitialEventCount = initialPageCount * Int(initialPageSize)
 }
 
 public enum MobileMatrixLeasePolicy {
@@ -163,53 +88,6 @@ public enum MobileAppShortcutState: Equatable, Sendable {
     case absent
     case shown
     case hidden
-}
-
-/// Result of one explicit shortcut preference write. A write is successful to
-/// the UI only after the synchronized SDK store reads back the exact requested
-/// v1 value. `unconfirmed` is intentionally not success: the server may have
-/// accepted the request while this device's cache is still stale.
-public enum MobileAppShortcutWriteOutcome: Equatable, Sendable {
-    case confirmed
-    case unconfirmed
-    case failed
-    case stale
-}
-
-/// Narrow, testable write/readback sequence for the existing Matrix SDK
-/// account-data API. The caller owns both fences: the runtime fence around the
-/// SDK client and the account/session/generation fence around publication.
-@MainActor
-public enum MobileAppShortcutWritePolicy {
-    public static func perform(
-        visibility: MobileAppShortcutPolicy.Visibility,
-        attempts: Int = 5,
-        write: @MainActor (String) async throws -> Void,
-        read: @MainActor () async throws -> String?,
-        pause: @MainActor () async -> Void,
-        isCurrent: @MainActor () -> Bool
-    ) async -> MobileAppShortcutWriteOutcome {
-        guard isCurrent() else { return .stale }
-        do {
-            try await write(MobileAppShortcutPolicy.contentJSON(visibility: visibility))
-        } catch {
-            return isCurrent() ? .failed : .stale
-        }
-        guard isCurrent() else { return .stale }
-
-        let expected: MobileAppShortcutState = visibility == .shown ? .shown : .hidden
-        for attempt in 0..<max(1, attempts) {
-            do {
-                let observed = MobileAppShortcutPolicy.state(contentJSON: try await read())
-                guard isCurrent() else { return .stale }
-                if observed == expected { return .confirmed }
-            } catch {
-                guard isCurrent() else { return .stale }
-            }
-            if attempt + 1 < max(1, attempts) { await pause() }
-        }
-        return .unconfirmed
-    }
 }
 
 /// One fenced refresh pass of the explicit app-shortcut preferences. The
@@ -335,54 +213,6 @@ public enum MobileAppRosterPolicy {
         shortcuts: [AppCatalogID: MobileAppShortcutState] = [:]
     ) -> [AppDescriptor] {
         entries(from: apps, excluding: consumed, pinned: pinned, shortcuts: shortcuts).map(\.app)
-    }
-}
-
-/// SDK-neutral recovery facts. `incomplete` means the account has a key
-/// backup this phone has not opened yet; it never means the phone cannot chat.
-public enum MobileMatrixRecoveryStatus: Equatable, Sendable {
-    case unknown
-    case ready
-    case incomplete
-    case unavailable
-}
-
-public enum MobileDeviceTrustPhase: Equatable, Sendable {
-    case checking
-    case actionRequired
-    case ready
-}
-
-/// What the phone asks of its owner (0.19.4 quiet recovery). Only an
-/// unverified phone has a required step. A verified phone whose old history is
-/// still locked is ready: it may chat, and opening old messages with the
-/// recovery key stays an optional, owner-started action.
-public enum MobileDeviceTrustPolicy {
-    public static func phase(verification: MobileMatrixVerificationStatus,
-                             recovery _: MobileMatrixRecoveryStatus) -> MobileDeviceTrustPhase {
-        switch verification {
-        case .unknown: .checking
-        case .unverified: .actionRequired
-        case .verified: .ready
-        }
-    }
-
-    /// A verified phone is never asked to verify again, whatever its history
-    /// state: that repeat request is the nag the owner reported. An unknown
-    /// state may still be resolved by an owner-started request.
-    public static func shouldRequestVerification(
-        verification: MobileMatrixVerificationStatus,
-        recovery _: MobileMatrixRecoveryStatus
-    ) -> Bool {
-        verification != .verified
-    }
-
-    /// The single optional entry for opening old messages with the recovery key.
-    /// 0.20: chats no longer depend on this phone being verified, so any phone
-    /// whose account has a key backup it has not opened gets the entry.
-    public static func offersHistoryRecovery(verification _: MobileMatrixVerificationStatus,
-                                             recovery: MobileMatrixRecoveryStatus) -> Bool {
-        recovery == .incomplete
     }
 }
 

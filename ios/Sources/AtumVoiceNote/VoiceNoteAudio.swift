@@ -5,9 +5,11 @@ import Foundation
 
 /// Owns an app-created temporary file for as long as preview or encoding uses it.
 public final class VoiceNoteFile: Sendable {
-    private static var staging: URL {
+    static var stagingRoot: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("atum-voice-notes", isDirectory: true)
     }
+
+    private static let staging = stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
 
     public let url: URL
     let policy: FilePolicy
@@ -30,9 +32,13 @@ public final class VoiceNoteFile: Sendable {
         policy = .durableCapture
     }
 
-    /// Discard any files from the previous process before capture can start.
+    /// Deferred cleanup must never delete a recording started by this process.
     public static func cleanForLaunch() {
-        try? FileManager.default.removeItem(at: staging)
+        let manager = FileManager.default
+        guard let files = try? manager.contentsOfDirectory(at: stagingRoot, includingPropertiesForKeys: nil) else { return }
+        for file in files where file.lastPathComponent != staging.lastPathComponent {
+            try? manager.removeItem(at: file)
+        }
     }
 
     deinit {

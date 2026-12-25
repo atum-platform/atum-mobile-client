@@ -18,6 +18,8 @@ final class LiveDesign {
         let radii: [String: Double]
     }
 
+    private static var cachedPalette: Palette?
+
     let copy: AtumCopy
     /// Atum Kit 0.1 (`atum-kit-tokens.json`): the roles every surface draws with.
     let kit: AtumKit
@@ -25,11 +27,17 @@ final class LiveDesign {
     let locale: String
 
     init() throws {
-        copy = try AtumCopy()
+        let supportedLocales = Set(try AtumDesign.manifest().locales)
+        locale = Self.selectedLocale(from: supportedLocales)
+        copy = try AtumCopy(preferredLocale: locale)
         kit = try AtumKit.vendored()
-        let decoder = JSONDecoder()
-        palette = try decoder.decode(Palette.self, from: AtumDesign.data(for: "phone-design.json"))
-        locale = Self.selectedLocale(from: copy.locales)
+        if let cached = Self.cachedPalette {
+            palette = cached
+        } else {
+            let decoded = try JSONDecoder().decode(Palette.self, from: AtumDesign.data(for: "phone-design.json"))
+            Self.cachedPalette = decoded
+            palette = decoded
+        }
         PeopleNameWords.configure(unnamed: text("src.matrix.conversation-copy.copies.unnamed"),
                                   untitledChat: text("desktop.atum.roster.untitledChat"))
     }

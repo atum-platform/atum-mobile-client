@@ -1695,40 +1695,7 @@ import AtumChat
                        "candidate selection never switches on a known slug")
     }
 
-    func testMobileTrustSASHistoryAndDefaultAppRosterPoliciesFailClosed() throws {
-        XCTAssertFalse(MobileMatrixTrustPolicy.canSend(.unknown))
-        XCTAssertFalse(MobileMatrixTrustPolicy.canSend(.unverified))
-        XCTAssertTrue(MobileMatrixTrustPolicy.canSend(.verified))
-
-        XCTAssertTrue(MobileMatrixSASPolicy.isComplete(format: .emoji, count: 7))
-        XCTAssertFalse(MobileMatrixSASPolicy.isComplete(format: .emoji, count: 3))
-        XCTAssertTrue(MobileMatrixSASPolicy.isComplete(format: .decimal, count: 3))
-        XCTAssertFalse(MobileMatrixSASPolicy.isComplete(format: .decimal, count: 2))
-        XCTAssertEqual(MobileMatrixSASPolicy.decimals(
-            fromEmojiIndices: [0, 0, 0, 0, 0, 0, 0]
-        ), [1_000, 1_000, 1_000])
-        XCTAssertEqual(MobileMatrixSASPolicy.decimals(
-            fromEmojiIndices: [63, 63, 63, 63, 63, 63, 63]
-        ), [9_191, 9_191, 9_191])
-        XCTAssertEqual(MobileMatrixSASPolicy.decimals(
-            fromEmojiIndices: [0, 18, 13, 5, 25, 56, 38]
-        ), [1_036, 4_349, 6_060])
-        XCTAssertEqual(MobileMatrixSASPolicy.decimals(
-            fromSASBytes: [0x01, 0x23, 0x45, 0x67, 0x89]
-        ), [1_036, 4_349, 6_060])
-        XCTAssertNil(MobileMatrixSASPolicy.decimals(
-            fromSASBytes: [0x01, 0x23, 0x45, 0x67]
-        ))
-        XCTAssertNil(MobileMatrixSASPolicy.decimals(
-            fromEmojiIndices: [0, 18, 13, 5, 25, 56]
-        ))
-        XCTAssertNil(MobileMatrixSASPolicy.decimals(
-            fromEmojiIndices: [0, 18, 13, 5, 25, 56, 64]
-        ))
-        XCTAssertEqual(MobileMatrixSASPolicy.validatedDecimals([1_000, 4_349, 9_191]),
-                       [1_000, 4_349, 9_191])
-        XCTAssertNil(MobileMatrixSASPolicy.validatedDecimals([999, 4_349, 6_060]))
-        XCTAssertNil(MobileMatrixSASPolicy.validatedDecimals([1_000, 4_349]))
+    func testMobileVerificationLeaseAndDefaultAppRosterPoliciesFailClosed() throws {
         let now = Date(timeIntervalSince1970: 1_000)
         XCTAssertTrue(MobileMatrixVerificationPolicy.requiresRefresh(
             expiresAt: now.addingTimeInterval(
@@ -1746,9 +1713,6 @@ import AtumChat
             expiresAt: now.addingTimeInterval(-1),
             now: now
         ))
-        XCTAssertEqual(MobileMatrixHistoryPolicy.initialPageCount, 4)
-        XCTAssertEqual(MobileMatrixHistoryPolicy.initialPageSize, 50)
-        XCTAssertEqual(MobileMatrixHistoryPolicy.maximumInitialEventCount, 200)
         XCTAssertEqual(MobileMatrixLeasePolicy.sdkLeaseMilliseconds, 500)
         XCTAssertGreaterThan(MobileMatrixLeasePolicy.reopenDelayMilliseconds,
                              MobileMatrixLeasePolicy.sdkLeaseMilliseconds)
@@ -1939,73 +1903,6 @@ import AtumChat
             MobileAppShortcutPolicy.contentJSON(visibility: .hidden),
             #"{"version":1,"visibility":"hidden"}"#
         )
-    }
-
-    func testAppShortcutWriteRequiresExactReadbackAndFencesStaleScope() async {
-        var writes = [String]()
-        var reads = [
-            #"{"version":1,"visibility":"hidden"}"#,
-            #"{"version":1,"visibility":"shown"}"#,
-        ]
-        var pauses = 0
-        var current = true
-        let confirmed = await MobileAppShortcutWritePolicy.perform(
-            visibility: .shown,
-            attempts: 3,
-            write: { writes.append($0) },
-            read: { reads.removeFirst() },
-            pause: { pauses += 1 },
-            isCurrent: { current }
-        )
-        XCTAssertEqual(confirmed, .confirmed)
-        XCTAssertEqual(writes, [#"{"version":1,"visibility":"shown"}"#])
-        XCTAssertEqual(pauses, 1)
-
-        let unconfirmed = await MobileAppShortcutWritePolicy.perform(
-            visibility: .hidden,
-            attempts: 2,
-            write: { _ in },
-            read: { #"{"version":1,"visibility":"shown"}"# },
-            pause: {},
-            isCurrent: { true }
-        )
-        XCTAssertEqual(unconfirmed, .unconfirmed)
-
-        current = false
-        var staleWriteCount = 0
-        let staleBeforeWrite = await MobileAppShortcutWritePolicy.perform(
-            visibility: .shown,
-            write: { _ in staleWriteCount += 1 },
-            read: { nil },
-            pause: {},
-            isCurrent: { current }
-        )
-        XCTAssertEqual(staleBeforeWrite, .stale)
-        XCTAssertEqual(staleWriteCount, 0)
-
-        current = true
-        let staleAfterWrite = await MobileAppShortcutWritePolicy.perform(
-            visibility: .shown,
-            write: { _ in current = false },
-            read: { XCTFail("a stale write must not read back"); return nil },
-            pause: {},
-            isCurrent: { current }
-        )
-        XCTAssertEqual(staleAfterWrite, .stale)
-    }
-
-    func testAppShortcutWriteReportsTransportFailureWithoutReadback() async {
-        enum Refusal: Error { case denied }
-        var readCount = 0
-        let outcome = await MobileAppShortcutWritePolicy.perform(
-            visibility: .hidden,
-            write: { _ in throw Refusal.denied },
-            read: { readCount += 1; return nil },
-            pause: {},
-            isCurrent: { true }
-        )
-        XCTAssertEqual(outcome, .failed)
-        XCTAssertEqual(readCount, 0)
     }
 
     func testExplicitShortcutWinsOverServerDefaultAndUnknownFailsClosed() throws {

@@ -84,7 +84,8 @@ public enum DriveUploadNaming {
     /// "Scanned document 2026-12-13.pdf" (the model numbers it if taken).
     public static func scanFileName(base: String, date: Date, timeZone: TimeZone = .current) -> String {
         let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stamp = format("yyyy-MM-dd", date: date, timeZone: timeZone)
+        let c = gregorianComponents(date, timeZone: timeZone)
+        let stamp = String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
         return (trimmed.isEmpty ? stamp : trimmed + " " + stamp) + ".pdf"
     }
 
@@ -99,18 +100,18 @@ public enum DriveUploadNaming {
            (try? DrivePathValidation.validateSegment(trimmed)) != nil {
             return trimmed
         }
-        let stamp = "IMG_" + format("yyyyMMdd_HHmmss", date: date, timeZone: timeZone)
+        let c = gregorianComponents(date, timeZone: timeZone)
+        let stamp = String(format: "IMG_%04d%02d%02d_%02d%02d%02d",
+                           c.year ?? 0, c.month ?? 0, c.day ?? 0,
+                           c.hour ?? 0, c.minute ?? 0, c.second ?? 0)
         guard let ext = fileExtension?.trimmingCharacters(in: CharacterSet(charactersIn: ". ")),
               !ext.isEmpty else { return stamp }
         return stamp + "." + ext
     }
 
-    private static func format(_ pattern: String, date: Date, timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = timeZone
-        formatter.dateFormat = pattern
-        return formatter.string(from: date)
+    private static func gregorianComponents(_ date: Date, timeZone: TimeZone) -> DateComponents {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
     }
 }

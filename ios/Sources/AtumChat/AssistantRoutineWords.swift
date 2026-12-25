@@ -187,10 +187,9 @@ public enum AssistantRoutineWords {
             let month = parts.month < 10 ? "0\(parts.month)" : "\(parts.month)"
             return "\(day)/\(month)" + (withYear ? "/\(parts.year)" : "")
         }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: locale)
-        formatter.timeZone = TimeZone(identifier: timezone) ?? .current
-        formatter.setLocalizedDateFormatFromTemplate(withYear ? "dMMMy" : "dMMM")
-        return formatter.string(from: date)
+        var style = Date.FormatStyle(locale: Locale(identifier: locale)).day().month(.abbreviated)
+        if withYear { style = style.year() }
+        style.timeZone = TimeZone(identifier: timezone) ?? .current
+        return date.formatted(style)
     }
 }

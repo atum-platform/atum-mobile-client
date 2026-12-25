@@ -169,6 +169,28 @@ final class CommunicationNotificationTests: XCTestCase {
         XCTAssertEqual(quick, 7)
     }
 
+    func testFirstOfCancelsTimeoutSleepTaskImmediatelyOnEarlyCompletion() async {
+        let cancelled = CancelledFlag()
+        let start = ContinuousClock.now
+        let value: Int? = await CommunicationNotification.firstOf(seconds: 30, sleep: { seconds in
+            do { try await Task.sleep(for: .seconds(seconds)) }
+            catch {
+                await cancelled.mark()
+                throw error
+            }
+        }) {
+            42
+        }
+        XCTAssertEqual(value, 42)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
+        for _ in 0..<200 {
+            if await cancelled.value { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        let wasCancelled = await cancelled.value
+        XCTAssertTrue(wasCancelled, "timeout sleep task must be cancelled immediately on early completion")
+    }
+
     func testFaceIsBuiltFromSDKAvatarsNeverTheRawEvent() async throws {
         let item = NotificationItem(event: .invite(sender: "@mai:hs.test"), rawEvent: "{\"avatar\":\"mxc://evil.test/x\"}",
             senderInfo: .init(displayName: "Mai", avatarUrl: "mxc://hs.test/mai", isNameAmbiguous: false),
@@ -220,4 +242,9 @@ final class CommunicationNotificationTests: XCTestCase {
 private actor Asked {
     var values = [String]()
     func add(_ value: String) { values.append(value) }
+}
+
+private actor CancelledFlag {
+    var value = false
+    func mark() { value = true }
 }

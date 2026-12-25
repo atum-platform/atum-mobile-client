@@ -191,6 +191,9 @@ public final class NativeDisplaySnapshots {
     private let now: () -> Date
     private var active: Generation?
     private var assistants = Set<NativeDisplayAssistantID>()
+    private var preparedDirectories = Set<String>()
+    private var excludedFromBackupDirectories = Set<String>()
+    package private(set) var directoryPreparationCount = 0
 
     public convenience init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -210,7 +213,10 @@ public final class NativeDisplaySnapshots {
         let generation = Generation(diskKey: diskKey)
         active = generation
         if let root, let files = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
-            for file in files where file.lastPathComponent != diskKey { try? FileManager.default.removeItem(at: file) }
+            for file in files where file.lastPathComponent != diskKey {
+                try? FileManager.default.removeItem(at: file)
+                invalidatePreparedDirectory(under: file)
+            }
         }
         reconcileAssistants(roster(in: generation)?.value ?? [], in: generation)
         return generation
@@ -227,7 +233,11 @@ public final class NativeDisplaySnapshots {
     public func retire(clear: Bool = true) {
         active = nil
         assistants.removeAll()
-        if clear, let root { try? FileManager.default.removeItem(at: root) }
+        if clear, let root {
+            try? FileManager.default.removeItem(at: root)
+            preparedDirectories.removeAll()
+            excludedFromBackupDirectories.removeAll()
+        }
     }
 
     public func profile(in generation: Generation) -> NativeDisplayValue<NativeDisplayProfile>? {
@@ -342,11 +352,16 @@ public final class NativeDisplaySnapshots {
             guard data.count <= slot.maximumBytes else { throw ContractViolation.invalidValue }
             try prepareDirectory(root, excludeFromBackup: true)
             try prepareDirectory(file.deletingLastPathComponent(), excludeFromBackup: false)
-            #if os(iOS)
-            try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            #else
-            try data.write(to: file, options: .atomic)
-            #endif
+            do {
+                try writeAtomically(data, to: file)
+            } catch {
+                // Self-heal if a cached directory was removed underneath us.
+                preparedDirectories.removeAll()
+                excludedFromBackupDirectories.removeAll()
+                try prepareDirectory(root, excludeFromBackup: true)
+                try prepareDirectory(file.deletingLastPathComponent(), excludeFromBackup: false)
+                try writeAtomically(data, to: file)
+            }
         } catch {
             // An unpersistable authoritative replacement must not leave a
             // previous (possibly withdrawn) projection eligible for restore.
@@ -355,7 +370,28 @@ public final class NativeDisplaySnapshots {
     }
 
     func remove(_ path: String, in generation: Generation) {
-        if let file = file(path, in: generation) { try? FileManager.default.removeItem(at: file) }
+        if let file = file(path, in: generation) {
+            try? FileManager.default.removeItem(at: file)
+            invalidatePreparedDirectory(under: file)
+        }
+    }
+
+    private func writeAtomically(_ data: Data, to file: URL) throws {
+        #if os(iOS)
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: file, options: .atomic)
+        #endif
+    }
+
+    private func invalidatePreparedDirectory(under removed: URL) {
+        let prefix = removed.standardizedFileURL.path
+        preparedDirectories = preparedDirectories.filter { path in
+            path != prefix && !path.hasPrefix(prefix + "/")
+        }
+        excludedFromBackupDirectories = excludedFromBackupDirectories.filter { path in
+            path != prefix && !path.hasPrefix(prefix + "/")
+        }
     }
 
     private func file(_ path: String, in generation: Generation) -> URL? {
@@ -369,19 +405,35 @@ public final class NativeDisplaySnapshots {
     }
 
     private func prepareDirectory(_ directory: URL, excludeFromBackup: Bool) throws {
-        #if os(iOS)
-        let attributes: [FileAttributeKey: Any] = [
-            .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
-        ]
-        #else
-        let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
-        #endif
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: attributes)
-        if excludeFromBackup {
+        let key = directory.standardizedFileURL.path
+        let needsCreate = !preparedDirectories.contains(key)
+        let needsExclude = excludeFromBackup && !excludedFromBackupDirectories.contains(key)
+        guard needsCreate || needsExclude else { return }
+        // Creating a new child with intermediate directories would silently
+        // recreate a deleted root without its backup exclusion.
+        if needsCreate, !excludeFromBackup, let root, !FileManager.default.fileExists(atPath: root.path) {
+            preparedDirectories.removeAll()
+            excludedFromBackupDirectories.removeAll()
+            try prepareDirectory(root, excludeFromBackup: true)
+        }
+        directoryPreparationCount += 1
+        if needsCreate {
+            #if os(iOS)
+            let attributes: [FileAttributeKey: Any] = [
+                .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+            ]
+            #else
+            let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+            #endif
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: attributes)
+            preparedDirectories.insert(key)
+        }
+        if needsExclude {
             var url = directory
             var resources = URLResourceValues()
             resources.isExcludedFromBackup = true
             try url.setResourceValues(resources)
+            excludedFromBackupDirectories.insert(key)
         }
     }
 }
