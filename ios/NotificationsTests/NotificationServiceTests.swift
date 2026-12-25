@@ -77,6 +77,34 @@ final class NotificationServiceTests: XCTestCase {
         service.serviceExtensionTimeWillExpire()
         XCTAssertEqual(calls, 1)
     }
+
+    func testOSExpiryOnlyExpiresActiveDeliveriesSoReusedInstanceStillAcceptsLaterPushes() {
+        let service = NotificationService()
+        let content = UNMutableNotificationContent(); content.userInfo = payload
+
+        var firstCalls = 0
+        service.didReceive(.init(identifier: "first", content: content, trigger: nil)) { result in
+            firstCalls += 1
+            XCTAssertEqual(result.title, "")
+        }
+        service.serviceExtensionTimeWillExpire()
+        XCTAssertEqual(firstCalls, 1)
+
+        // A later push on the reused NotificationService instance must NOT be
+        // immediately short-circuited synchronously as expired.
+        var secondDeliveredSynchronously = false
+        var secondCalls = 0
+        service.didReceive(.init(identifier: "second", content: content, trigger: nil)) { _ in
+            secondCalls += 1
+        }
+        secondDeliveredSynchronously = secondCalls > 0
+        XCTAssertFalse(secondDeliveredSynchronously, "reused instance must not stay latched expired")
+
+        // Expiring the second active delivery completes it cleanly once.
+        service.serviceExtensionTimeWillExpire()
+        XCTAssertEqual(secondCalls, 1)
+        XCTAssertEqual(firstCalls, 1)
+    }
     private func project(_ event: TimelineEvent, eventID: String = "$event") throws -> RichPushPresentation.Result {
         let item = NotificationItem(event: .timeline(event: event), rawEvent: "untrusted raw display text",
             senderInfo: .init(displayName: "Mai", avatarUrl: nil, isNameAmbiguous: false),

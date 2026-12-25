@@ -79,6 +79,10 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
     public private(set) var phase: Phase?
     public private(set) var syncState: SyncState = .idle
     public private(set) var backgroundStopPending = false
+    /// Set when returning from the background with a non-current session so the
+    /// coordinator resets transient renewal backoff (never a permanent custody
+    /// refusal) instead of staying stuck offline for 2–10 minutes.
+    public private(set) var shouldResetRenewalBackoff = false
     /// Set on entering the background and kept through `inactive` (iOS goes
     /// background → inactive → active on the way back).
     private var returningFromBackground = false
@@ -88,12 +92,24 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
     /// Avoids issuing a second `.startSync` when `.willEnterForeground` already
     /// started sync milliseconds before `.scenePhase(.active)` arrives.
     private var startedSyncOnForegroundEntry = false
+    /// Avoids signaling a second renewal-backoff reset when `.willEnterForeground`
+    /// already signaled it milliseconds before `.scenePhase(.active)` arrives.
+    private var resetRenewalBackoffOnForegroundEntry = false
 
     public init() {}
 
     /// B30: the quiet `wifi.slash` glyph in the navigation bar.
     public var showsConnectionGlyph: Bool {
         syncState == .offline || syncState == .error
+    }
+
+    /// Consumes the pending foreground renewal-backoff reset signal once the
+    /// coordinator has cleared transient backoff.
+    @discardableResult
+    public mutating func consumeRenewalBackoffReset() -> Bool {
+        guard shouldResetRenewalBackoff else { return false }
+        shouldResetRenewalBackoff = false
+        return true
     }
 
     public mutating func handle(_ event: Event) -> [Action] {
@@ -103,6 +119,7 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
 
         case let .willEnterForeground(sessionIsCurrent):
             var actions: [Action] = []
+            let returning = phase == .background || returningFromBackground
             // A return can be interrupted before SwiftUI delivers .inactive.
             // A subsequent .background must then schedule a new grace period.
             if phase == .background { phase = .inactive }
@@ -110,11 +127,17 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
                 backgroundStopPending = false
                 actions += [.cancelBackgroundStop, .endBackgroundTask]
             }
-            if sessionIsCurrent, !startedSyncOnForegroundEntry,
-               needsStartAfterBackgroundStop || syncState != .running {
-                actions.append(.startSync)
-                needsStartAfterBackgroundStop = false
-                startedSyncOnForegroundEntry = phase != .active
+            if sessionIsCurrent {
+                shouldResetRenewalBackoff = false
+                if !startedSyncOnForegroundEntry,
+                   needsStartAfterBackgroundStop || syncState != .running {
+                    actions.append(.startSync)
+                    needsStartAfterBackgroundStop = false
+                    startedSyncOnForegroundEntry = phase != .active
+                }
+            } else if returning, !resetRenewalBackoffOnForegroundEntry {
+                shouldResetRenewalBackoff = true
+                resetRenewalBackoffOnForegroundEntry = phase != .active
             }
             return actions
 
@@ -143,26 +166,34 @@ public struct SessionLifecyclePolicy: Equatable, Sendable {
         case .active:
             let alreadyStarted = startedSyncOnForegroundEntry
             startedSyncOnForegroundEntry = false
+            let alreadyResetBackoff = resetRenewalBackoffOnForegroundEntry
+            resetRenewalBackoffOnForegroundEntry = false
             if backgroundStopPending {
                 backgroundStopPending = false
                 actions += [.cancelBackgroundStop, .endBackgroundTask]
             }
-            if returningFromBackground {
+            let wasReturning = returningFromBackground
+            if wasReturning {
                 returningFromBackground = false
                 actions.append(.refreshDomainReads)
             }
             if sessionIsCurrent {
+                shouldResetRenewalBackoff = false
                 if needsStartAfterBackgroundStop || (!alreadyStarted && syncState != .running) {
                     actions.append(.startSync)
                     needsStartAfterBackgroundStop = false
                 }
                 actions.append(.wakeSendQueues(.foreground))
+            } else if wasReturning, !alreadyResetBackoff {
+                shouldResetRenewalBackoff = true
             }
         case .inactive:
             // Control Center, the app switcher, a system sheet: keep syncing.
             break
         case .background:
             startedSyncOnForegroundEntry = false
+            resetRenewalBackoffOnForegroundEntry = false
+            shouldResetRenewalBackoff = false
             returningFromBackground = true
             backgroundStopPending = true
             actions += [.beginBackgroundTask, .scheduleBackgroundStop(after: Self.backgroundGraceSeconds)]

@@ -16,6 +16,8 @@ public actor NotificationFetchGate {
 
     package var waitingCount: Int { waiters.count }
     package var isBusy: Bool { busy }
+    public var hasWaiters: Bool { !waiters.isEmpty }
+    public var isIdle: Bool { !busy && waiters.isEmpty }
 
     public func run<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
         try await acquire()

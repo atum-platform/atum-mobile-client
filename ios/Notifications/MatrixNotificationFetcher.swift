@@ -7,19 +7,45 @@ import MatrixRustSDK
 
 /// One SDK client at a time inside the extension's small memory budget.
 /// Overlapping pushes queue in arrival order (at most four waiting) instead of
-/// falling back to the generic alert; each admitted request owns a fresh client.
-/// A queued request's own delivery deadline cancels its wait.
+/// falling back to the generic alert; back-to-back queued pushes for the same
+/// custody `(generation, accessToken)` reuse the single warm client and drop it
+/// cleanly as soon as the queue drains or the OS signals expiry.
 actor MatrixNotificationFetcher {
     static let shared = MatrixNotificationFetcher()
     private let gate = NotificationFetchGate(maxWaiters: 4)
+    private var warmClient: WarmClient?
+
+    private struct WarmClient {
+        let generation: UUID
+        let accessToken: String
+        let client: Client
+        let delegate: ReadOnlyNotificationSession
+    }
 
     func fetch(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws
         -> (notification: FetchedNotification, captureID: UUID?) {
         do {
-            return try await gate.run { try await Self.fetchOnce(roomID: roomID, eventID: eventID, copy: copy) }
+            return try await gate.run {
+                try await self.fetchOnce(roomID: roomID, eventID: eventID, copy: copy)
+            }
         } catch is NotificationFetchGate.Full {
             throw NotificationFallbackReason.fetchBusy
+        } catch {
+            await dropWarmClientIfIdle()
+            throw error
         }
+    }
+
+    /// Releases any warm client immediately (for OS expiry or idle drain).
+    func dropWarmClient() async {
+        guard let warm = warmClient else { return }
+        warmClient = nil
+        try? await warm.client.pause()
+    }
+
+    private func dropWarmClientIfIdle() async {
+        guard await gate.isIdle else { return }
+        await dropWarmClient()
     }
 
     /// One retry and ten-second requests: a waking radio or a slow homeserver
@@ -32,11 +58,92 @@ actor MatrixNotificationFetcher {
         syncPollTimeout: 2, syncNetworkTimeout: 8, decryptionDeadline: 8,
         encryptionSyncPollTimeout: 2, encryptionSyncNetworkTimeout: 6)
 
-    private static func fetchOnce(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws
+    private func fetchOnce(roomID: String, eventID: String, copy: RichPushPresentation.Copy) async throws
         -> (notification: FetchedNotification, captureID: UUID?) {
         try Task.checkCancellation()
         let reader = try MatrixSessionReader.notificationReader()
         let ticket = try await MatrixNotificationSession.current()
+        let (client, delegate) = try await acquireClient(for: ticket, reader: reader, roomID: roomID)
+        do {
+            try delegate.requireCurrent()
+            try Task.checkCancellation()
+            let notifications = try await client.notificationClientWithTimeouts(
+                processSetup: .multipleProcesses,
+                timeouts: Self.notificationTimeouts)
+            let status = try await notifications.getNotification(roomId: roomID, eventId: eventID)
+            try Task.checkCancellation()
+            let roomType = await Self.roomType(client: client, notifications: notifications, roomID: roomID)
+            // Shell revocation runs ahead of the Matrix ban: a Team Space room's name and
+            // text need current authority the app wrote, else the alert stays generic
+            // (and an already-decoded cold invite stays passive/silent generic).
+            let sharedStore = try? NotificationSharedStore()
+            let directory = sharedStore?.readDirectory()
+            let allowsRichContent = TeamSpacePushAuthority.allowsRichContent(
+                roomID: roomID, claimsTeamSpaceType: TeamNotificationPolicy.applies(toRoomType: roomType),
+                directory: directory, ownUserID: ticket.session.userID, now: .now
+            )
+            let result: RichPushPresentation.Result
+            if allowsRichContent, await Self.suppressesTeamNotification(
+                status, client: client, notifications: notifications, roomType: roomType,
+                roomID: roomID, eventID: eventID, ownUserID: ticket.session.userID
+            ) {
+                result = .suppress
+            } else {
+                // A cold invitation from someone this account blocked is dropped
+                // here too. `accountData` reads the SDK's local store (the same
+                // encrypted store and cross-process lock the fetch already
+                // holds), so no extra request and no second shared file.
+                let ignored = Self.isInvite(status)
+                    ? RichPushPresentation.ignoredUserIDs(
+                        accountDataJSON: try? await client.accountData(eventType: Self.ignoredUserListType))
+                    : []
+                result = try Self.presentation(status, eventID: eventID, ownUserID: ticket.session.userID, copy: copy,
+                                               ignoredUserIDs: ignored, allowsRichContent: allowsRichContent,
+                                               expectedCatalogBotUserID: directory?.catalogBotUserID(
+                                                   roomID: roomID, ownUserID: ticket.session.userID))
+            }
+            // The big image is best effort: any failure here keeps the rich text.
+            // A cold invitation never downloads the inviter's (untrusted) avatar:
+            // pass nil so no remote fetch or deadline sleep task is spawned.
+            let thumbnail: (@Sendable (String, Int) async throws -> Data)?
+            if Self.allowsRemoteFaceImage(status) {
+                thumbnail = { uri, side in
+                    let source = try MediaSource.fromUrl(url: uri)
+                    return try await client.getMediaThumbnail(
+                        mediaSource: source, width: UInt64(side), height: UInt64(side)
+                    )
+                }
+            } else {
+                thumbnail = nil
+            }
+            let face = await Self.face(
+                status, result: result, roomID: roomID, ownUserID: ticket.session.userID,
+                store: sharedStore, directory: directory, thumbnail: thumbnail
+            )
+            try delegate.requireCurrent()
+            try Task.checkCancellation()
+            if await !gate.hasWaiters {
+                await dropWarmClient()
+            }
+            return (FetchedNotification(result: result, face: face),
+                    Self.queuedCaptureID(status, result: result, eventID: eventID))
+        } catch {
+            await dropWarmClient()
+            throw error
+        }
+    }
+
+    private func acquireClient(for ticket: MatrixCustodyTicket, reader: MatrixSessionReader, roomID: String) async throws
+        -> (Client, ReadOnlyNotificationSession) {
+        if let warm = warmClient {
+            if warm.generation == ticket.generation,
+               warm.accessToken == ticket.session.accessToken,
+               (try? warm.delegate.requireCurrent()) != nil {
+                return (warm.client, warm.delegate)
+            }
+            // Always drop and pause any previous client before building a new one (1 client max).
+            await dropWarmClient()
+        }
         let paths: MatrixStorePaths
         do { paths = try MatrixStoreDirectory().requireExisting(generation: ticket.generation) }
         catch let error as MatrixStoreFailure { throw error }
@@ -63,7 +170,7 @@ actor MatrixNotificationFetcher {
                 .slidingSyncVersionBuilder(versionBuilder: .unstable)
                 .crossProcessLockConfig(crossProcessLockConfig: .multiProcess(holderName: "atum-nse-" + UUID().uuidString))
                 .setSessionDelegate(sessionDelegate: delegate)
-                .requestConfig(config: requestConfig)
+                .requestConfig(config: Self.requestConfig)
                 .build()
         } catch { throw NotificationFallbackReason.sdkBuildFailed }
         do {
@@ -77,65 +184,11 @@ actor MatrixNotificationFetcher {
                   let curve = await client.encryption().curve25519Key(),
                   let ed = await client.encryption().ed25519Key() else { throw FetchFailure.unavailable }
             try ticket.verifyDeviceKeys(curve25519: curve, ed25519: ed)
-            try delegate.requireCurrent()
-            try Task.checkCancellation()
-            let notifications = try await client.notificationClientWithTimeouts(
-                processSetup: .multipleProcesses,
-                timeouts: notificationTimeouts)
-            let status = try await notifications.getNotification(roomId: roomID, eventId: eventID)
-            try Task.checkCancellation()
-            let roomType = await Self.roomType(client: client, notifications: notifications, roomID: roomID)
-            // Shell revocation runs ahead of the Matrix ban: a Team Space room's name and
-            // text need current authority the app wrote, else the alert stays generic
-            // (and an already-decoded cold invite stays passive/silent generic).
-            let directory = (try? NotificationSharedStore())?.readDirectory()
-            let allowsRichContent = TeamSpacePushAuthority.allowsRichContent(
-                roomID: roomID, claimsTeamSpaceType: TeamNotificationPolicy.applies(toRoomType: roomType),
-                directory: directory, ownUserID: session.userId, now: .now
-            )
-            let result: RichPushPresentation.Result
-            if allowsRichContent, await Self.suppressesTeamNotification(
-                status, client: client, notifications: notifications, roomType: roomType,
-                roomID: roomID, eventID: eventID, ownUserID: session.userId
-            ) {
-                result = .suppress
-            } else {
-                // A cold invitation from someone this account blocked is dropped
-                // here too. `accountData` reads the SDK's local store (the same
-                // encrypted store and cross-process lock the fetch already
-                // holds), so no extra request and no second shared file.
-                let ignored = Self.isInvite(status)
-                    ? RichPushPresentation.ignoredUserIDs(
-                        accountDataJSON: try? await client.accountData(eventType: Self.ignoredUserListType))
-                    : []
-                result = try Self.presentation(status, eventID: eventID, ownUserID: session.userId, copy: copy,
-                                               ignoredUserIDs: ignored, allowsRichContent: allowsRichContent,
-                                               expectedCatalogBotUserID: directory?.catalogBotUserID(
-                                                   roomID: roomID, ownUserID: session.userId))
-            }
-            // The big image is best effort: any failure here keeps the rich text.
-            // A cold invitation never downloads the inviter's (untrusted) avatar:
-            // pass nil so no remote fetch or deadline sleep task is spawned.
-            let thumbnail: (@Sendable (String, Int) async throws -> Data)?
-            if Self.allowsRemoteFaceImage(status) {
-                thumbnail = { uri, side in
-                    let source = try MediaSource.fromUrl(url: uri)
-                    return try await client.getMediaThumbnail(
-                        mediaSource: source, width: UInt64(side), height: UInt64(side)
-                    )
-                }
-            } else {
-                thumbnail = nil
-            }
-            let face = await Self.face(
-                status, result: result, roomID: roomID, ownUserID: session.userId,
-                store: try? NotificationSharedStore(), thumbnail: thumbnail
-            )
-            try? await client.pause()
-            try delegate.requireCurrent()
-            try Task.checkCancellation()
-            return (FetchedNotification(result: result, face: face),
-                    Self.queuedCaptureID(status, result: result, eventID: eventID))
+            warmClient = WarmClient(generation: ticket.generation,
+                                    accessToken: ticket.session.accessToken,
+                                    client: client,
+                                    delegate: delegate)
+            return (client, delegate)
         } catch {
             try? await client.pause()
             throw error
@@ -308,6 +361,14 @@ actor MatrixNotificationFetcher {
     static func face(_ status: NotificationStatus, result: RichPushPresentation.Result, roomID: String,
                      ownUserID: String, store: NotificationSharedStore?,
                      thumbnail: (@Sendable (String, Int) async throws -> Data)? = nil) async -> CommunicationFace? {
+        await face(status, result: result, roomID: roomID, ownUserID: ownUserID,
+                   store: store, directory: store?.readDirectory(), thumbnail: thumbnail)
+    }
+
+    static func face(_ status: NotificationStatus, result: RichPushPresentation.Result, roomID: String,
+                     ownUserID: String, store: NotificationSharedStore?,
+                     directory: NotificationRoomDirectory?,
+                     thumbnail: (@Sendable (String, Int) async throws -> Data)? = nil) async -> CommunicationFace? {
         guard case let .content(content) = result, case let .event(item) = status else { return nil }
         let senderID: String
         switch item.event {
@@ -318,7 +379,7 @@ actor MatrixNotificationFetcher {
             roomID: roomID, senderName: content.senderName, senderAvatarURI: item.senderInfo.avatarUrl,
             roomName: content.roomName, roomAvatarURI: item.roomInfo.avatarUrl, isDirect: item.roomInfo.isDirect)
         let entry = CommunicationNotificationPolicy.entry(roomID: roomID, ownUserID: ownUserID,
-                                                          directory: store?.readDirectory())
+                                                          directory: directory)
         guard let plan = CommunicationNotificationPolicy.plan(input, entry: entry) else { return nil }
         let image = await CommunicationNotification.image(for: plan, store: store, thumbnail: thumbnail)
         return CommunicationFace(plan: plan, roomID: roomID, senderID: senderID, senderName: content.senderName,

@@ -161,6 +161,7 @@ package enum MatrixCustodyRecord {
               e.refreshRetryAt.map({ e.refreshAttempt != nil && $0.timeIntervalSince1970.isFinite }) ?? true,
               e.sdkRevocationEndpoint.map({ e.sdkOAuth == true && MASMetadata.isHTTPS($0) && $0.query == nil &&
                   $0.host == URL(string: issuer)?.host && $0.port == nil }) ?? true,
+              e.cachedMASMetadata.map({ $0.isValid(expectedIssuer: issuer) }) ?? true,
               e.deviceKeys.map({ validKey($0.curve) && validKey($0.ed) }) ?? true else {
             throw MatrixCustodyFailure.storageUnavailable
         }
@@ -172,6 +173,62 @@ package enum MatrixCustodyRecord {
     package struct DeviceKeys: Codable, Equatable, Sendable {
         package let curve, ed: String
         package init(curve: String, ed: String) { self.curve = curve; self.ed = ed }
+    }
+    package struct CachedMASMetadata: Codable, Equatable, Sendable {
+        package let issuer: String
+        package let authorizationEndpoint: URL
+        package let tokenEndpoint: URL
+        package let jwksURI: URL
+        package let revocationEndpoint: URL
+        package let signingAlgorithms: [String]
+
+        package init(issuer: String, authorizationEndpoint: URL, tokenEndpoint: URL,
+                     jwksURI: URL, revocationEndpoint: URL, signingAlgorithms: [String]) {
+            self.issuer = issuer
+            self.authorizationEndpoint = authorizationEndpoint
+            self.tokenEndpoint = tokenEndpoint
+            self.jwksURI = jwksURI
+            self.revocationEndpoint = revocationEndpoint
+            self.signingAlgorithms = signingAlgorithms
+        }
+
+        package init?(validating metadata: MASMetadata) {
+            let candidate = Self(
+                issuer: metadata.issuer,
+                authorizationEndpoint: metadata.authorizationEndpoint,
+                tokenEndpoint: metadata.tokenEndpoint,
+                jwksURI: metadata.jwksURI,
+                revocationEndpoint: metadata.revocationEndpoint,
+                signingAlgorithms: metadata.signingAlgorithms.sorted()
+            )
+            guard candidate.isValid(expectedIssuer: metadata.issuer) else { return nil }
+            self = candidate
+        }
+
+        package func isValid(expectedIssuer: String) -> Bool {
+            guard issuer == expectedIssuer,
+                  let issuerURL = URL(string: issuer),
+                  MASMetadata.isHTTPS(issuerURL), issuerURL.query == nil, issuerURL.port == nil,
+                  !signingAlgorithms.isEmpty, signingAlgorithms.count <= 32,
+                  signingAlgorithms.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 64 }) else {
+                return false
+            }
+            return [authorizationEndpoint, tokenEndpoint, jwksURI, revocationEndpoint].allSatisfy {
+                MASMetadata.isHTTPS($0) && $0.query == nil && $0.host == issuerURL.host && $0.port == nil
+            }
+        }
+
+        package func masMetadata(expectedIssuer: String) -> MASMetadata? {
+            guard isValid(expectedIssuer: expectedIssuer) else { return nil }
+            return MASMetadata(
+                issuer: issuer,
+                authorizationEndpoint: authorizationEndpoint,
+                tokenEndpoint: tokenEndpoint,
+                jwksURI: jwksURI,
+                revocationEndpoint: revocationEndpoint,
+                signingAlgorithms: Set(signingAlgorithms)
+            )
+        }
     }
     package struct Envelope: Codable, Equatable, Sendable {
         package let version: Int
@@ -185,10 +242,11 @@ package enum MatrixCustodyRecord {
         package var refreshRetryAt: Date? = nil
         package var sdkOAuth: Bool? = nil
         package var sdkRevocationEndpoint: URL? = nil
+        package var cachedMASMetadata: CachedMASMetadata? = nil
         package init(version: Int, installationID: UUID, generation: UUID, issuer: String, subject: String,
                      session: MatrixStoredSession, passphrase: String, phase: Phase, deviceKeys: DeviceKeys?,
                      refreshAttempt: UUID? = nil, refreshRetryAt: Date? = nil, sdkOAuth: Bool? = nil,
-                     sdkRevocationEndpoint: URL? = nil) {
+                     sdkRevocationEndpoint: URL? = nil, cachedMASMetadata: CachedMASMetadata? = nil) {
             self.version = version
             self.installationID = installationID
             self.generation = generation
@@ -202,6 +260,7 @@ package enum MatrixCustodyRecord {
             self.refreshRetryAt = refreshRetryAt
             self.sdkOAuth = sdkOAuth
             self.sdkRevocationEndpoint = sdkRevocationEndpoint
+            self.cachedMASMetadata = cachedMASMetadata
         }
     }
 }

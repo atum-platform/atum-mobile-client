@@ -255,6 +255,44 @@ final class NativeDisplaySnapshotsTests: XCTestCase {
         XCTAssertNil(relaunched.place(for: row.identity, in: relaunchedGen))
     }
 
+    func testDirectoryPreparationIsCachedAcrossWritesAndSelfHealsAfterRemoval() throws {
+        let store = NativeDisplaySnapshots(root: root)
+        let generation = store.activate(scope)
+        let date = Date()
+        let rows = try agents().compactMap(NativeDisplayAssistant.init)
+        let row = try XCTUnwrap(rows.first)
+
+        // First write prepares root (with isExcludedFromBackup) + scope directory = 2 preps.
+        store.saveProfile(.init(value: profile, observedAt: date), in: generation)
+        XCTAssertEqual(store.directoryPreparationCount, 2)
+        XCTAssertEqual(try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+
+        // Repeated writes in the same scope directory do zero redundant directory preps.
+        store.saveProfile(.init(value: profile, observedAt: date), in: generation)
+        store.saveRoster(.init(value: rows, observedAt: date), in: generation)
+        XCTAssertEqual(store.directoryPreparationCount, 2)
+
+        // Writing a place prepares the `place/` subdirectory once, then caches it.
+        store.setPlace(.init(value: .cloud, observedAt: date), for: row.identity, in: generation)
+        XCTAssertEqual(store.directoryPreparationCount, 3)
+        store.setPlace(.init(value: .mac, observedAt: date), for: row.identity, in: generation)
+        XCTAssertEqual(store.directoryPreparationCount, 3)
+
+        // External removal of root self-heals on next write and restores isExcludedFromBackup.
+        try FileManager.default.removeItem(at: root)
+        store.saveProfile(.init(value: profile, observedAt: date), in: generation)
+        XCTAssertEqual(store.profile(in: generation), NativeDisplayValue(value: profile, observedAt: date))
+        XCTAssertEqual(try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        XCTAssertEqual(store.directoryPreparationCount, 5)
+
+        // retire(clear: true) invalidates the cache so the next scope recreates root cleanly.
+        store.retire(clear: true)
+        let next = store.activate(scope)
+        store.saveProfile(.init(value: profile, observedAt: date), in: next)
+        XCTAssertEqual(store.profile(in: next), NativeDisplayValue(value: profile, observedAt: date))
+        XCTAssertEqual(try root.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
     private func file(_ name: String) throws -> URL {
         let directory = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
         return directory.appendingPathComponent(name)

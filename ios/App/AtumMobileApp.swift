@@ -26,8 +26,10 @@ struct AtumMobileApp: App {
             LiveCaptureRuntime.shared.registerAppDependencies()
         }
         LiveReporting.shared.start()
-        VoiceNoteFile.cleanForLaunch()
-        Task { await AttachmentPreparer.shared.cleanForLaunch() }
+        Task(priority: .utility) {
+            VoiceNoteFile.cleanForLaunch()
+            await AttachmentPreparer.shared.cleanForLaunch()
+        }
         #if DEBUG
         disablesAnimations = AtumDebugLaunch.configure(arguments: arguments)
         AtumDebugLaunch.configureS6(arguments: arguments)

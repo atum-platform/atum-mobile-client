@@ -301,4 +301,50 @@ final class AtumCopyTests: XCTestCase {
         XCTAssertThrowsError(try copy.text("desktop.atum.nav.home", locale: "fr"))
         XCTAssertThrowsError(try copy.text("missing.copy", locale: "vi"))
     }
+
+    func testActiveLocaleFastPathDecodesOnlyRequestedLocalesAndMatchesFullParity() throws {
+        let catalogData = try AtumDesign.data(for: "Localizable.xcstrings")
+        let contractData = try AtumDesign.data(for: "copy-contract.json")
+        let locales = Set(try AtumDesign.manifest().locales)
+
+        let lean = try AtumCopy(catalogData: catalogData, contractData: contractData,
+                                locales: locales, preferredLocales: ["vi", "en"])
+        XCTAssertEqual(lean.loadedLocales, Set(["vi", "en"]))
+
+        let full = try AtumCopy()
+        // Plain, plural, exact-value, and array-length checks across all 5 locales.
+        let key = "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.pauseHint"
+        XCTAssertEqual(try lean.text(key, locale: "vi"), try full.text(key, locale: "vi"))
+        XCTAssertEqual(try lean.text(key, locale: "en"), try full.text(key, locale: "en"))
+        XCTAssertEqual(lean.loadedLocales, Set(["vi", "en"]), "querying preloaded locales stays lean")
+
+        for locale in ["ja", "zh", "zh-Hant"] {
+            XCTAssertEqual(try lean.text(key, locale: locale), try full.text(key, locale: locale), locale)
+            XCTAssertEqual(
+                try lean.text("shared.matrix-team-space-copy.copy.inviteLinkDuration",
+                              locale: locale, arguments: [.number(2)]),
+                try full.text("shared.matrix-team-space-copy.copy.inviteLinkDuration",
+                              locale: locale, arguments: [.number(2)]),
+                locale
+            )
+            XCTAssertEqual(
+                try lean.text("desktop.atum.agents.photoUploading",
+                              locale: locale, arguments: [.number(1)]),
+                try full.text("desktop.atum.agents.photoUploading",
+                              locale: locale, arguments: [.number(1)]),
+                locale
+            )
+            XCTAssertEqual(
+                try lean.arrayLength("src.matrix.chat-copy.copies.starters", locale: locale),
+                try full.arrayLength("src.matrix.chat-copy.copies.starters", locale: locale),
+                locale
+            )
+        }
+        XCTAssertEqual(lean.loadedLocales, locales)
+
+        let preferred = try AtumCopy(preferredLocale: "vi")
+        for locale in locales {
+            XCTAssertEqual(try preferred.text(key, locale: locale), try full.text(key, locale: locale), locale)
+        }
+    }
 }

@@ -6,6 +6,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Intents
+import os
 import UIKit
 import UniformTypeIdentifiers
 import UserNotifications
@@ -183,19 +184,71 @@ enum CommunicationNotification {
 
     // MARK: Deadlines
 
-    /// The operation's value, or nil once `seconds` pass. Unlike a task group
-    /// it does not wait for an SDK call that ignores cancellation.
+    /// The operation's value, or nil once `seconds` pass. Cancels the timeout
+    /// sleep task immediately on early completion, and returns immediately at
+    /// the deadline even if an SDK/Intents call ignores cancellation.
     static func firstOf<T: Sendable>(seconds: Double,
                                      _ operation: @escaping @Sendable () async throws -> T) async -> T? {
-        let gate = ResumeOnce<T?>()
-        return await withCheckedContinuation { continuation in
-            gate.set(continuation)
-            let work = Task { gate.resume(try? await operation()) }
-            Task {
-                try? await Task.sleep(for: .seconds(seconds))
-                work.cancel()
-                gate.resume(nil)
+        await firstOf(seconds: seconds, sleep: { try await Task.sleep(for: .seconds($0)) }, operation)
+    }
+
+    static func firstOf<T: Sendable>(seconds: Double,
+                                     sleep: @escaping @Sendable (Double) async throws -> Void,
+                                     _ operation: @escaping @Sendable () async throws -> T) async -> T? {
+        struct State: Sendable {
+            var continuation: CheckedContinuation<T?, Never>?
+            var work: Task<Void, Never>?
+            var timeout: Task<Void, Never>?
+            var finished = false
+        }
+        let state = OSAllocatedUnfairLock(initialState: State())
+        @Sendable func complete(_ value: T?) {
+            let (continuation, work, timeout) = state.withLock { s
+                -> (CheckedContinuation<T?, Never>?, Task<Void, Never>?, Task<Void, Never>?) in
+                let active = (s.continuation, s.work, s.timeout)
+                s.continuation = nil
+                s.work = nil
+                s.timeout = nil
+                s.finished = true
+                return active
             }
+            work?.cancel()
+            timeout?.cancel()
+            continuation?.resume(returning: value)
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let shouldStart = state.withLock { s -> Bool in
+                    if s.finished || Task.isCancelled {
+                        s.finished = true
+                        return false
+                    }
+                    s.continuation = continuation
+                    return true
+                }
+                guard shouldStart else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let work = Task { complete(try? await operation()) }
+                let timeout = Task {
+                    do { try await sleep(seconds) }
+                    catch { return }
+                    complete(nil)
+                }
+                let cancelNow = state.withLock { s -> Bool in
+                    if s.finished { return true }
+                    s.work = work
+                    s.timeout = timeout
+                    return false
+                }
+                if cancelNow {
+                    work.cancel()
+                    timeout.cancel()
+                }
+            }
+        } onCancel: {
+            complete(nil)
         }
     }
 }
@@ -214,31 +267,4 @@ enum MonogramGradient {
 private struct InteractionBox: @unchecked Sendable {
     let value: INInteraction
     init(_ value: INInteraction) { self.value = value }
-}
-
-private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<T, Never>?
-    private var pending: T?
-    private var done = false
-
-    func set(_ continuation: CheckedContinuation<T, Never>) {
-        let early: T? = lock.withLock {
-            if done, let pending { self.pending = nil; return pending }
-            self.continuation = continuation
-            return nil
-        }
-        if let early { continuation.resume(returning: early) }
-    }
-
-    func resume(_ value: T) {
-        let target: CheckedContinuation<T, Never>? = lock.withLock {
-            guard !done else { return nil }
-            done = true
-            if let continuation { self.continuation = nil; return continuation }
-            pending = value
-            return nil
-        }
-        target?.resume(returning: value)
-    }
 }
