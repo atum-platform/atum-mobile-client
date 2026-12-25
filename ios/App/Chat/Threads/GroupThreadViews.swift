@@ -66,14 +66,12 @@ struct ThreadSummaryCapsule: View {
     let thread: CompanyThread
     let open: () -> Void
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.chatMembers) private var members
-    @Environment(\.chatRoomFace) private var roomFace
     @ScaledMetric(relativeTo: .footnote) private var face: CGFloat = 20
 
     var body: some View {
-        if let theme {
+        if let theme = chat.theme {
             let kit = theme.design.kit
             let copy = GroupThreadsCopy(design: theme.design)
             let when = GroupThreadsTime.label(Self.date(thread.lastActivityAt), locale: theme.design.locale)
@@ -128,7 +126,7 @@ struct ThreadSummaryCapsule: View {
             .map { message in
                 ChatFace.reader(ChatReader(userID: message.senderID, name: message.senderName,
                                            avatarURI: message.senderAvatarURI),
-                                kind: .group, roomFace: roomFace, members: members)
+                                kind: .group, roomFace: chat.roomFace, members: chat.members)
             }
     }
 
@@ -139,7 +137,7 @@ struct ThreadSummaryCapsule: View {
 struct ThreadRepliesRule: View {
     let count: Int
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -197,14 +195,16 @@ struct GroupThreadScreen: View {
                 GroupThreadsMessage(design: design, text: copy.threadUnavailable)
                     .accessibilityIdentifier("chat.thread.unavailable")
             } else if let store {
-                ChatScreen(store: store, design: design, mediaAccess: .live { [weak model] in model },
-                           loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
-                           thread: chrome,
-                           // REL-B2: a thread in a group an assistant reads
-                           // asks first, as the group's own chat does.
-                           aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
-                                                                    focusedContext: store.aiConsentContext)
-                               ? { model.setAIProviderConsent(.allowed) } : nil)
+                ChatScreen(store: store, design: design,
+                           presentation: ChatScreenPresentation(
+                               thread: chrome,
+                               // REL-B2: a thread in a group an assistant reads
+                               // asks first, as the group's own chat does.
+                               aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
+                                                                        focusedContext: store.aiConsentContext)
+                                   ? { model.setAIProviderConsent(.allowed) } : nil),
+                           dependencies: ChatScreenDependencies(mediaAccess: .live { [weak model] in model },
+                                                                thumbnailLoader: model.chatThumbnailLoader))
                     .environment(\.chatThreadSummaries,
                                  ChatThreadSummaries(mode: .insideThread(rootID: rootID),
                                                      threads: live?.summaries ?? [:], open: { _ in }))

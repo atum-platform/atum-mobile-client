@@ -139,11 +139,10 @@ struct AppBotChatChipsStrip: View {
     let facts: AppBotChatChipsPolicy.StripFacts
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.appBotPresentation) private var appBot
-    @Environment(\.appBotPresenter) private var presenter
-    /// On a look's ground every chip colour is
-    /// the look's (`LookChipColors`); without one the Kit chip draws.
-    @Environment(\.chatLook) private var look
+    @Environment(\.chatRowEnvironment) private var chat
+    private var appBot: AppBotPresentation? { chat.appBot }
+    private var presenter: AppBotPresenter? { chat.appBotPresenter }
+    private var look: ResolvedConversationLook? { chat.look }
     /// Bumped once by the single one-shot expiry timer when the earliest
     /// visible dynamic chip expires (zero periodic wakeups).
     @State private var expiryTick: UInt64 = 0

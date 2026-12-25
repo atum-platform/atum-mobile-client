@@ -7,7 +7,7 @@ import SwiftUI
 /// row, so it never adds or removes height above the anchored rows
 /// (`TranscriptView.loadingEarlierOverlay`).
 struct LoadingEarlierRow: View {
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     static let atom: CGFloat = 22

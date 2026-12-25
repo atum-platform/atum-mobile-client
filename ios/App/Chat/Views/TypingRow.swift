@@ -8,18 +8,14 @@ struct TypingRow: View {
     let kind: RoomKind
     let roomTitle: String
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.chatRoomFace) private var roomFace
-    @Environment(\.chatMembers) private var members
-    @Environment(\.chatFlatRuns) private var flat
-    @Environment(\.chatNeutralPeerFace) private var neutralPeerFace
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.agentScreenWatch) private var watch
     @Environment(\.colorScheme) private var scheme
 
     static let faceGap: CGFloat = 8
 
     var body: some View {
-        if let theme {
+        if let theme = chat.theme {
             let kit = theme.design.kit
             let working = WorkingLineSteps.text(for: row, design: theme.design)
             let faces = typingFaces
@@ -63,10 +59,10 @@ struct TypingRow: View {
     }
 
     private var typingFaces: [ChatFace] {
-        guard row.showsTypingDots, kind.showsSenderFace || flat else { return [] }
+        guard row.showsTypingDots, kind.showsSenderFace || chat.flatRuns else { return [] }
         return row.typingParticipants.prefix(TypingFaces.maximum).map {
-            var face = ChatFace.typing($0, kind: kind, roomTitle: roomTitle, roomFace: roomFace, members: members)
-            if neutralPeerFace {
+            var face = ChatFace.typing($0, kind: kind, roomTitle: roomTitle, roomFace: chat.roomFace, members: chat.members)
+            if chat.neutralPeerFace {
                 face.matrixAvatarURI = nil; face.avatar = nil; face.sha256 = nil; face.candidates = []
             }
             return face
@@ -84,7 +80,7 @@ struct TypingRow: View {
     }
 
     private func typingLabel(_ theme: ChatTheme) -> String? {
-        guard kind.showsSenderFace || flat else {
+        guard kind.showsSenderFace || chat.flatRuns else {
             let names: [String] = if case let .typing(values) = row.item.kind { values } else { [] }
             let name = row.typingParticipants.first?.name ?? names.first ?? roomTitle
             return ChatCopy.text(theme.design, .typingOne, [.text(name)])
@@ -107,7 +103,7 @@ enum TypingCopyText {
 
 struct TypingFaces: View {
     let faces: [ChatFace]
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     static let maximum = 3
@@ -139,7 +135,7 @@ struct TypingFaces: View {
 }
 
 struct TypingBubble: View {
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     static let minHeight: CGFloat = 36

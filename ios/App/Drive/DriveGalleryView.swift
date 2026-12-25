@@ -76,7 +76,7 @@ struct DriveGalleryView: View {
         }
         .accessibilityIdentifier("drive.gallery")
         .atumSheet(item: $sharing, onDismiss: discardStagedShare) { staged in
-            DriveShareSheet(url: staged.url)
+            AtumActivityShareSheet(items: [staged.url])
                 .ignoresSafeArea(edges: .bottom)
         }
         .task(id: selection) {
@@ -407,17 +407,6 @@ private struct DrivePDFView: UIViewRepresentable {
 struct DriveStagedShare: Identifiable {
     let url: URL
     var id: String { url.path }
-}
-
-/// The iOS share sheet for one staged file.
-private struct DriveShareSheet: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 /// A Drive file under its own name for the share sheet: the cache keeps files

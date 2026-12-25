@@ -163,7 +163,7 @@ struct ChatFaceView: View {
     let face: ChatFace
     let size: CGFloat
 
-    @Environment(\.chatLoadMatrixThumbnail) private var loadMatrixThumbnail
+    @Environment(\.chatRowEnvironment.loadMatrixThumbnail) private var loadMatrixThumbnail
 
     var body: some View {
         AtumSourcedAvatar(kind: face.kind, name: face.name, mark: face.avatar?.agentMark, size: size,

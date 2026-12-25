@@ -1,6 +1,5 @@
 import QuickLook
 import SwiftUI
-import UIKit
 import AtumNativeAPI
 import AtumDrive
 
@@ -25,6 +24,9 @@ struct DriveScreen: View {
     var reauthenticate: (@MainActor () async -> Bool)? = nil
     /// RD-9: the `+` flow, shared by the root and every pushed folder.
     @State private var createFlow = DriveCreateFlow()
+    @State private var quickLookURL: URL?
+    @State private var exportShare: DriveStagedShare?
+    @State private var stagedPreviewURL: URL?
     private var kit: AtumKit { design.kit }
 
     var body: some View {
@@ -40,28 +42,14 @@ struct DriveScreen: View {
             .sensoryFeedback(.success, trigger: model.connection) { old, new in
                 old == .connecting && new == .ready
             }
-            .atumSheet(item: $model.preview, onDismiss: {
-                model.dismissPreview()
-                DriveShareFile.clear()
-            }) { preview in
-                Group {
-                    switch preview.presentation {
-                    case .quickLook:
-                        VStack(spacing: 0) {
-                            if preview.isStale {
-                                Text(DriveCopy(design: design).stale)
-                                    .font(.footnote)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.horizontal, kit.space(.s4))
-                                    .padding(.vertical, kit.space(.s3))
-                            }
-                            DriveQuickLook(url: preview.url, name: preview.name)
-                    }
-                    case .export:
-                        DriveActivityView(url: preview.url, name: preview.name)
-                    }
-                }
-                .ignoresSafeArea(edges: .bottom)
+            .onChange(of: model.preview?.id, initial: true) { _, _ in syncPreviewPresentation() }
+            .quickLookPreview(Binding(
+                get: { quickLookURL },
+                set: { if $0 == nil { dismissPreviewSession() } }
+            ))
+            .atumSheet(item: $exportShare, onDismiss: dismissPreviewSession) { staged in
+                AtumActivityShareSheet(items: [staged.url])
+                    .ignoresSafeArea(edges: .bottom)
             }
             // Pictures and PDFs: desktop's gallery as a swipeable preview.
             .atumSheet(item: $model.gallery, onDismiss: {
@@ -83,6 +71,23 @@ struct DriveScreen: View {
             } message: { notice in
                 Text(DriveCopy(design: design).notice(notice))
             }
+    }
+
+    private func syncPreviewPresentation() {
+        if let url = stagedPreviewURL { DriveShareFile.discard(url); stagedPreviewURL = nil }
+        guard let preview = model.preview else { quickLookURL = nil; exportShare = nil; return }
+        let staged = DriveShareFile.make(from: preview.url, name: preview.name)
+        stagedPreviewURL = staged
+        let url = staged ?? preview.url
+        quickLookURL = preview.presentation == .quickLook ? url : nil
+        exportShare = preview.presentation == .export ? DriveStagedShare(url: url) : nil
+    }
+
+    private func dismissPreviewSession() {
+        if let url = stagedPreviewURL { DriveShareFile.discard(url); stagedPreviewURL = nil }
+        quickLookURL = nil; exportShare = nil
+        model.dismissPreview()
+        DriveShareFile.clear()
     }
 }
 
@@ -1120,61 +1125,4 @@ extension DriveFileFamily {
         case .other: "File"
         }
     }
-}
-
-private struct DriveQuickLook: UIViewControllerRepresentable {
-    let url: URL
-    let name: String
-
-    func makeCoordinator() -> Coordinator { Coordinator(url: url, name: name) }
-
-    func makeUIViewController(context: Context) -> UINavigationController {
-        let controller = QLPreviewController()
-        controller.dataSource = context.coordinator
-        return UINavigationController(rootViewController: controller)
-    }
-
-    func updateUIViewController(_ controller: UINavigationController, context: Context) {}
-
-    final class Coordinator: NSObject, QLPreviewControllerDataSource {
-        let item: Item
-        init(url: URL, name: String) { item = Item(url: url, name: name) }
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-        func previewController(_ controller: QLPreviewController,
-                               previewItemAt index: Int) -> any QLPreviewItem { item }
-    }
-
-    final class Item: NSObject, QLPreviewItem {
-        let url: URL
-        let name: String
-        init(url: URL, name: String) { self.url = url; self.name = name }
-        var previewItemURL: URL? { url }
-        var previewItemTitle: String? { name }
-    }
-}
-
-private struct DriveActivityView: UIViewControllerRepresentable {
-    let url: URL
-    let name: String
-
-    final class Coordinator {
-        var staged: URL?
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    /// Shares the file under its own name, not the cache's key. The staged
-    /// copy is removed when the sheet goes away, whatever its binding says.
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let staged = DriveShareFile.make(from: url, name: name)
-        context.coordinator.staged = staged
-        return UIActivityViewController(activityItems: [staged ?? url], applicationActivities: nil)
-    }
-
-    static func dismantleUIViewController(_ controller: UIActivityViewController,
-                                          coordinator: Coordinator) {
-        if let staged = coordinator.staged { DriveShareFile.discard(staged) }
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

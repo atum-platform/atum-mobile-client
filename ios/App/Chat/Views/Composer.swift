@@ -23,16 +23,18 @@ struct ChatComposer: View {
 
     @State private var focused = false
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.chatSendAccent) private var sendAccent
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.chatMediaPresenter) private var mediaPresenter
-    @Environment(\.chatMediaAccess) private var mediaAccess
-    @Environment(\.chatAttachmentCapability) private var attachmentCapability
-    @Environment(\.appBotPresentation) private var appBot
-    @Environment(\.appBotPresenter) private var appBotPresenter
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.appBotChatChips) private var appBotChatChips
     @State private var voicePhase = VoiceNotePresentation.Phase.idle
     @ScaledMetric(relativeTo: .body) private var scaledCircle: CGFloat = 36
+
+    private var sendAccent: LookAccentFill? { chat.sendAccent }
+    private var mediaPresenter: ChatMediaPresenter? { chat.mediaPresenter }
+    private var mediaAccess: ChatMediaAccess { chat.mediaAccess }
+    private var attachmentCapability: ChatAttachmentCapability { chat.attachmentCapability }
+    private var appBot: AppBotPresentation? { chat.appBot }
+    private var appBotPresenter: AppBotPresenter? { chat.appBotPresenter }
 
     init(store: LiveConversationStore, design: LiveDesign, haptics: ChatHaptics,
          modelActions: AssistantModelActions?,
@@ -1110,7 +1112,7 @@ struct ComposerMentionPicker: View {
     let store: LiveConversationStore
     let design: LiveDesign
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.chatLoadMatrixThumbnail) private var loadMatrixThumbnail
+    @Environment(\.chatRowEnvironment.loadMatrixThumbnail) private var loadMatrixThumbnail
 
     var body: some View {
         let bot = store.companyBot

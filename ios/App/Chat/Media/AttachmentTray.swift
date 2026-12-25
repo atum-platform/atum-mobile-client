@@ -6,7 +6,7 @@ import UIKit
 struct AttachmentTray: View {
     let state: ChatMediaComposerState
     let design: LiveDesign
-    @Environment(\.chatMediaPresenter) private var presenter
+    @Environment(\.chatRowEnvironment.mediaPresenter) private var presenter
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {

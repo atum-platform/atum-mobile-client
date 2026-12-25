@@ -307,19 +307,21 @@ struct CompanyThreadDetail: View {
             if available == false {
                 unavailable
             } else if let store {
-                ChatScreen(store: store, design: design, teamSpaceChat: true,
-                           mediaAccess: .live { [model] in model },
-                           loadMatrixThumbnail: { uri, side in await model.avatarThumbnail(uri: uri, pixelSide: side) },
-                           thread: chrome,
-                           // REL-B2: the thread's own context carries its
-                           // agent binding, so a bound thread asks first.
-                           aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
-                                                                    focusedContext: store.aiConsentContext)
-                               ? { model.setAIProviderConsent(.allowed) } : nil,
-                           // Only the channel's own company: a thread never borrows another's bot.
-                           companyBot: companyBot.flatMap {
-                               model.companyWorkspace.companyID(owning: roomID) == $0.companyID ? $0 : nil
-                           })
+                ChatScreen(store: store, design: design,
+                           presentation: ChatScreenPresentation(
+                               teamSpaceChat: true,
+                               thread: chrome,
+                               // REL-B2: the thread's own context carries its
+                               // agent binding, so a bound thread asks first.
+                               aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID,
+                                                                        focusedContext: store.aiConsentContext)
+                                   ? { model.setAIProviderConsent(.allowed) } : nil,
+                               // Only the channel's own company: a thread never borrows another's bot.
+                               companyBot: companyBot.flatMap {
+                                   model.companyWorkspace.companyID(owning: roomID) == $0.companyID ? $0 : nil
+                               }),
+                           dependencies: ChatScreenDependencies(mediaAccess: .live { [model] in model },
+                                                                thumbnailLoader: model.chatThumbnailLoader))
             } else {
                 ProgressView()
             }

@@ -3085,14 +3085,13 @@ private struct LiveChatHost: View {
     let shell: RootShell
     let roomID: String
     @Environment(\.colorScheme) private var scheme
+    @State private var depsCache = LiveChatDependenciesCache()
 
     private var model: LiveAppModel { shell.model }
     private var router: Router { shell.router }
     private var design: LiveDesign { shell.design }
     private var companyThreads: CompanyThreadsCoordinator { shell.companyThreads }
     private var groupThreads: GroupThreadsCoordinator { shell.groupThreads }
-    private var personHandles: PersonHandleLookup { shell.personHandles }
-    private var teamSpaceGate: TeamSpaceBetaGate { shell.teamSpaceGate }
 
     @ViewBuilder var body: some View {
         if let store = model.conversation, store.roomID == roomID {
@@ -3100,154 +3099,46 @@ private struct LiveChatHost: View {
             let botDMClaim = model.presentationBotDMClaim(roomID: roomID)
             let neutralBotDMFace = RoomRootDestination.usesNeutralBotDMFace(classification, botDMClaim: botDMClaim)
             let companyBot = shell.companyBotChatContext(roomID: roomID, neutralRoomFace: neutralBotDMFace)
-            ChatScreen(
-                store: store, design: design, avatar: neutralBotDMFace ? nil : model.conversationAvatar,
+            let deps = depsCache.dependencies(shell: shell, roomID: roomID)
+            let presentation = ChatScreenPresentation(
+                avatar: neutralBotDMFace ? nil : model.conversationAvatar,
                 info: model.chatInfoPresentation(roomID: roomID),
                 teamSpaceChat: RoomRootDestination.flatTeamSpaceChat(classification, botDMClaim: botDMClaim),
                 neutralRoomFace: neutralBotDMFace,
-                infoActions: ChatInfoActions(
-                    setPinned: { model.setRoomPinned($0, isPinned: $1) },
-                    setMuted: { model.setRoomMuted($0, isMuted: $1) },
-                    deleteAppRoom: { roomID in
-                        model.hideAppRoom(roomID)
-                        router.popHomeToRoot()
-                    },
-                    leaveCompany: { companyID in
-                        Task { await model.companyWorkspace.leave(companyID: companyID) }
-                    },
-                    assistantDefinition: model.assistantDefinitionActions(roomID: roomID),
-                    assistantModels: model.assistantModelActions(roomID: roomID),
-                    assistantModelDestinations: model.assistantModelDestinationActions(roomID: roomID),
-                    assistantHome: model.assistantHomeActions(roomID: roomID),
-                    assistantAvatar: model.assistantAvatarActions(roomID: roomID),
-                    assistantPresentation: model.assistantPresentationActions(roomID: roomID),
-                    assistantRoutines: model.assistantRoutineActions(roomID: roomID),
-                    assistantHandles: model.assistantHandleActions(roomID: roomID),
-                    assistantRetire: model.assistantRetireActions(roomID: roomID),
-                    onAssistantRetired: { router.popHomeToRoot() },
-                    openStore: { router.openStore(shelf: $0) },
-                    // The Chief of Staff and "You" offer no Delete chat, Leave or Ignore (lane 2 D5).
-                    exitRoom: model.offersPersonalExits(roomID: roomID) ? { roomID, action in
-                        model.exitRoom(roomID, action)
-                        router.popHomeToRoot()
-                    } : nil,
-                    setIgnored: model.offersPersonalExits(roomID: roomID)
-                        ? { await model.setIgnored(userID: $0, ignored: $1) } : nil,
-                    viewerIsFounder: model.isFounderAccount,
-                    setLowPriority: { model.setRoomLowPriority($0, isLowPriority: $1) },
-                    loadDetails: { await model.chatPanelDetails(roomID: $0) },
-                    moderateMember: { await model.moderateMember(roomID: $0, userID: $1, action: $2) },
-                    assistantTurnStop: model.assistantTurnStopActions(roomID: roomID),
-                    sharedCollections: model.sharedCollectionsOpener(roomID: roomID),
-                    companyChannel: CompanyChannelActions(
-                        loadFacts: { await model.companyChannelFacts(roomID: $0) },
-                        loadPinned: { await model.companyPinnedRows(roomID: $0) },
-                        // Wave 1: the channel's admission controls; leaving closes the channel.
-                        admission: model.companyWorkspace.channelHooks(
-                            roomID: roomID,
-                            openRoom: { shell.routeFromRootDestination($0) },
-                            onExit: { router.popHomeToRoot() })),
-                    appPanel: model.appPanelActions(roomID: roomID),
-                    appManage: model.appManageActions(roomID: roomID),
-                    agentDesk: model.agentDeskActions(roomID: roomID),
-                    // HC-7: Rename from the panel (desktop conversation menu).
-                    rename: model.offersPersonalExits(roomID: roomID)
-                        ? ChatRenameActions(request: { await model.renameRequest(roomID: $0) },
-                                            save: { await model.rename($0, to: $1) }) : nil,
-                    // S3: the four-choice room notification menu.
-                    notifications: model.chatNotificationActions,
-                    handles: personHandles,
-                    groupThreads: groupThreads.panelThreads(roomID: roomID),
-                    roomPins: groupThreads.panelPins(roomID: roomID),
-                    personalContact: model.personalContactPeer(roomID: roomID).flatMap { peer in
-                        shell.personalContactsActions.map { PersonalContactInfoActions(peerUserID: peer, contacts: $0) }
-                    },
-                    assistantReachability: model.assistantReachabilityContext(roomID: roomID)
-                ),
+                infoActions: liveInfoActions(base: deps),
                 appBot: model.appBotPresentation(roomID: roomID),
-                loadAppBotComposerActions: { await model.loadAppComposerActions(roomID: roomID) },
                 appBotComposerReadKey: model.appComposerReadKey(roomID: roomID),
                 appBotCatalog: model.appBotCatalogPresentation(),
                 appBotChatChips: model.appBotChatChipsContext(roomID: roomID),
-                onOpenAppBot: { router.open(app: $0) },
-                // A first-party board link stays in Atum (desktop `openMatrixMarkdownLink`):
-                // Team space → that company → Board, and the card.
-                onOpenCompanyBoard: { target in
-                    // REL-B1: without beta features Team Space is hidden, so a board
-                    // link opens nothing and no board request waits for a later account.
-                    guard !teamSpaceGate.isHidden else { return }
-                    if router.spaceSwitchEnabled {
-                        // Sol R1 P1 #3: the board's company becomes the scope
-                        // and the workspace together. Staying inside the
-                        // already-active company survives transient staleness;
-                        // switching into another company requires fresh confirmation.
-                        let eligibleCompanyIDs = router.spaceScope.companyID == target.companyID
-                            ? model.companyWorkspace.retainedCompanyIDs
-                            : model.companyWorkspace.confirmedCompanyIDs
-                        guard eligibleCompanyIDs.contains(target.companyID),
-                              model.companyWorkspace.requestBoardLink(target) else { return }
-                        // REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the company's Board tab,
-                        // whose root opens the card; the chat stays under Chats.
-                        router.showCompanyPage(.board, companyID: target.companyID,
-                                               confirmedCompanyIDs: eligibleCompanyIDs)
-                    } else if model.companyWorkspace.requestBoardLink(target) {
-                        router.showTeamSpaceRoot()
-                    }
-                },
-                onBeginAppBotSetup: model.beginAppOnboarding,
-                onOpenAppBotPage: { model.appRoutePage($0, routeID: $1, startParam: $2) },
-                onOpenAppBotTerms: model.openAppTerms,
                 appOnboardingPresented: model.appOnboarding != nil,
-                mediaAccess: .live { [model] in model },
-                voiceNotes: ChatVoiceNotes(available: { model.admitsVoiceNotes(for: $0) },
-                                           engine: { model.voiceNoteEngine(for: $0) }),
-                loadMatrixThumbnail: { uri, pixelSide in
-                    await model.avatarThumbnail(uri: uri, pixelSide: pixelSide)
-                },
                 firstRunContext: model.firstRunContext(roomID: roomID),
                 founderIntro: model.founderIntroPresentation(roomID: roomID),
                 companyNotice: model.companyChatNotice(roomID: roomID),
                 conversationChat: model.conversationChat(roomID: roomID),
-                conversationActions: conversationChatActions,
                 dismissPresentationRequest: shell.state.dismissChatPresentationRequest,
-                onPresentationChanged: { active in
-                    if router.activeRoomID == roomID { router.presentationChanged(active) }
-                },
                 openThreads: model.offersCompanyThreads(roomID: roomID)
-                    ? { rootID in companyThreads.open(roomID: roomID, rootID: rootID) }
-                    : groupThreads.panelThreads(roomID: roomID) == nil ? nil : { rootID in
-                        groupThreads.open(rootID.map { .thread(roomID: roomID, rootID: $0, focusEventID: nil) }
-                            ?? .list(roomID: roomID))
-                    },
+                    ? deps.openCompanyThread
+                    : (groupThreads.panelThreads(roomID: roomID) == nil ? nil : deps.openGroupThread),
                 threadPanelPresented: companyThreads.panel?.roomID == roomID,
                 lookActions: model.chatLookActions(roomID: roomID),
                 agentScreen: model.agentScreenEntry(roomID: roomID),
                 headerSeed: model.chatHeaderSeed(roomID: roomID),
                 transcriptAvailability: store.initialTimelineState == .unavailable ? .unavailable : .automatic,
-                // REL-B2: any chat an assistant reads (its own chat, a group
-                // or team room with an assistant member) asks before anything
-                // reaches it.
                 aiConsentAllow: model.aiConsentGatesRoom(roomID: roomID, focusedContext: store.aiConsentContext)
-                    ? { model.setAIProviderConsent(.allowed) } : nil,
+                    ? deps.allowAIConsent : nil,
                 macPairingPresence: model.macPairingPresence,
                 chatMemory: model.chatMemoryContext(roomID: roomID),
-                companyBot: companyBot,
-                thumbnailLoader: model.chatThumbnailLoader
+                companyBot: companyBot
             )
+            ChatScreen(store: store, design: design, presentation: presentation, dependencies: deps)
             .modifier(CompanyThreadPanelHost(model: model, design: design, coordinator: companyThreads,
                                              roomID: roomID))
-            // The channel's thread sheet draws the same bot (its face and name open its card).
             .environment(\.companyBotChatContext, companyBot)
-            // REQ-TEAMSPACE-BOT-PROFILE-HEADER-CLICK-01: opening the bot's DM or a
-            // channel reads the bot profile again, so a rename made elsewhere
-            // (another device, Settings, the server) shows here without first
-            // visiting Settings › AI. Single-flight in the store.
             .task(id: companyBot?.scope) {
                 guard let companyBot else { return }
                 await companyBot.actions.refresh(companyID: companyBot.companyID)
             }
             .modifier(GroupThreadsHost(model: model, design: design, coordinator: groupThreads, roomID: roomID))
-            // Chat parity ML6: Forward, link cards and the room-upgrade band.
             .modifier(ChatActionsHost(model: model, design: design, roomID: roomID,
                                       dismissPresentationRequest: shell.state.dismissChatPresentationRequest,
                                       openRoom: { await shell.openRoomAndRoute($0) }))
@@ -3270,26 +3161,125 @@ private struct LiveChatHost: View {
         }
     }
 
-    /// Add people and Hide from inside an open conversation.
-    private var conversationChatActions: ConversationChatActions {
-        let store = model.companyWorkspace.conversations
-        return ConversationChatActions(
-            people: { companyID, kept in model.companyWorkspace.conversationPeople(companyID: companyID, excluding: kept) },
-            addPeople: { companyID, sourceID, others in
-                await model.companyWorkspace.addConversationPeople(
-                    companyID: companyID, sourceConversationID: sourceID, others: others)
-            },
-            convert: { companyID, conversationID, memberRef, name in
-                await model.companyWorkspace.convertGroupConversation(
-                    companyID: companyID, conversationID: conversationID, memberRef: memberRef, name: name)
-            },
+    private func liveInfoActions(base deps: ChatScreenDependencies) -> ChatInfoActions {
+        var actions = deps.baseInfoActions
+        actions.assistantDefinition = model.assistantDefinitionActions(roomID: roomID)
+        actions.assistantModels = model.assistantModelActions(roomID: roomID)
+        actions.assistantModelDestinations = model.assistantModelDestinationActions(roomID: roomID)
+        actions.assistantHome = model.assistantHomeActions(roomID: roomID)
+        actions.assistantAvatar = model.assistantAvatarActions(roomID: roomID)
+        actions.assistantPresentation = model.assistantPresentationActions(roomID: roomID)
+        actions.assistantRoutines = model.assistantRoutineActions(roomID: roomID)
+        actions.assistantHandles = model.assistantHandleActions(roomID: roomID)
+        actions.assistantRetire = model.assistantRetireActions(roomID: roomID)
+        actions.assistantTurnStop = model.assistantTurnStopActions(roomID: roomID)
+        actions.sharedCollections = model.sharedCollectionsOpener(roomID: roomID)
+        actions.companyChannel?.admission = model.companyWorkspace.channelHooks(
+            roomID: roomID,
+            openRoom: { shell.routeFromRootDestination($0) },
+            onExit: { router.popHomeToRoot() })
+        actions.appPanel = model.appPanelActions(roomID: roomID)
+        actions.appManage = model.appManageActions(roomID: roomID)
+        actions.agentDesk = model.agentDeskActions(roomID: roomID)
+        actions.groupThreads = groupThreads.panelThreads(roomID: roomID)
+        actions.roomPins = groupThreads.panelPins(roomID: roomID)
+        actions.personalContact = model.personalContactPeer(roomID: roomID).flatMap { peer in
+            shell.personalContactsActions.map { PersonalContactInfoActions(peerUserID: peer, contacts: $0) }
+        }
+        actions.assistantReachability = model.assistantReachabilityContext(roomID: roomID)
+        // The Chief of Staff and "You" offer no Delete chat, Leave, Ignore, or Rename (lane 2 D5).
+        if model.offersPersonalExits(roomID: roomID) {
+            actions.exitRoom = deps.personalExitRoom
+            actions.setIgnored = deps.personalSetIgnored
+            actions.rename = deps.personalRename
+        }
+        return actions
+    }
+}
+
+/// Caches one `ChatScreenDependencies` instance per `(accountGeneration, sessionEpoch, roomID)`
+/// so room-list refreshes reuse all static closures without reallocation.
+@MainActor
+private final class LiveChatDependenciesCache {
+    private struct Key: Equatable {
+        let accountGeneration: UInt64
+        let sessionEpoch: UInt64?
+        let roomID: String
+    }
+
+    private var cached: (key: Key, value: ChatScreenDependencies)?
+
+    func dependencies(shell: RootShell, roomID: String) -> ChatScreenDependencies {
+        let model = shell.model
+        let key = Key(accountGeneration: model.accountScopeGeneration,
+                      sessionEpoch: model.liveMatrix?.sessionEpoch, roomID: roomID)
+        if let cached, cached.key == key { return cached.value }
+        let router = shell.router
+        let companyThreads = shell.companyThreads
+        let groupThreads = shell.groupThreads
+        let teamSpaceGate = shell.teamSpaceGate
+        let baseInfo = ChatInfoActions(
+            setPinned: { model.setRoomPinned($0, isPinned: $1) },
+            setMuted: { model.setRoomMuted($0, isMuted: $1) },
+            deleteAppRoom: { model.hideAppRoom($0); router.popHomeToRoot() },
+            leaveCompany: { companyID in Task { await model.companyWorkspace.leave(companyID: companyID) } },
+            onAssistantRetired: { router.popHomeToRoot() },
+            openStore: { router.openStore(shelf: $0) },
+            viewerIsFounder: model.isFounderAccount,
+            setLowPriority: { model.setRoomLowPriority($0, isLowPriority: $1) },
+            loadDetails: { await model.chatPanelDetails(roomID: $0) },
+            moderateMember: { await model.moderateMember(roomID: $0, userID: $1, action: $2) },
+            companyChannel: CompanyChannelActions(
+                loadFacts: { await model.companyChannelFacts(roomID: $0) },
+                loadPinned: { await model.companyPinnedRows(roomID: $0) }),
+            notifications: model.chatNotificationActions,
+            handles: shell.personHandles
+        )
+        let deps = ChatScreenDependencies(
+            mediaAccess: .live { [model] in model },
+            voiceNotes: ChatVoiceNotes(available: { model.admitsVoiceNotes(for: $0) },
+                                       engine: { model.voiceNoteEngine(for: $0) }),
+            thumbnailLoader: model.chatThumbnailLoader,
+            onPresentationChanged: { if router.activeRoomID == roomID { router.presentationChanged($0) } }
+        )
+        deps.baseInfoActions = baseInfo
+        deps.loadAppBotComposerActions = { await model.loadAppComposerActions(roomID: roomID) }
+        deps.onOpenAppBot = { router.open(app: $0) }
+        deps.onOpenCompanyBoard = { target in
+            guard !teamSpaceGate.isHidden else { return }
+            if router.spaceSwitchEnabled {
+                let eligible = router.spaceScope.companyID == target.companyID
+                    ? model.companyWorkspace.retainedCompanyIDs : model.companyWorkspace.confirmedCompanyIDs
+                guard eligible.contains(target.companyID), model.companyWorkspace.requestBoardLink(target) else { return }
+                router.showCompanyPage(.board, companyID: target.companyID, confirmedCompanyIDs: eligible)
+            } else if model.companyWorkspace.requestBoardLink(target) {
+                router.showTeamSpaceRoot()
+            }
+        }
+        deps.onBeginAppBotSetup = model.beginAppOnboarding
+        deps.onOpenAppBotPage = { model.appRoutePage($0, routeID: $1, startParam: $2) }
+        deps.onOpenAppBotTerms = model.openAppTerms
+        deps.conversationActions = ConversationChatActions(
+            people: { model.companyWorkspace.conversationPeople(companyID: $0, excluding: $1) },
+            addPeople: { await model.companyWorkspace.addConversationPeople(companyID: $0, sourceConversationID: $1, others: $2) },
+            convert: { await model.companyWorkspace.convertGroupConversation(companyID: $0, conversationID: $1, memberRef: $2, name: $3) },
             hide: { companyID, conversationID in
-                if await store.setHidden(companyID: companyID, conversationID: conversationID, hidden: true),
-                   model.companyWorkspace.activeCompanyID == companyID {
-                    router.popTeamSpaceToRoot()
-                }
+                if await model.companyWorkspace.conversations.setHidden(companyID: companyID, conversationID: conversationID, hidden: true),
+                   model.companyWorkspace.activeCompanyID == companyID { router.popTeamSpaceToRoot() }
             },
-            routeToRoom: { companyID, roomID in shell.requestRoomOpen(roomID, requiringCompany: companyID) })
+            routeToRoom: { shell.requestRoomOpen($1, requiringCompany: $0) }
+        )
+        deps.personalExitRoom = { model.exitRoom($0, $1); router.popHomeToRoot() }
+        deps.personalSetIgnored = { await model.setIgnored(userID: $0, ignored: $1) }
+        deps.personalRename = ChatRenameActions(request: { await model.renameRequest(roomID: $0) },
+                                                save: { await model.rename($0, to: $1) })
+        deps.openCompanyThread = { companyThreads.open(roomID: roomID, rootID: $0) }
+        deps.openGroupThread = { rootID in
+            groupThreads.open(rootID.map { .thread(roomID: roomID, rootID: $0, focusEventID: nil) } ?? .list(roomID: roomID))
+        }
+        deps.allowAIConsent = { model.setAIProviderConsent(.allowed) }
+        cached = (key, deps)
+        return deps
     }
 }
 

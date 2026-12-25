@@ -20,15 +20,14 @@ struct SubscriptionFallbackLine: View {
     let fallback: ChatSubscriptionFallback
     let rowID: String
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.workConsentActions) private var workConsent
     @State private var showsWhy = false
     /// Shared by the Allow beside the line and the one in its popover.
     @State private var allowPhase = WorkConsentAllowPhase.idle
 
     var body: some View {
-        if let theme {
+        if let theme = chat.theme {
             let words = Self.words(fallback, design: theme.design)
             // The popover hangs off this stable container, never off a
             // `ViewThatFits` branch: a wider Allow (its error, say) swaps the
@@ -92,7 +91,7 @@ struct SubscriptionFallbackLine: View {
     /// not once this plan is known to be allowed (a write in flight or its
     /// brief confirmation keeps its place until it settles).
     private var allowActions: WorkConsentActions? {
-        guard fallback.why == .consentOff, let workConsent else { return nil }
+        guard fallback.why == .consentOff, let workConsent = chat.workConsent else { return nil }
         if allowPhase == .saving || allowPhase == .allowed { return workConsent }
         return workConsent.known()?.allows(fallback.plan) == true ? nil : workConsent
     }
@@ -128,11 +127,6 @@ struct WorkConsentActions {
     /// A notice answered or dismissed this session.
     let isResolved: @MainActor (_ eventID: String) -> Bool
     let resolve: @MainActor (_ eventID: String) -> Void
-}
-
-extension EnvironmentValues {
-    /// Installed by `ChatScreen` in the owner's private assistant chat only.
-    @Entry var workConsentActions: WorkConsentActions? = nil
 }
 
 /// The consent words: the pinned export's value once it carries the key,

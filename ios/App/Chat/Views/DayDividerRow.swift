@@ -14,23 +14,21 @@ import SwiftUI
 struct DayDividerRow: View {
     let day: Date
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.chatToday) private var today
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.chatFlatRuns) private var flat
 
     /// How far the hairline runs past the column on each side.
     static func ruleBleed(flat: Bool) -> CGFloat { flat ? ChatLayout.sideMargin : 0 }
 
     var body: some View {
-        if let theme {
+        if let theme = chat.theme {
             // `today` comes from the screen, so the label changes at midnight
             // even though the row itself is unchanged (`ChatRowView` is
             // equatable and skips unchanged rows).
             let kit = theme.design.kit
             let ground = theme.color("ground", scheme)
             let line = kit.color(.line, scheme: scheme)
-            Text(verbatim: DayLabel.text(for: day, now: today, calendar: .current, locale: theme.locale))
+            Text(verbatim: DayLabel.text(for: day, now: chat.today, calendar: .current, locale: theme.locale))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(theme.quiet(scheme))
                 .padding(.horizontal, 12)
@@ -40,7 +38,7 @@ struct DayDividerRow: View {
                 .frame(maxWidth: .infinity, minHeight: 28)
                 .background {
                     Rectangle().fill(line).frame(height: 1)
-                        .padding(.horizontal, -Self.ruleBleed(flat: flat))
+                        .padding(.horizontal, -Self.ruleBleed(flat: chat.flatRuns))
                         .accessibilityHidden(true)
                 }
                 .padding(.bottom, 4)

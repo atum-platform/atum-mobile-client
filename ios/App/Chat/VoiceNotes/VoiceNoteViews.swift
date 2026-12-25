@@ -473,12 +473,10 @@ struct VoiceNoteBubble: View {
     var gutter: CGFloat = 0
     var flat = false
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.chatMediaAccess) private var access
-    @Environment(\.chatLocalMediaFiles) private var localMediaFiles
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        if let theme {
+        if let theme = chat.theme {
             let design = theme.design
             let ink = trailing ? design.kit.color(.onBubbleOwn, scheme: scheme) : theme.color("ink", scheme)
             VStack(alignment: .trailing, spacing: 0) {
@@ -486,7 +484,7 @@ struct VoiceNoteBubble: View {
                                     durationMilliseconds: media.voiceDurationMilliseconds,
                                     waveform: media.voiceWaveform,
                                     identifier: AccessibilityID.voiceNoteBubble(id: row.id),
-                                    load: Self.loader(media: media, local: localMediaFiles[row.id], access: access))
+                                    load: Self.loader(media: media, local: chat.localMediaFiles[row.id], access: chat.mediaAccess))
                 // One view per note: a reused row with another note starts
                 // fresh. A note that is playing stays with the coordinator
                 // under the row's ID, so the remote copy replacing the local
@@ -542,7 +540,7 @@ struct VoiceTranscriptSection: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.chatRowInteractions) private var interactions
+    @Environment(\.chatRowEnvironment.interactions) private var interactions
     /// Bumped by the transcript's fold toggle: the session's fold book is not observed.
     @State private var foldTick = 0
 

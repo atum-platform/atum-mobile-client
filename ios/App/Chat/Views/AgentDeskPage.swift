@@ -2,7 +2,6 @@ import AtumChat
 import AtumDesign
 import AtumNativeAPI
 import SwiftUI
-import UIKit
 
 /// What the host gives the agent's desk (W4-E3, atum-desktop PR #51). The
 /// host routes are offered only for a roster `runtime: "hermes"` agent; the
@@ -135,9 +134,14 @@ struct AgentDeskPage: View {
         .onChange(of: info.isMuted) { _, value in muted = value }
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
-        .atumSheet(item: $saving) { file in
-            AgentDeskExporter(url: file.url) { saving = nil }
-                .ignoresSafeArea()
+        .fileExporter(
+            isPresented: Binding(get: { saving != nil }, set: { if !$0 { saving = nil } }),
+            item: saving.map { AtumExportedFile(url: $0.url) },
+            defaultFilename: saving?.url.lastPathComponent
+        ) { _ in
+            saving = nil
+        } onCancellation: {
+            saving = nil
         }
         // The Shared Collections pattern (`SharedCollectionsSection.swift:771`).
         .alert(ChatCopy.text(design, .errorGeneric), isPresented: $saveFailed) {
@@ -405,7 +409,14 @@ struct AgentDeskPage: View {
         Task { @MainActor in
             let file = await chat.media.file(media)
             savePending = nil
-            if let file { saving = file } else { saveFailed = true }
+            if let file {
+                #if DEBUG
+                UITestProbe.append("save picker " + file.url.lastPathComponent, to: "agent-desk.txt")
+                #endif
+                saving = file
+            } else {
+                saveFailed = true
+            }
         }
     }
 
@@ -553,32 +564,5 @@ private struct AgentDeskClamped: View {
                     .foregroundStyle(AtumVisualSystem(design: design).color(.ink, scheme: scheme))
             }
         }
-    }
-}
-
-/// Save: the system's export sheet for a copy of the downloaded file (desktop's
-/// Save downloads it; on the phone the person chooses where it goes in Files).
-private struct AgentDeskExporter: UIViewControllerRepresentable {
-    let url: URL
-    let done: () -> Void
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
-        picker.delegate = context.coordinator
-        #if DEBUG
-        UITestProbe.append("save picker " + url.lastPathComponent, to: "agent-desk.txt")
-        #endif
-        return picker
-    }
-
-    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let done: () -> Void
-        init(done: @escaping () -> Void) { self.done = done }
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { done() }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { done() }
     }
 }

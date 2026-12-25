@@ -101,8 +101,10 @@ final class AgentScreenGlueTests: XCTestCase {
 
         var body: some View {
             NavigationStack {
-                ChatScreen(store: store, design: design, dismissPresentationRequest: dismissal.request,
-                           onPresentationChanged: router.presentationChanged, agentScreen: entry)
+                ChatScreen(store: store, design: design,
+                           presentation: ChatScreenPresentation(dismissPresentationRequest: dismissal.request,
+                                                                agentScreen: entry),
+                           dependencies: ChatScreenDependencies(onPresentationChanged: router.presentationChanged))
             }
             .atumDesign(design)
         }

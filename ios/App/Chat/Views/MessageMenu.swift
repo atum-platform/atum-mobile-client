@@ -33,7 +33,6 @@ final class MessageActionsPresenter {
 struct EmojiPickerRequest: Identifiable, Equatable { let itemID: String; var id: String { itemID } }
 struct ReportMessageRequest: Identifiable, Equatable { let itemID: String; var id: String { itemID } }
 struct DeleteRequest: Identifiable, Equatable { let itemID: String; let assistantName: String?; var id: String { itemID } }
-extension EnvironmentValues { @Entry var messageActions: MessageActionsPresenter? }
 
 struct MessageOverlayRequest: Identifiable {
     let row: ChatRow; let kind: RoomKind; let roomTitle: String
@@ -94,9 +93,7 @@ private struct MessageMenuAccessibilityModifier: ViewModifier {
     let parsedBody: AttributedString?; let design: LiveDesign; let actions: ChatActions; let presenter: MessageActionsPresenter
     @Environment(\.chatPinMenu) private var pinMenu
     @Environment(\.chatForwardMenu) private var forwardMenu
-    @Environment(\.chatRoomFace) private var roomFace
-    @Environment(\.chatMembers) private var members
-    @Environment(\.chatLoadMatrixThumbnail) private var loadMatrixThumbnail
+    @Environment(\.chatRowEnvironment) private var chat
 
     func body(content: Content) -> some View {
         let items = MessageMenuInteraction.items(for: row, kind: kind, presenter: presenter, pins: pinMenu, forward: forwardMenu)
@@ -114,7 +111,7 @@ private struct MessageMenuAccessibilityModifier: ViewModifier {
                         MessageMenuInteraction.openOverlay(
                             row: row, kind: kind, roomTitle: roomTitle, ownUserID: ownUserID, parsedBody: parsedBody,
                             design: design, presenter: presenter, pins: pinMenu, forward: forwardMenu,
-                            roomFace: roomFace, members: members, loadMatrixThumbnail: loadMatrixThumbnail
+                            roomFace: chat.roomFace, members: chat.members, loadMatrixThumbnail: chat.loadMatrixThumbnail
                         )
                     }
                 }
@@ -232,7 +229,7 @@ struct MessageActionsSheet: View {
         HStack(alignment: .top, spacing: kit.space(.s2)) {
             if let face = request.face {
                 ChatFaceView(face: face, size: Self.headerFace)
-                    .environment(\.chatLoadMatrixThumbnail, request.loadMatrixThumbnail).accessibilityHidden(true)
+                    .environment(\.chatRowEnvironment.loadMatrixThumbnail, request.loadMatrixThumbnail).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 0) {
                 if let name = senderName { Text(verbatim: name).font(.footnote.weight(.semibold)).foregroundStyle(kit.color(.ink, scheme: scheme)) }

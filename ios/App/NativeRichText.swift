@@ -16,17 +16,17 @@ struct NativeRichText: View {
     @State private var ownDisclosure = RichTextDisclosure()
     @ScaledMetric(relativeTo: .body) private var scriptRise: CGFloat = 6
 
-    @Environment(\.chatActions) private var actions
-    @Environment(\.chatOpenURL) private var chatOpenURL
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
     @Environment(\.multilineTextAlignment) private var alignment
+
+    private var theme: ChatTheme? { chat.theme }
 
     var body: some View {
         let lastID = blocks.last?.id
         let source = RichTextDisclosure.source(of: blocks)
-        let palette = RichPalette(surface: resolved(surface ?? theme?.design.kit.color(.surface, scheme: scheme)),
-                                  ink: resolved(ink ?? theme?.color("ink", scheme)))
+        let palette = RichPalette(surface: resolved(surface ?? chat.theme?.design.kit.color(.surface, scheme: scheme)),
+                                  ink: resolved(ink ?? chat.theme?.color("ink", scheme)))
         VStack(alignment: horizontalAlignment, spacing: 8) {
             ForEach(state.visible(blocks, source: source)) { block in
                 view(for: block, room: block.id == lastID && Self.isText(block.kind) ? metaRoom : nil,
@@ -34,8 +34,8 @@ struct NativeRichText: View {
             }
         }
         .font(font)
-        .environment(\.openURL, chatOpenURL ?? OpenURLAction { url in
-            actions.openLink(url.absoluteString)
+        .environment(\.openURL, chat.openURL ?? OpenURLAction { url in
+            chat.actions.openLink(url.absoluteString)
             return .handled
         })
     }

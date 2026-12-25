@@ -9,7 +9,7 @@ struct JumpPillButton: View {
     let pill: JumpPill
     let action: () -> Void
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
 
     var body: some View {
         if let theme, pill != .hidden {

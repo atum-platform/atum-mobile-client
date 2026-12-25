@@ -758,7 +758,7 @@ private struct SharedCollectionsPresentations: ViewModifier {
                 set: { if $0 == nil { presenter.quickLook = nil } }
             ))
             .atumSheet(item: $presenter.shareItem) { item in
-                SharedActivityView(url: item.file.url)
+                AtumActivityShareSheet(items: [item.file.url])
                     .presentationDetents([.medium, .large])
                     .ignoresSafeArea()
             }
@@ -777,14 +777,4 @@ extension View {
                                                     context: SharedCollectionsContext) -> some View {
         modifier(SharedCollectionsPresentations(presenter: presenter, context: context))
     }
-}
-
-private struct SharedActivityView: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

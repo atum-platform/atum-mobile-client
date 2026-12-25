@@ -29,8 +29,7 @@ final class ChatViewsOptimizationTests: XCTestCase {
             let slot = DeliveryLine.seenSlotRowID(in: [row], kind: .assistant, flat: false)
             let hosted = UIHostingConfiguration {
                 ChatRowView(row: row, kind: .assistant, roomTitle: "Atum", parsed: nil)
-                    .environment(\.chatTheme, theme)
-                    .environment(\.chatSeenSlotRowID, slot)
+                    .environment(\.chatRowEnvironment, ChatRowEnvironment(theme: theme, seenSlotRowID: slot))
             }.margins(.all, 0).makeContentView()
             return hosted.systemLayoutSizeFitting(CGSize(width: 320, height: 0),
                                                   withHorizontalFittingPriority: .required,

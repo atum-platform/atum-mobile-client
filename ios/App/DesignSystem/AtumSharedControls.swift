@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 /// Catalog verification is semantic data, not a name-based visual heuristic.
 enum AppVerificationTier: Equatable, Sendable {
@@ -156,5 +158,41 @@ struct AtumCompactButtonStyle: PrimitiveButtonStyle {
         .buttonBorderShape(.capsule)
         .controlSize(size.controlSize)
         .tint(atum.color(.ink, scheme: scheme))
+    }
+}
+
+/// Shared native iOS share sheet for imperative shares needing completion
+/// callbacks or staged-file cleanup (declarative buttons use `ShareLink`).
+struct AtumActivityShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    var onComplete: (@MainActor @Sendable (Bool) -> Void)? = nil
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let finish = onComplete {
+            controller.completionWithItemsHandler = { _, completed, _, _ in Task { @MainActor in finish(completed) } }
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// Activity item source supplying a Mail subject alongside message + URL body.
+final class AtumShareMessage: NSObject, UIActivityItemSource {
+    let url: URL; let subject: String; let message: String
+    init(url: URL, subject: String, message: String) { self.url = url; self.subject = subject; self.message = message }
+    func activityViewControllerPlaceholderItem(_ controller: UIActivityViewController) -> Any { url }
+    func activityViewController(_ controller: UIActivityViewController, itemForActivityType _: UIActivity.ActivityType?) -> Any? {
+        "\(message)\n\(url.absoluteString)"
+    }
+    func activityViewController(_ controller: UIActivityViewController, subjectForActivityType _: UIActivity.ActivityType?) -> String { subject }
+}
+
+/// File copy wrapper for native SwiftUI `.fileExporter(isPresented:item:defaultFilename:)`.
+struct AtumExportedFile: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .data) { SentTransferredFile($0.url) }
     }
 }
