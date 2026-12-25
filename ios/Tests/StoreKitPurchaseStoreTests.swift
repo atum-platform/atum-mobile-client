@@ -3,6 +3,7 @@ import StoreKit
 import XCTest
 @testable import AtumNativeAPI
 
+@available(macOS 14.0, *)
 @MainActor final class StoreKitPurchaseStoreTests: XCTestCase {
     func testDeployedStoreKitEnvironmentsMapExactly() {
         XCTAssertEqual(StoreKitPurchaseStore.purchaseEnvironment(.production), .production)

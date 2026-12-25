@@ -17,7 +17,7 @@ struct CompanyMarketplaceActions {
 
 struct CompanyMarketplacePage: View {
     let design: LiveDesign
-    @ObservedObject var store: CompanyMarketplaceStore
+    let store: CompanyMarketplaceStore
     let companyID: String
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
 

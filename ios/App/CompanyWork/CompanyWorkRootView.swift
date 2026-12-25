@@ -21,7 +21,7 @@ import SwiftUI
 /// The Team Space › Work root.
 struct CompanyWorkRootView: View {
     let design: LiveDesign
-    @ObservedObject var store: CompanyWorkStore
+    let store: CompanyWorkStore
     let companyID: NativeID
     let roster: CompanyWorkRosterLookup
 
@@ -371,7 +371,7 @@ private struct CompanyWorkHostStatusRow: View {
 
 private struct CompanyWorkThreadListSection: View {
     let design: LiveDesign
-    @ObservedObject var store: CompanyWorkStore
+    let store: CompanyWorkStore
     let companyID: NativeID
     let roster: CompanyWorkRosterLookup
     let viewExpired: Bool
@@ -759,7 +759,7 @@ struct CompanyWorkExpiredRow: View {
 /// the view when it runs out.
 struct CompanyWorkFreshnessBadge: View {
     let design: LiveDesign
-    @ObservedObject var store: CompanyWorkStore
+    let store: CompanyWorkStore
     let label: String
     @Environment(\.colorScheme) private var scheme
 

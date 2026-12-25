@@ -5,6 +5,7 @@ import XCTest
 
 /// REQ-TEAMSPACE-SLACK-UX-NAMED-BOT-01 Wave M2b: display parity, owner-only
 /// gating, preset portraits, editor draft rules and scope teardown.
+@available(macOS 14.0, *)
 final class CompanyBotProfileDisplayTests: XCTestCase {
     private static let companyA = "d6e07954-be2e-42d0-bcda-7b9efe7e02ce"
     private static let companyB = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"

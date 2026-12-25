@@ -5,6 +5,7 @@ import XCTest
 /// P-4b: strict decode of the two read-only `atum.company-store/1` routes, the
 /// page's visibility and order, the per-company, per-account store (scope and
 /// race tests mirror Slice T), the client's fixed routes, and the locked copy.
+@available(macOS 14.0, *)
 final class CompanyMarketplaceTests: XCTestCase {
     private static let companyA = "0a0a0a0a-0000-4000-8000-00000000000a"
     private static let companyB = "0b0b0b0b-0000-4000-8000-00000000000b"

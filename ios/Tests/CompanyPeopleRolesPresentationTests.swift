@@ -6,6 +6,7 @@ import XCTest
 // REQ-CONTACT-MANAGEMENT-01 Slice 3B: Team Space People & roles copy,
 // surface projection, editor session and scope fencing.
 @MainActor
+@available(macOS 14.0, *)
 final class CompanyPeopleRolesPresentationTests: XCTestCase {
     private static let companyID = try! NativeID("11111111-1111-4111-8111-111111111111")
     private static let otherCompanyID = try! NativeID("99999999-9999-4999-8999-999999999999")

@@ -102,6 +102,7 @@ public enum VoiceNoteCaptureStop: Sendable {
     case timeout, audioInterruption
 }
 
+@available(macOS 14.0, *)
 public extension VoiceNoteEngine {
     /// iOS permission is app-wide. This recorder is the distinct voice-note
     /// purpose, with a local preview and no Speech framework or network input.

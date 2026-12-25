@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 /// Typed failures surfaced by `AssistantReachabilityStore`.
 /// Never carries raw server bodies, MXIDs, IDs, or credentials in descriptions.
@@ -169,7 +169,8 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
 /// - Single-flight mutation guards prevent overlapping policy saves, overlapping
 ///   block/unblock mutations on the same MXID, and overlapping actions on the
 ///   same stranger session.
-@MainActor public final class AssistantReachabilityStore: ObservableObject {
+@available(macOS 14.0, *)
+@MainActor @Observable public final class AssistantReachabilityStore {
     public enum PolicyState: Equatable, Sendable {
         case idle
         case loading
@@ -197,38 +198,38 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         case failed(AssistantReachabilityFailure)
     }
 
-    @Published public private(set) var owner: String?
-    @Published public private(set) var assistantID: NativeID?
+    public private(set) var owner: String?
+    public private(set) var assistantID: NativeID?
 
-    @Published public private(set) var policyState: PolicyState = .idle
-    @Published public private(set) var policy: AssistantAccessPolicy?
-    @Published public private(set) var isPolicyStale: Bool = false
-    @Published public private(set) var isSavingPolicy: Bool = false
-    @Published public private(set) var lastPolicyError: AssistantReachabilityFailure?
+    public private(set) var policyState: PolicyState = .idle
+    public private(set) var policy: AssistantAccessPolicy?
+    public private(set) var isPolicyStale: Bool = false
+    public private(set) var isSavingPolicy: Bool = false
+    public private(set) var lastPolicyError: AssistantReachabilityFailure?
 
-    @Published public private(set) var contactBlocksState: ContactBlocksState = .idle
-    @Published public private(set) var contactBlocks: [AssistantContactBlockEntry] = []
-    @Published public private(set) var isContactBlocksStale: Bool = false
-    @Published public private(set) var inFlightContactMXIDs: Set<String> = []
-    @Published public private(set) var lastContactBlocksError: AssistantReachabilityFailure?
+    public private(set) var contactBlocksState: ContactBlocksState = .idle
+    public private(set) var contactBlocks: [AssistantContactBlockEntry] = []
+    public private(set) var isContactBlocksStale: Bool = false
+    public private(set) var inFlightContactMXIDs: Set<String> = []
+    public private(set) var lastContactBlocksError: AssistantReachabilityFailure?
 
-    @Published public private(set) var strangersState: StrangersState = .idle
-    @Published public private(set) var strangersSnapshot: AssistantStrangersListResponse?
-    @Published public private(set) var isStrangersStale: Bool = false
-    @Published public private(set) var inFlightStrangerSessionIDs: Set<NativeID> = []
-    @Published public private(set) var lastStrangersError: AssistantReachabilityFailure?
+    public private(set) var strangersState: StrangersState = .idle
+    public private(set) var strangersSnapshot: AssistantStrangersListResponse?
+    public private(set) var isStrangersStale: Bool = false
+    public private(set) var inFlightStrangerSessionIDs: Set<NativeID> = []
+    public private(set) var lastStrangersError: AssistantReachabilityFailure?
 
-    @Published public private(set) var inFlightSafetyRoomIDs: Set<String> = []
-    @Published public private(set) var lastSafetyActionError: AssistantReachabilityFailure?
+    public private(set) var inFlightSafetyRoomIDs: Set<String> = []
+    public private(set) var lastSafetyActionError: AssistantReachabilityFailure?
 
-    private var api: (any AssistantReachabilityAPI)?
-    private var safetyHandler: (any AssistantSafetyActionHandler)?
-    private var generation: UInt64 = 0
-    private var safetyVisitors = Set<String>()
+    @ObservationIgnored private var api: (any AssistantReachabilityAPI)?
+    @ObservationIgnored private var safetyHandler: (any AssistantSafetyActionHandler)?
+    @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var safetyVisitors = Set<String>()
     // A successful block has no principal or timestamp. Keep its effect until
     // the next canonical list arrives, including when that read is offline.
-    @Published private var confirmedBlocks = [String: Bool]()
-    private var newlyBlockedVisitors = Set<String>()
+    private var confirmedBlocks = [String: Bool]()
+    @ObservationIgnored private var newlyBlockedVisitors = Set<String>()
 
     private func dispatchGate(_ epoch: UInt64) -> NativeDispatchGate {
         { [weak self] in self?.generation == epoch && !Task.isCancelled }
@@ -242,9 +243,9 @@ public struct AssistantSafetyActionResult: Equatable, Sendable {
         safetyVisitors.removeAll()
     }
 
-    private var policyRefreshTask: Task<Void, Never>?
-    private var contactBlocksRefreshTask: Task<Void, Never>?
-    private var strangersRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var policyRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var contactBlocksRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var strangersRefreshTask: Task<Void, Never>?
 
     public init() {}
 

@@ -1,6 +1,6 @@
 import AtumChat
-import Combine
 import Foundation
+import Observation
 
 /// Typed failures surfaced by `CompanyBotProfileStore`.
 /// Never carries raw server bodies or credentials.
@@ -109,7 +109,8 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
 ///   the user can retry cleanly without losing their draft.
 /// - Surfaces `429 rename_too_soon` with both `retryAfterSeconds` and computed
 ///   `renameCooldownUntil`.
-@MainActor public final class CompanyBotProfileStore: ObservableObject {
+@available(macOS 14.0, *)
+@MainActor @Observable public final class CompanyBotProfileStore {
     public enum State: Equatable, Sendable {
         case idle
         case loading
@@ -126,34 +127,34 @@ public struct CompanyBotProfileDraft: Equatable, Sendable {
         case failed(CompanyBotProfileFailure)
     }
 
-    public var onChange: (@MainActor (State) -> Void)?
+    @ObservationIgnored public var onChange: (@MainActor (State) -> Void)?
 
     /// Optional external fence verified before every dispatch (`NativeDispatchGate`)
     /// and before adopting every answer (e.g., open space / active session check).
-    public var externalScopeCheck: (@MainActor (_ accountID: String, _ companyID: NativeID) -> Bool)?
+    @ObservationIgnored public var externalScopeCheck: (@MainActor (_ accountID: String, _ companyID: NativeID) -> Bool)?
 
-    @Published public private(set) var accountID: String?
-    @Published public private(set) var companyID: NativeID?
-    @Published public private(set) var state: State = .idle
-    @Published public private(set) var profile: CompanyBotProfileView?
-    @Published public private(set) var isStale: Bool = false
-    @Published public private(set) var isSaving: Bool = false
-    @Published public private(set) var lastError: CompanyBotProfileFailure?
-    @Published public private(set) var unsavedDraft: CompanyBotProfileDraft?
-    @Published public private(set) var hasConflictNeedingReview: Bool = false
-    @Published public private(set) var handleCheckState: HandleCheckState = .idle
-    @Published public private(set) var renameCooldownSeconds: Int?
-    @Published public private(set) var renameCooldownUntil: Date?
-    @Published public private(set) var writePermissionRevoked: Bool = false
+    public private(set) var accountID: String?
+    public private(set) var companyID: NativeID?
+    public private(set) var state: State = .idle
+    public private(set) var profile: CompanyBotProfileView?
+    public private(set) var isStale: Bool = false
+    public private(set) var isSaving: Bool = false
+    public private(set) var lastError: CompanyBotProfileFailure?
+    public private(set) var unsavedDraft: CompanyBotProfileDraft?
+    public private(set) var hasConflictNeedingReview: Bool = false
+    public private(set) var handleCheckState: HandleCheckState = .idle
+    public private(set) var renameCooldownSeconds: Int?
+    public private(set) var renameCooldownUntil: Date?
+    public private(set) var writePermissionRevoked: Bool = false
 
     private var api: (any CompanyBotProfileAPI)?
     private var generation: UInt64 = 0
-    private var refreshNonce: UInt64 = 0
-    private var handleCheckNonce: UInt64 = 0
-    private var highestProfileRevision: Int64 = 0
-    private var refreshTask: Task<Void, Never>?
-    private var handleCheckTask: Task<HandleCheckState, Never>?
-    private let now: @Sendable () -> Date
+    @ObservationIgnored private var refreshNonce: UInt64 = 0
+    @ObservationIgnored private var handleCheckNonce: UInt64 = 0
+    @ObservationIgnored private var highestProfileRevision: Int64 = 0
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var handleCheckTask: Task<HandleCheckState, Never>?
+    @ObservationIgnored private let now: @Sendable () -> Date
 
     public init(now: @escaping @Sendable () -> Date = { Date() }) {
         self.now = now

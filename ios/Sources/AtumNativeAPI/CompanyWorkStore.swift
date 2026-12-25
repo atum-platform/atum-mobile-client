@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 // @MainActor memory-only store for Team Space -> Work (Mobile M1a, `atum.company-work/1`).
 //
@@ -46,41 +46,43 @@ public enum CompanyWorkRosterLookup: Equatable, Sendable {
 
 // MARK: - Memory-Only Store
 
+@available(macOS 14.0, *)
 @MainActor
-public final class CompanyWorkStore: ObservableObject {
+@Observable
+public final class CompanyWorkStore {
     // Active scope
-    @Published public private(set) var activeCompanyID: NativeID?
-    @Published public private(set) var generation: UInt64 = 0
+    public private(set) var activeCompanyID: NativeID?
+    public private(set) var generation: UInt64 = 0
 
     // §14 Entry, Host, & Project States
-    @Published public private(set) var capabilities: CompanyWorkCapabilitiesResponse = .empty
-    @Published public private(set) var entryState: CompanyWorkEntryState = .hidden
-    @Published public private(set) var hostCardState: CompanyWorkHostCardState?
-    @Published public private(set) var projectAccessState: CompanyWorkProjectAccessState?
-    @Published public private(set) var summary: CompanyWorkSummaryResponse?
+    public private(set) var capabilities: CompanyWorkCapabilitiesResponse = .empty
+    public private(set) var entryState: CompanyWorkEntryState = .hidden
+    public private(set) var hostCardState: CompanyWorkHostCardState?
+    public private(set) var projectAccessState: CompanyWorkProjectAccessState?
+    public private(set) var summary: CompanyWorkSummaryResponse?
 
     // §14 Thread List State
-    @Published public private(set) var selectedGroup: CompanyWorkThreadGroup = .needsYou
-    @Published public private(set) var threadListState: CompanyWorkThreadListState = .loading
-    @Published public private(set) var threadCounts: CompanyWorkThreadCounts?
-    @Published public private(set) var threads: [CompanyWorkThreadRow] = []
-    @Published public private(set) var threadsNextCursor: String?
-    @Published public private(set) var threadsViewToken: String?
+    public private(set) var selectedGroup: CompanyWorkThreadGroup = .needsYou
+    public private(set) var threadListState: CompanyWorkThreadListState = .loading
+    public private(set) var threadCounts: CompanyWorkThreadCounts?
+    public private(set) var threads: [CompanyWorkThreadRow] = []
+    public private(set) var threadsNextCursor: String?
+    public private(set) var threadsViewToken: String?
 
     // §14 Thread Detail State
-    @Published public private(set) var activeThreadID: String?
-    @Published public private(set) var threadDetailState: CompanyWorkThreadDetailState = .loading
-    @Published public private(set) var threadDetail: CompanyWorkThreadDetailResponse?
+    public private(set) var activeThreadID: String?
+    public private(set) var threadDetailState: CompanyWorkThreadDetailState = .loading
+    public private(set) var threadDetail: CompanyWorkThreadDetailResponse?
 
     // §14 Reply & Request States (memory-only drafts)
-    @Published public private(set) var replyDraftsByThread: [String: String] = [:]
-    @Published public private(set) var replyThreadID: String?
-    @Published public private(set) var replyState: CompanyWorkReplyState = .idle
-    @Published public private(set) var requestOverridesByID: [String: CompanyWorkRequestState] = [:]
+    public private(set) var replyDraftsByThread: [String: String] = [:]
+    public private(set) var replyThreadID: String?
+    public private(set) var replyState: CompanyWorkReplyState = .idle
+    public private(set) var requestOverridesByID: [String: CompanyWorkRequestState] = [:]
 
     // Freshness & Assertion (memory-only)
-    @Published public private(set) var viewLoadedAt: Date?
-    @Published public private(set) var lastWipeReason: WipeReason?
+    public private(set) var viewLoadedAt: Date?
+    public private(set) var lastWipeReason: WipeReason?
     public private(set) var activeAssertion: CompanyWorkValidatedReadAssertion?
 
     public enum WipeReason: Equatable, Sendable {
@@ -92,23 +94,23 @@ public final class CompanyWorkStore: ObservableObject {
         case accessRevoked
     }
 
-    private let client: any CompanyWorkClientProtocol
-    private let signer: any CompanyWorkSigner
-    private let clock: @Sendable () -> Date
-    private let uuidGenerator: @Sendable () -> NativeID
+    @ObservationIgnored private let client: any CompanyWorkClientProtocol
+    @ObservationIgnored private let signer: any CompanyWorkSigner
+    @ObservationIgnored private let clock: @Sendable () -> Date
+    @ObservationIgnored private let uuidGenerator: @Sendable () -> NativeID
 
-    private var capabilityRevision: UInt64 = 0
-    private var summaryRevision: UInt64 = 0
-    private var listRevision: UInt64 = 0
-    private var detailRevision: UInt64 = 0
-    private var listLoadedAt: Date?
-    private var detailLoadedAt: Date?
-    private var expiryTask: Task<Void, Never>?
-    private var draftRevisions: [String: UInt64] = [:]
-    private var pendingReplies: [String: CompanyWorkSignedTicketEnvelope<CompanyWorkReplyAction>] = [:]
-    private var pendingDenials: [String: CompanyWorkSignedTicketEnvelope<CompanyWorkDenyAction>] = [:]
-    private var denying: Set<String> = []
-    private var sessionCancellations: [UUID: @Sendable () -> Void] = [:]
+    @ObservationIgnored private var capabilityRevision: UInt64 = 0
+    @ObservationIgnored private var summaryRevision: UInt64 = 0
+    @ObservationIgnored private var listRevision: UInt64 = 0
+    @ObservationIgnored private var detailRevision: UInt64 = 0
+    @ObservationIgnored private var listLoadedAt: Date?
+    @ObservationIgnored private var detailLoadedAt: Date?
+    @ObservationIgnored private var expiryTask: Task<Void, Never>?
+    @ObservationIgnored private var draftRevisions: [String: UInt64] = [:]
+    @ObservationIgnored private var pendingReplies: [String: CompanyWorkSignedTicketEnvelope<CompanyWorkReplyAction>] = [:]
+    @ObservationIgnored private var pendingDenials: [String: CompanyWorkSignedTicketEnvelope<CompanyWorkDenyAction>] = [:]
+    @ObservationIgnored private var denying: Set<String> = []
+    @ObservationIgnored private var sessionCancellations: [UUID: @Sendable () -> Void] = [:]
 
     public init(client: any CompanyWorkClientProtocol,
                 signer: any CompanyWorkSigner,

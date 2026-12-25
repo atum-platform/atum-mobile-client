@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 /// What one company's Board draws: its open (unarchived) cards, in the
 /// server's order, with any card this phone changed since folded in.
@@ -78,30 +78,31 @@ public enum CompanyBoardMutationOutcome: Equatable, Sendable {
 /// - A refusal hides the board (the honest unavailable state). A transient
 ///   outage keeps the last good board and sets `refreshFailed`; a first read
 ///   that fails shows unavailable.
-@MainActor public final class CompanyBoardStore: ObservableObject {
+@available(macOS 14.0, *)
+@MainActor @Observable public final class CompanyBoardStore {
     public enum Entry: Equatable, Sendable {
         case loaded(CompanyBoardSnapshot)
         case unavailable
     }
 
-    @Published public private(set) var activeCompanyID: NativeID?
-    @Published public private(set) var active: Entry?
+    public private(set) var activeCompanyID: NativeID?
+    public private(set) var active: Entry?
     /// The open company's first read is in flight (nothing cached yet).
-    @Published public private(set) var activeLoading = false
+    public private(set) var activeLoading = false
     public private(set) var accountID: String?
     public private(set) var generation: UInt64 = 0
 
-    private var api: (any CompanyBoardAPI)?
-    private var cache = [NativeID: Entry]()
+    @ObservationIgnored private var api: (any CompanyBoardAPI)?
+    @ObservationIgnored private var cache = [NativeID: Entry]()
     private struct Read {
         let id: UUID
         let task: Task<Void, Never>
         // Only changes concurrent with this read survive omission from its pages.
         var changed = Set<NativeID>()
     }
-    private var reads = [NativeID: Read]()
+    @ObservationIgnored private var reads = [NativeID: Read]()
     /// Cards this phone archived, by revision, so an older page cannot bring one back.
-    private var archived = [NativeID: [NativeID: Int64]]()
+    @ObservationIgnored private var archived = [NativeID: [NativeID: Int64]]()
 
     public init() {}
 

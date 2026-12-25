@@ -6,6 +6,7 @@ import XCTest
 /// W4 `M3b`: the shell's binder over `AssistantReachabilityStore` — account
 /// switch, client renewal, sign-out teardown — and the store-to-entry bindings.
 @MainActor
+@available(macOS 14.0, *)
 final class AssistantReachabilityBinderTests: XCTestCase {
     private let assistantA = try! NativeID("11111111-1111-4111-8111-1111111111a1")
     private let assistantB = try! NativeID("22222222-2222-4222-8222-2222222222b2")

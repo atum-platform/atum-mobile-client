@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 /// What a theme write came to, for the settings notice.
 public enum CompanyWorkspaceThemeWriteOutcome: Equatable, Sendable {
@@ -30,21 +30,22 @@ public enum CompanyWorkspaceThemeWriteOutcome: Equatable, Sendable {
 ///   `themeRevision` than the cached one is dropped (Desktop `:154`).
 /// - A write is sent once. A conflict or a lost answer (which may have
 ///   committed) re-reads the theme instead of replaying the write.
-@MainActor public final class CompanyWorkspaceThemeStore: ObservableObject {
-    @Published public private(set) var activeCompanyID: NativeID?
-    @Published public private(set) var activeTheme: CompanyWorkspaceTheme?
+@available(macOS 14.0, *)
+@MainActor @Observable public final class CompanyWorkspaceThemeStore {
+    public private(set) var activeCompanyID: NativeID?
+    public private(set) var activeTheme: CompanyWorkspaceTheme?
     /// Always `activeTheme?.activeTokens`: what Team Space paints.
-    @Published public private(set) var activeTokens: CompanyWorkspaceThemeTokens?
+    public private(set) var activeTokens: CompanyWorkspaceThemeTokens?
     /// The company whose write is in flight (at most one at a time).
-    @Published public private(set) var writingCompanyID: NativeID?
+    public private(set) var writingCompanyID: NativeID?
     public private(set) var accountID: String?
     public private(set) var generation: UInt64 = 0
 
-    private var api: (any CompanyWorkspaceThemeAPI)?
-    private var cache = [NativeID: CompanyWorkspaceTheme]()
-    private var reads = [NativeID: Task<Void, Never>]()
+    @ObservationIgnored private var api: (any CompanyWorkspaceThemeAPI)?
+    @ObservationIgnored private var cache = [NativeID: CompanyWorkspaceTheme]()
+    @ObservationIgnored private var reads = [NativeID: Task<Void, Never>]()
     /// Bumped by every saved write, so a read that started before it cannot erase it.
-    private var savedWrites = [NativeID: UInt64]()
+    @ObservationIgnored private var savedWrites = [NativeID: UInt64]()
 
     public init() {}
 

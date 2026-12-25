@@ -240,7 +240,6 @@ struct ProtonTopUpSheet: View {
     var finish: Finish = .done
     var onFinished: (() -> Void)? = nil
 
-    @ObservedObject private var purchases: ApplePurchaseCoordinator
     @Environment(\.domainLoadRevision) private var domainLoadRevision
     @State private var restoring = false
     @Environment(\.protonTopUpRequiresBeta) private var requiresBeta
@@ -248,14 +247,7 @@ struct ProtonTopUpSheet: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(design: LiveDesign, context: ProtonTopUpContext, finish: Finish = .done,
-         onFinished: (() -> Void)? = nil) {
-        self.design = design
-        self.context = context
-        self.finish = finish
-        self.onFinished = onFinished
-        _purchases = ObservedObject(wrappedValue: context.purchases)
-    }
+    private var purchases: ApplePurchaseCoordinator { context.purchases }
 
     private var kit: AtumKit { design.kit }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }

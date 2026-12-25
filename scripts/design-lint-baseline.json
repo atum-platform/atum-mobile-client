@@ -66,16 +66,16 @@
       "radius": 1
     },
     "ios/App/Chat/Views/ChatScreen.swift": {
-      "padding": 6,
+      "padding": 5,
       "spacing": 5
     },
     "ios/App/Chat/Views/ChatSearchBar.swift": {
-      "padding": 3,
+      "padding": 2,
       "spacing": 4,
       "font-size": 1
     },
     "ios/App/Chat/Views/Composer.swift": {
-      "padding": 13,
+      "padding": 12,
       "spacing": 7,
       "font-size": 1
     },
@@ -83,8 +83,7 @@
       "padding": 3
     },
     "ios/App/Chat/Views/DeliveryLine.swift": {
-      "padding": 6,
-      "spacing": 2
+      "padding": 4
     },
     "ios/App/Chat/Views/EmptyChatGreeting.swift": {
       "padding": 3,
@@ -99,13 +98,10 @@
       "spacing": 1
     },
     "ios/App/Chat/Views/MessageBubbleRow.swift": {
-      "padding": 16,
+      "padding": 13,
       "spacing": 10
     },
     "ios/App/Chat/Views/MessageMenu.swift": {
-      "padding": 4,
-      "spacing": 1,
-      "radius": 1,
       "font-size": 1
     },
     "ios/App/Chat/Views/NoticeRow.swift": {
@@ -128,9 +124,7 @@
       "padding": 2
     },
     "ios/App/Chat/Views/TranscriptView.swift": {
-      "padding": 1,
-      "radius": 1,
-      "animation": 4
+      "radius": 1
     },
     "ios/App/Company/CompanyChannelChrome.swift": {
       "padding": 14,
@@ -146,14 +140,14 @@
     },
     "ios/App/Company/CompanySpaceViews.swift": {
       "padding": 6,
-      "spacing": 13
+      "spacing": 12
     },
     "ios/App/Company/CompanyThreadsViews.swift": {
       "padding": 4,
-      "spacing": 9
+      "spacing": 8
     },
     "ios/App/Company/CompanyWorkspaceViews.swift": {
-      "padding": 40,
+      "padding": 34,
       "spacing": 15,
       "radius": 1
     },

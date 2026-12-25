@@ -3,6 +3,7 @@ import XCTest
 @testable import AtumChat
 @testable import AtumNativeAPI
 
+@available(macOS 14.0, *)
 final class AssistantReachabilityTests: XCTestCase {
     private let assistantA = try! NativeID("11111111-1111-4111-8111-1111111111a1")
     private let assistantB = try! NativeID("22222222-2222-4222-8222-2222222222b2")

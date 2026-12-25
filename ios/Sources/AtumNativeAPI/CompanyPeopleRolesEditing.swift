@@ -155,6 +155,7 @@ public struct CompanyMemberDescriptionEditSession: Equatable, Sendable {
     }
 
     /// Starts a session from the store's current answer for `memberRef`.
+    @available(macOS 14.0, *)
     @MainActor
     public init?(store: CompanyPeopleRolesStore, memberRef: String) {
         guard let companyID = store.activeCompanyID else { return nil }
@@ -322,6 +323,7 @@ public enum CompanyPeopleRolesEditing {
     /// into `session`. `isCurrent` (account scope and open company) is checked
     /// before sending and after the answer; a retired save never touches the
     /// session.
+    @available(macOS 14.0, *)
     @MainActor
     public static func save(_ session: inout CompanyMemberDescriptionEditSession,
                             store: CompanyPeopleRolesStore,

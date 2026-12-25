@@ -4,6 +4,7 @@ import XCTest
 @testable import AtumNativeAPI
 
 @MainActor
+@available(macOS 14.0, *)
 final class CompanyWorkShellWiringTests: XCTestCase {
     private let companyA = try! NativeID("11111111-1111-4111-8111-111111111111")
     private let companyB = try! NativeID("22222222-2222-4222-8222-222222222222")

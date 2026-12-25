@@ -103,6 +103,7 @@ public enum PersonalContactsEditing {
     }
 
     /// `PersonalContactsStore.State` reduced for the list projection.
+    @available(macOS 14.0, *)
     public static func status(_ state: PersonalContactsStore.State) -> PersonalContactsStoreStatus {
         switch state {
         case .idle: .idle

@@ -8,6 +8,7 @@ import XCTest
 /// and rooms and a temporary journal directory; no network and no recordings
 /// other than a generated tone.
 @MainActor
+@available(macOS 14.0, *)
 final class VoiceNoteLostAckRetryTests: XCTestCase {
     private var directory: URL!
     private let account = "@owner:synthetic.test"

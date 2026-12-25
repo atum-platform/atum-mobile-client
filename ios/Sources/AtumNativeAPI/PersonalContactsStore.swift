@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 /// Typed failures surfaced by `PersonalContactsStore`.
 /// Never carries raw server bodies or credentials.
@@ -89,7 +89,8 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
 ///   (never display name or `@handle`).
 /// - Local state is replaced only from authoritative `200`/`201` responses or
 ///   `409 conflict` (`bookRevision` + `current`).
-@MainActor public final class PersonalContactsStore: ObservableObject {
+@available(macOS 14.0, *)
+@MainActor @Observable public final class PersonalContactsStore {
     public enum State: Equatable, Sendable {
         case idle
         case loading
@@ -98,27 +99,27 @@ public enum PersonalContactsFailure: Error, Equatable, Sendable {
         case failed(PersonalContactsFailure)
     }
 
-    public var onChange: (@MainActor (State) -> Void)?
+    @ObservationIgnored public var onChange: (@MainActor (State) -> Void)?
 
-    @Published public private(set) var owner: String?
-    @Published public private(set) var state: State = .idle
-    @Published public private(set) var bookRevision: Int?
-    @Published public private(set) var contacts: [PersonalContact] = []
-    @Published public private(set) var hasCompleteSnapshot: Bool = false
-    @Published public private(set) var isStale: Bool = false
-    @Published public private(set) var lastError: PersonalContactsFailure?
+    public private(set) var owner: String?
+    public private(set) var state: State = .idle
+    public private(set) var bookRevision: Int?
+    public private(set) var contacts: [PersonalContact] = []
+    public private(set) var hasCompleteSnapshot: Bool = false
+    public private(set) var isStale: Bool = false
+    public private(set) var lastError: PersonalContactsFailure?
     /// The Contacts service has answered this account with something other
     /// than `404 not_found` (a success, a conflict, `401`/`403`, `429`,
     /// `503 unavailable`, …). Never set by a transport error. Cleared by
     /// `bind`, `signOut` and a `404` (feature off). Entry points stay hidden
     /// until it is true, so an offline first launch fails closed.
-    @Published public private(set) var hasConfirmedAvailability: Bool = false
+    public private(set) var hasConfirmedAvailability: Bool = false
 
-    private var api: (any PersonalContactsAPI)?
-    private var generation: UInt64 = 0
+    @ObservationIgnored private var api: (any PersonalContactsAPI)?
+    @ObservationIgnored private var generation: UInt64 = 0
     private var contactsByID: [NativeID: PersonalContact] = [:]
     private var contactIDBySubject: [String: NativeID] = [:]
-    private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
     public init() {}
 

@@ -11,6 +11,7 @@ import Foundation
 ///   snapshots but retires every in-flight read (`store.setAPI`);
 /// - sign-out, revocation, or an owner change seen on a client swap tears
 ///   the store down (`store.signOut`) so nothing leaks across accounts.
+@available(macOS 14.0, *)
 @MainActor
 public final class AssistantReachabilityBinder {
     public typealias Client = any AssistantReachabilityAPI & AnyObject

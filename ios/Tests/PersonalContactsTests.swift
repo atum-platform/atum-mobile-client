@@ -3,6 +3,7 @@ import Foundation
 import XCTest
 @testable import AtumNativeAPI
 
+@available(macOS 14.0, *)
 final class PersonalContactsTests: XCTestCase {
     private static let expectedPinnedSHA256 = "7e2926a2e33c0f9f4690aa671921247fbd30032497bf66cd9daedb3bc3add4e5"
 

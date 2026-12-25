@@ -70,6 +70,7 @@ public extension AssistantReachabilityPresentation.StrangerItem {
     }
 }
 
+@available(macOS 14.0, *)
 public extension AssistantReachabilityPresentation.LoadStatus {
     init(_ state: AssistantReachabilityStore.PolicyState) {
         switch state {
@@ -137,6 +138,7 @@ public extension AssistantReachabilityPresentation.RefusalReason {
     }
 }
 
+@available(macOS 14.0, *)
 public extension AssistantReachabilityStore {
     var presentationReachSection: AssistantReachabilityPresentation.ReachSectionPhase {
         AssistantReachabilityPresentation.reachSection(

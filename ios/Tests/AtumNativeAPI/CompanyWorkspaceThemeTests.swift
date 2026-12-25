@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 import XCTest
 @testable import AtumNativeAPI
 
@@ -8,6 +8,7 @@ import XCTest
 /// `T-M2`: the `PUT` contract against the frozen fixtures, the store's write
 /// (publish, conflict, refusal, lost answers, scope races, monotonic revisions),
 /// the logo swatch port and the locked five-locale copy.
+@available(macOS 14.0, *)
 final class CompanyWorkspaceThemeTests: XCTestCase {
     private static let fixtureCompanyID = "06580000-0000-4000-8000-000000000002"
     private static let companyA = "0a0a0a0a-0000-4000-8000-00000000000a"
@@ -309,13 +310,24 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         store.bind(accountID: "account-1", api: api)
         store.select(companyID: a)
         var painted: [CompanyWorkspaceThemeColor?] = []
-        let observation = store.$activeTokens.sink { painted.append($0?.light.accent) }
-        defer { observation.cancel() }
+        var tracking = true
+        func observe() {
+            guard tracking else { return }
+            let accent = withObservationTracking {
+                store.activeTokens?.light.accent
+            } onChange: {
+                Task { @MainActor in observe() }
+            }
+            painted.append(accent)
+        }
+        observe()
+        defer { tracking = false }
         for (index, hex) in ["#112233", "#445566"].enumerated() {
             let read = try XCTUnwrap(store.scheduleRefresh())
             await api.waitForCalls(index + 1)
             try api.answer(a, with: .success(view(a, accent: hex)))
             await read.value
+            await Task.yield()
         }
         XCTAssertEqual(painted, [nil, Self.color("#112233"), Self.color("#445566")])
         let stale = try XCTUnwrap(store.scheduleRefresh())

@@ -50,9 +50,9 @@ struct StoreScreen: View {
     /// RD-5: the person's face leads the root header while space switching is on.
     @Environment(\.spaceSwitch) private var spaceSwitch
     @Environment(\.atumBetaFeatures) private var betaFeatures
-    /// Apple checkout, mirrored from the coordinator: the balance opens the
-    /// packs only once it is open (fails closed while settling or closed).
-    @State private var checkout: StorePurchaseGate.Checkout = .settling
+    /// Apple checkout, read directly from the `@Observable` coordinator: the
+    /// balance opens the packs only once it is open (fails closed while settling or closed).
+    private var checkout: StorePurchaseGate.Checkout { StorePurchaseGate.checkout(topUp) }
     @State private var showsDelayedLoadingMark = false
     @State private var selectedItem: LiveProductStoreItem?
     @State private var showsPurchased = false
@@ -86,7 +86,6 @@ struct StoreScreen: View {
         .modifier(PhoneHeaderChrome(isRoot: isRoot, query: $query,
                                     prompt: copy(StoreShelfCopyKey.search),
                                     rootHeader: { header }, barItems: { barItems }))
-        .onReceive(StorePurchaseGate.checkoutUpdates(topUp)) { checkout = $0 }
         .atumSheet(item: $selectedItem, onDismiss: {
             guard opensPurchasedAfterDetail else { return }
             opensPurchasedAfterDetail = false

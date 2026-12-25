@@ -1,6 +1,6 @@
 import AtumChat
-import Combine
 import Foundation
+import Observation
 import OSLog
 
 public struct VoiceNoteDraft: Sendable {
@@ -43,8 +43,10 @@ enum VoiceNoteCaptureUpdate {
     case failed
 }
 
+@available(macOS 14.0, *)
 @MainActor
-public final class VoiceNoteEngine: ObservableObject {
+@Observable
+public final class VoiceNoteEngine {
     private static let logger = Logger(subsystem: "com.atum.mobile", category: "capture")
 
     /// Raw values are the suffixes of the desktop design export's copy keys.
@@ -62,20 +64,20 @@ public final class VoiceNoteEngine: ObservableObject {
         case error(Failure, draft: VoiceNoteDraft?)
     }
 
-    @Published public private(set) var state: State = .idle
-    @Published public private(set) var elapsedMilliseconds = 0
-    @Published public private(set) var livePeaks: [UInt16] = []
+    public private(set) var state: State = .idle
+    public private(set) var elapsedMilliseconds = 0
+    public private(set) var livePeaks: [UInt16] = []
 
     public typealias Send = @MainActor (VoiceNoteDraft, VoiceNoteProvider?) async throws -> VoiceNoteSendResult
-    private let recorder: any VoiceNoteRecording
-    private let microphone: MicrophoneLease
-    private let canStart: @MainActor () -> Bool
-    private let sendDraft: Send
-    private var generation = 0
-    private var microphoneToken: MicrophoneLease.Token?
-    private var finishing: Task<Void, Never>?
+    @ObservationIgnored private let recorder: any VoiceNoteRecording
+    @ObservationIgnored private let microphone: MicrophoneLease
+    @ObservationIgnored private let canStart: @MainActor () -> Bool
+    @ObservationIgnored private let sendDraft: Send
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var microphoneToken: MicrophoneLease.Token?
+    @ObservationIgnored private var finishing: Task<Void, Never>?
     /// Told when the user discards a draft, so its send journal goes too.
-    public var onDiscard: (@MainActor (VoiceNoteDraft) -> Void)?
+    @ObservationIgnored public var onDiscard: (@MainActor (VoiceNoteDraft) -> Void)?
 
     init(recorder: any VoiceNoteRecording, microphone: MicrophoneLease? = nil,
          canStart: @escaping @MainActor () -> Bool = { true },

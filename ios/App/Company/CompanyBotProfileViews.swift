@@ -205,7 +205,7 @@ private struct CompanyBotProfileCard: View {
     let companyID: String
     let chief: ChiefOfStaffRowPresentation?
     let actions: CompanyBotProfileActions
-    @ObservedObject var store: CompanyBotProfileStore
+    let store: CompanyBotProfileStore
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
 
     @Environment(\.colorScheme) private var scheme
@@ -296,7 +296,7 @@ struct CompanyBotProfileEditor: View {
     let design: LiveDesign
     let companyID: String
     let actions: CompanyBotProfileActions
-    @ObservedObject var store: CompanyBotProfileStore
+    let store: CompanyBotProfileStore
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
 
     @State private var draft: CompanyBotProfileEditorDraft?
@@ -809,7 +809,7 @@ struct CompanyBotChatRows: Equatable {
 /// The bot's face from the store, live: its photo, else the company's preset.
 struct CompanyBotLiveFace: View {
     let context: CompanyBotChatContext
-    @ObservedObject var store: CompanyBotProfileStore
+    let store: CompanyBotProfileStore
     let size: CGFloat
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
 
@@ -825,7 +825,7 @@ struct CompanyBotLiveFace: View {
 struct CompanyBotIdentityHeader: View {
     let design: LiveDesign
     let context: CompanyBotChatContext
-    @ObservedObject var store: CompanyBotProfileStore
+    let store: CompanyBotProfileStore
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
 
     @Environment(\.colorScheme) private var scheme
@@ -878,7 +878,7 @@ struct CompanyBotIdentityHeader: View {
 struct CompanyBotChatProfileSection: View {
     let design: LiveDesign
     let context: CompanyBotChatContext
-    @ObservedObject var store: CompanyBotProfileStore
+    let store: CompanyBotProfileStore
 
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
@@ -930,7 +930,7 @@ struct CompanyBotChatProfileSection: View {
 struct CompanyBotProfileSheet: View {
     let design: LiveDesign
     let context: CompanyBotChatContext
-    @ObservedObject var store: CompanyBotProfileStore
+    let store: CompanyBotProfileStore
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
     let message: () -> Void
     let close: () -> Void

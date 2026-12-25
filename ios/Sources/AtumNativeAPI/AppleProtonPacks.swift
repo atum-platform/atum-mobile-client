@@ -28,6 +28,7 @@ public struct AppleProtonPackRow: Equatable, Sendable, Identifiable {
     }
 }
 
+@available(macOS 14.0, *)
 extension ApplePurchaseCoordinator {
     /// The pack sheet's rows: total Protons and StoreKit price only.
     public var packRows: [AppleProtonPackRow] { AppleProtonPackRow.rows(packs: packs, products: products) }

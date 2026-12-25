@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 @testable import AtumNativeAPI
 
+@available(macOS 14.0, *)
 @MainActor final class ApplePurchaseCoordinatorTests: XCTestCase {
     private let id = "com.atum.mobile.protons.100k"
 

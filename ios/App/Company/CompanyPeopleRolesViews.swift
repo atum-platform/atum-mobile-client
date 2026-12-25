@@ -118,30 +118,11 @@ struct CompanyPeopleEntryTitle: View {
     let actions: CompanyPeopleRolesActions?
 
     var body: some View {
-        if let actions {
-            CompanyPeopleEntryTitleObserving(design: design, workspace: workspace, actions: actions)
-        } else {
-            Text(verbatim: CompanyCopy(design: design).membersTitle)
-        }
-    }
-}
-
-private struct CompanyPeopleEntryTitleObserving: View {
-    let design: LiveDesign
-    let workspace: CompanyWorkspacePresentation
-    let actions: CompanyPeopleRolesActions
-    @ObservedObject private var store: CompanyPeopleRolesStore
-
-    init(design: LiveDesign, workspace: CompanyWorkspacePresentation, actions: CompanyPeopleRolesActions) {
-        self.design = design
-        self.workspace = workspace
-        self.actions = actions
-        _store = ObservedObject(wrappedValue: actions.store)
-    }
-
-    var body: some View {
-        let replaces = store.activeCompanyID?.rawValue == workspace.id
-            && store.hasConfirmedAvailability && store.state != .unavailable
+        let replaces = actions.map { actions in
+            let store = actions.store
+            return store.activeCompanyID?.rawValue == workspace.id
+                && store.hasConfirmedAvailability && store.state != .unavailable
+        } ?? false
         Text(verbatim: replaces ? CompanyPeopleRolesCopy.text(.title, design: design)
                                 : CompanyCopy(design: design).membersTitle)
     }
@@ -157,21 +138,13 @@ struct CompanyPeopleRosterGate<Content: View>: View {
 
     var body: some View {
         if let actions {
-            CompanyPeopleRosterGateObserving(workspace: workspace, store: actions.store, content: content)
+            if !CompanyPeopleRolesProjection.isMembershipDenied(
+                store: CompanyPeopleRolesStoreSnapshot(store: actions.store),
+                companyID: workspace.id
+            ) {
+                content()
+            }
         } else {
-            content()
-        }
-    }
-}
-
-private struct CompanyPeopleRosterGateObserving<Content: View>: View {
-    let workspace: CompanyWorkspacePresentation
-    @ObservedObject var store: CompanyPeopleRolesStore
-    let content: () -> Content
-
-    var body: some View {
-        if !CompanyPeopleRolesProjection.isMembershipDenied(store: CompanyPeopleRolesStoreSnapshot(store: store),
-                                                           companyID: workspace.id) {
             content()
         }
     }
@@ -211,26 +184,15 @@ struct CompanyPeopleRolesDirectoryView: View {
     let workspace: CompanyWorkspacePresentation
     let actions: CompanyPeopleRolesActions
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
-    let workspaceAdmin: CompanyWorkspaceAdminActions?
+    var workspaceAdmin: CompanyWorkspaceAdminActions? = nil
 
-    @ObservedObject private var store: CompanyPeopleRolesStore
     @State private var scope: CompanyPeopleRolesScope?
     @State private var query = ""
     @State private var filter = CompanyPeopleRolesFilter.all
     @State private var selected: CompanyPersonSelection?
     @Environment(\.colorScheme) private var scheme
 
-    init(design: LiveDesign, workspace: CompanyWorkspacePresentation, actions: CompanyPeopleRolesActions,
-         loadMatrixThumbnail: ((String, Int) async -> Data?)?,
-         workspaceAdmin: CompanyWorkspaceAdminActions? = nil) {
-        self.design = design
-        self.workspace = workspace
-        self.actions = actions
-        self.loadMatrixThumbnail = loadMatrixThumbnail
-        self.workspaceAdmin = workspaceAdmin
-        _store = ObservedObject(wrappedValue: actions.store)
-    }
-
+    private var store: CompanyPeopleRolesStore { actions.store }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var locale: Locale { Locale(identifier: design.locale) }
     private var inputs: CompanyPeopleRolesInputs { CompanyPeopleRolesInputs(workspace: workspace, design: design) }
@@ -559,30 +521,15 @@ struct CompanyPersonRoleDetailSheet: View {
     let actions: CompanyPeopleRolesActions
     let scope: CompanyPeopleRolesScope
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
-    let workspaceAdmin: CompanyWorkspaceAdminActions?
+    var workspaceAdmin: CompanyWorkspaceAdminActions? = nil
     let close: () -> Void
 
-    @ObservedObject private var store: CompanyPeopleRolesStore
     @State private var editing: CompanyMemberDescriptionEditorRequest?
     /// Outlives the access controls, so a transfer's confirmation stays after they hide.
     @State private var accessNotice: CompanyMemberAccessNotice?
     @Environment(\.colorScheme) private var scheme
 
-    init(design: LiveDesign, memberRef: String, inputs: CompanyPeopleRolesInputs,
-         actions: CompanyPeopleRolesActions, scope: CompanyPeopleRolesScope,
-         loadMatrixThumbnail: ((String, Int) async -> Data?)?,
-         workspaceAdmin: CompanyWorkspaceAdminActions? = nil, close: @escaping () -> Void) {
-        self.design = design
-        self.memberRef = memberRef
-        self.inputs = inputs
-        self.actions = actions
-        self.scope = scope
-        self.loadMatrixThumbnail = loadMatrixThumbnail
-        self.workspaceAdmin = workspaceAdmin
-        self.close = close
-        _store = ObservedObject(wrappedValue: actions.store)
-    }
-
+    private var store: CompanyPeopleRolesStore { actions.store }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var isLive: Bool { actions.isCurrent(scope) }
     private var surface: CompanyPeopleRolesSurface {
@@ -664,19 +611,17 @@ struct CompanyPersonRoleDetailSheet: View {
                 .accessibilityIdentifier("company.person.header")
             }
 
-            CompanyWorkspaceAdminReader(workspaceAdmin: workspaceAdmin) { admin in
-                let manages = canManageAccess(row, admin: admin)
-                let role = displayedRole(row, admin: admin)
-                roleSection(row, role: role, managesAccess: manages)
-                if let admin, manages || (accessNotice != nil && isAccessCurrent(row, admin: admin)) {
-                    CompanyMemberAccessSection(design: design, companyID: inputs.companyID, row: row,
-                                               admin: admin, peopleRoles: actions, peopleScope: scope,
-                                               canManage: manages,
-                                               role: admin.store.memberRole(companyID: inputs.companyID,
-                                                                            memberRef: row.id),
-                                               notice: $accessNotice)
-                        .id(admin.generation)
-                }
+            let manages = canManageAccess(row, admin: workspaceAdmin)
+            let role = displayedRole(row, admin: workspaceAdmin)
+            roleSection(row, role: role, managesAccess: manages)
+            if let admin = workspaceAdmin, manages || (accessNotice != nil && isAccessCurrent(row, admin: admin)) {
+                CompanyMemberAccessSection(design: design, companyID: inputs.companyID, row: row,
+                                           admin: admin, peopleRoles: actions, peopleScope: scope,
+                                           canManage: manages,
+                                           role: admin.store.memberRole(companyID: inputs.companyID,
+                                                                        memberRef: row.id),
+                                           notice: $accessNotice)
+                    .id(admin.generation)
             }
 
             if row.isChannelLead {
@@ -820,29 +765,6 @@ enum CompanyMemberAccessNotice: Equatable {
         case .conflict, .forbidden, .roleFailed, .transferFailed: true
         }
     }
-}
-
-/// Hands `content` the admin bridge, observing its store so the person's sheet
-/// redraws when `/administration` or a saved change moves; with no bridge it
-/// draws `content(nil)` and observes nothing.
-private struct CompanyWorkspaceAdminReader<Content: View>: View {
-    let workspaceAdmin: CompanyWorkspaceAdminActions?
-    @ViewBuilder let content: (CompanyWorkspaceAdminActions?) -> Content
-
-    var body: some View {
-        if let workspaceAdmin {
-            CompanyWorkspaceAdminObserving(store: workspaceAdmin.store) { content(workspaceAdmin) }
-        } else {
-            content(nil)
-        }
-    }
-}
-
-private struct CompanyWorkspaceAdminObserving<Content: View>: View {
-    @ObservedObject var store: CompanyWorkspaceAdminStore
-    @ViewBuilder let content: () -> Content
-
-    var body: some View { content() }
 }
 
 /// The owner's Make admin / Remove admin and Transfer ownership for one active
@@ -1019,7 +941,6 @@ struct CompanyMemberDescriptionEditorSheet: View {
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
     let close: () -> Void
 
-    @ObservedObject private var store: CompanyPeopleRolesStore
     @State private var session: CompanyMemberDescriptionEditSession
     @State private var saving = false
     @FocusState private var titleFocused: Bool
@@ -1034,10 +955,10 @@ struct CompanyMemberDescriptionEditorSheet: View {
         self.scope = scope
         self.loadMatrixThumbnail = loadMatrixThumbnail
         self.close = close
-        _store = ObservedObject(wrappedValue: actions.store)
         _session = State(initialValue: session)
     }
 
+    private var store: CompanyPeopleRolesStore { actions.store }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var isLive: Bool { actions.isCurrent(scope) }
     private var directory: CompanyPeopleRolesDirectory? {

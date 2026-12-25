@@ -7,6 +7,7 @@ import XCTest
 import YbridOgg
 import YbridOpus
 
+@available(macOS 14.0, *)
 final class VoiceNoteStreamingTests: XCTestCase {
     func test119SecondsWithPartialFinalBlockRoundTripsThroughBothPolicies() throws {
         let frames = 119 * 48_000 + 123
