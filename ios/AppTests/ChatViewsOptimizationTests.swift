@@ -66,6 +66,22 @@ final class ChatViewsOptimizationTests: XCTestCase {
         XCTAssertFalse(TranscriptRows.canAnchor(Projection.loadingEarlierRowID))
     }
 
+    func testChatRowEnvironmentEqualityTracksInteractionsRelayIdentity() {
+        let base = ChatRowEnvironment()
+        let relay = ChatRowInteractionsRelay()
+        var withRelay = base
+        withRelay.interactionsRelay = relay
+        withRelay.interactions = relay.interactions
+        withRelay.openURL = relay.openURL
+        XCTAssertNotEqual(base, withRelay, "installing a transcript relay must not compare equal to ChatScreen's nil-relay environment")
+
+        var sameRelayAgain = base
+        sameRelayAgain.interactionsRelay = relay
+        sameRelayAgain.interactions = relay.interactions
+        sameRelayAgain.openURL = relay.openURL
+        XCTAssertEqual(withRelay, sameRelayAgain, "unchanged renders with the same relay instance must stay equal")
+    }
+
     func testCollectionContextMenuOpensOverlayOnceAndAppliesRules() throws {
         let design = try LiveDesign()
         let presenter = MessageActionsPresenter()

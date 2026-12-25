@@ -110,6 +110,12 @@ struct ChatRowEnvironment: Equatable {
     var ownMacNames: [String: String] = [:]
     var workConsent: WorkConsentActions?
     var seenSlotRowID: String?
+    /// Identity of the transcript's `ChatRowInteractionsRelay` installed onto
+    /// recycled `UIHostingConfiguration` cells. Compared by reference (`===`)
+    /// so `ChatScreen`'s inherited `nil`-relay environment never compares equal
+    /// to a cell's live relay (which would otherwise drop `interactions` and
+    /// `openURL`), while unchanged renders of the same transcript stay equal.
+    var interactionsRelay: ChatRowInteractionsRelay?
     var interactions = ChatRowInteractions()
     var openURL: OpenURLAction?
 
@@ -138,6 +144,7 @@ struct ChatRowEnvironment: Equatable {
             && lhs.ownMacNames == rhs.ownMacNames
             && (lhs.workConsent != nil) == (rhs.workConsent != nil)
             && lhs.seenSlotRowID == rhs.seenSlotRowID
+            && lhs.interactionsRelay === rhs.interactionsRelay
     }
 }
 

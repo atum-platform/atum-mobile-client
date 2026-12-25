@@ -295,6 +295,7 @@ private struct TranscriptRowHostEnvironment: Equatable {
     @MainActor func apply(to target: inout EnvironmentValues, seenSlot: String?, relay: ChatRowInteractionsRelay?) {
         var rowEnv = chat
         rowEnv.seenSlotRowID = seenSlot
+        rowEnv.interactionsRelay = relay
         if let relay {
             rowEnv.interactions = relay.interactions; rowEnv.openURL = relay.openURL
             target.openURL = relay.openURL
