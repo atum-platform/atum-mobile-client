@@ -368,12 +368,10 @@ struct MemberFacesStack: View {
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
 
     var body: some View {
-        HStack(spacing: -size * 0.3) {
-            ForEach(members) { member in
-                MatrixFace(kind: .person, name: member.name, matrixURI: member.avatarURI, size: size,
-                           loadMatrixThumbnail: loadMatrixThumbnail)
-                    .overlay(Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 1.5))
-            }
+        AtumAvatarStack(items: members, overlap: size * 0.3, overflowCount: 0) { member in
+            MatrixFace(kind: .person, name: member.name, matrixURI: member.avatarURI, size: size,
+                       loadMatrixThumbnail: loadMatrixThumbnail)
+                .overlay(Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 1.5))
         }
         .accessibilityHidden(true)
     }

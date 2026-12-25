@@ -8,11 +8,14 @@ protocol UnreadFlagTimelineSource: ChatTimelineSource {
     func clearUnreadFlag() async throws
 }
 
-typealias TimelineController = RoomTimelineController
+enum ParsedBodiesUpdate: Sendable {
+    case full([String: ParsedBody])
+    case delta(updated: [String: ParsedBody], removed: [String])
+}
 
 struct TimelinePublication: Sendable {
     let projected: ProjectedTimeline
-    let parsedBodies: [String: ParsedBody]
+    let parsedBodiesUpdate: ParsedBodiesUpdate
     var parsedRevision: UInt64 = 0
     let echoAliases: [String: String]
     let agentScreenAskEventID: String?
@@ -23,6 +26,13 @@ struct TimelinePublication: Sendable {
     var rowsChanged = true
     var workConsentNotice: WorkConsentNotice? = nil
     var macCompanionNotice: MacCompanionBridgeNotice? = nil
+
+    var parsedBodies: [String: ParsedBody] {
+        switch parsedBodiesUpdate {
+        case let .full(all): all
+        case let .delta(updated, _): updated
+        }
+    }
 }
 
 struct ParsedBody: Equatable, Sendable {
@@ -72,9 +82,11 @@ actor TimelinePipeline {
     private var lastWorkConsentNotice: WorkConsentNotice?
     private var lastMacCompanionNotice: MacCompanionBridgeNotice?
 
-    init(roomID: String, context: RoomContext, generation: UInt64, calendar: Calendar, echoAliases: [String: String]) {
+    init(roomID: String, context: RoomContext, generation: UInt64, calendar: Calendar,
+         echoAliases: [String: String], knownNames: [String: String] = [:]) {
         self.roomID = roomID
         self.echoAliases = echoAliases
+        self.knownNames = knownNames
         projector = TimelineProjector(generation: generation, context: context, options: .s1, calendar: calendar)
     }
 
@@ -92,13 +104,13 @@ actor TimelinePipeline {
 
         var next: TimelinePublication
         if let changedIDs = projected.changedRowIDs, projected.snapshot.rows.count == lastPublishedRows.count {
-            absorb(touched, pruneMissing: false)
-            next = incrementalPublication(projected, changedIDs: changedIDs, touched: touched)
+            let parsedUpdate = absorb(touched, pruneMissing: false)
+            next = incrementalPublication(projected, changedIDs: changedIDs, touched: touched, parsedUpdate: parsedUpdate)
         } else {
             // The visible winner for an echo ID can change on removal without
             // a carried item. Parse the projected body, including company edits.
-            absorb(projected.snapshot.rows.lazy.map(\.item), pruneMissing: true)
-            next = fullPublication(projected)
+            let parsedUpdate = absorb(projected.snapshot.rows.lazy.map(\.item), pruneMissing: true)
+            next = fullPublication(projected, parsedUpdate: parsedUpdate)
         }
         if ProbeLog.isEnabled, touched.contains(where: \.isLocalEcho) {
             ProbeLog.mark(.timelineBatch, id: LiveFlowLog.fingerprint(roomID),
@@ -123,8 +135,9 @@ actor TimelinePipeline {
         projector.context.companyTurnScope = scope; self.knownNames = knownNames
         guard projector.sequence > 0 else { return nil }
         let projected = projector.project(now: now)
-        if scopeChanged { absorb(projected.snapshot.rows.map(\.item), pruneMissing: true) }
-        var publication = fullPublication(projected)
+        let parsedUpdate: ParsedBodiesUpdate? = scopeChanged
+            ? absorb(projected.snapshot.rows.map(\.item), pruneMissing: true) : nil
+        var publication = fullPublication(projected, parsedUpdate: parsedUpdate)
         guard scopeChanged || publication.rowsChanged else { return nil }
         publication.followsChanges = scopeChanged
         return publication
@@ -145,12 +158,17 @@ actor TimelinePipeline {
 
     func tick(now: Date) -> TimelinePublication { fullPublication(projector.project(now: now)) }
 
-    private func absorb(_ touched: some Sequence<ChatItem>, pruneMissing: Bool) {
+    private func absorb(_ touched: some Sequence<ChatItem>, pruneMissing: Bool) -> ParsedBodiesUpdate {
         var changed = false
+        var deltaUpdated = [String: ParsedBody]()
+        var deltaRemoved = [String]()
         for item in touched {
             mappedSenderIDs.insert(item.sender)
             if (item.isOwn && item.bubbleHTML == nil) || !Self.rendersMarkdown(item.kind) {
-                if parsedBodies.removeValue(forKey: item.id) != nil { changed = true }
+                if parsedBodies.removeValue(forKey: item.id) != nil {
+                    changed = true
+                    if !pruneMissing { deltaRemoved.append(item.id) }
+                }
             } else if parsedBodies[item.id]?.matches(item) != true {
                 let attributed: AttributedString? = if let botAPI = item.botAPI {
                     botAPI.displayHTML.map { MatrixHTML.parseBotAPI($0, fallback: item.body) } ?? MessageMarkup.parsePlain(item.body)
@@ -161,11 +179,14 @@ actor TimelinePipeline {
                 }
                 if let attributed {
                     changed = true
-                    parsedBodies[item.id] = ParsedBody(
+                    let parsed = ParsedBody(
                         body: item.body, markdownBody: item.markdownBody, botAPIFormattedBody: item.botAPI?.displayHTML,
                         isBotAPI: item.botAPI != nil, formattedHTML: item.bubbleHTML, attributed: attributed)
+                    parsedBodies[item.id] = parsed
+                    if !pruneMissing { deltaUpdated[item.id] = parsed }
                 } else if parsedBodies.removeValue(forKey: item.id) != nil {
                     changed = true
+                    if !pruneMissing { deltaRemoved.append(item.id) }
                 }
             }
         }
@@ -180,12 +201,16 @@ actor TimelinePipeline {
             }
         }
         if changed { parsedRevision &+= 1 }
+        return pruneMissing ? .full(parsedBodies) : .delta(updated: deltaUpdated, removed: deltaRemoved)
     }
 
-    private func incrementalPublication(_ projected: ProjectedTimeline, changedIDs: Set<String>, touched: [ChatItem]) -> TimelinePublication {
+    private func incrementalPublication(_ projected: ProjectedTimeline, changedIDs: Set<String>, touched: [ChatItem],
+                                        parsedUpdate: ParsedBodiesUpdate) -> TimelinePublication {
         var projected = projected, changed = false
         for id in changedIDs {
-            guard let idx = publishedIndexByID[id], projected.snapshot.rows.indices.contains(idx) else { return fullPublication(projected) }
+            guard let idx = publishedIndexByID[id], projected.snapshot.rows.indices.contains(idx) else {
+                return fullPublication(projected, parsedUpdate: .full(parsedBodies))
+            }
             var row = projected.snapshot.rows[idx]
             if !knownNames.isEmpty { applyKnownNames(to: &row) }
             if lastPublishedRows[idx] != row { lastPublishedRows[idx] = row; changed = true }
@@ -196,10 +221,11 @@ actor TimelinePipeline {
            let agent = context.agentUserIDs.first, touched.contains(where: { $0.sender == agent || $0.isOwn }) {
             lastAgentScreenAskEventID = AgentScreenAsk.eventID(in: projector.buffer.items, agentUserID: agent)
         }
-        return makePublication(projected, rowsChanged: changed)
+        return makePublication(projected, rowsChanged: changed, parsedUpdate: parsedUpdate)
     }
 
-    private func fullPublication(_ projected: ProjectedTimeline) -> TimelinePublication {
+    private func fullPublication(_ projected: ProjectedTimeline,
+                                 parsedUpdate: ParsedBodiesUpdate? = nil) -> TimelinePublication {
         let context = projector.context
         lastAgentScreenAskEventID = (context.kind == .assistant && !context.isCompanyPrivateCos && context.agentUserIDs.count == 1)
             ? context.agentUserIDs.first.flatMap { AgentScreenAsk.eventID(in: projector.buffer.items, agentUserID: $0) } : nil
@@ -212,12 +238,13 @@ actor TimelinePipeline {
         let changed = projected.snapshot.rows != lastPublishedRows
         lastPublishedRows = projected.snapshot.rows
         publishedIndexByID = Dictionary(uniqueKeysWithValues: lastPublishedRows.enumerated().map { ($0.element.id, $0.offset) })
-        return makePublication(projected, rowsChanged: changed)
+        return makePublication(projected, rowsChanged: changed, parsedUpdate: parsedUpdate ?? .delta(updated: [:], removed: []))
     }
 
-    private func makePublication(_ projected: ProjectedTimeline, rowsChanged: Bool) -> TimelinePublication {
+    private func makePublication(_ projected: ProjectedTimeline, rowsChanged: Bool,
+                                 parsedUpdate: ParsedBodiesUpdate) -> TimelinePublication {
         TimelinePublication(
-            projected: projected, parsedBodies: parsedBodies, parsedRevision: parsedRevision, echoAliases: echoAliases,
+            projected: projected, parsedBodiesUpdate: parsedUpdate, parsedRevision: parsedRevision, echoAliases: echoAliases,
             agentScreenAskEventID: lastAgentScreenAskEventID, companyTurnScope: projector.context.companyTurnScope,
             mappedSenderIDs: mappedSenderIDs, rowsChanged: rowsChanged,
             workConsentNotice: lastWorkConsentNotice, macCompanionNotice: lastMacCompanionNotice)
@@ -269,24 +296,35 @@ final class RoomTimelineController {
     var onFailure: (() -> Void)?
 
     static func make(room: Room, mapperRoom: ItemMapperRoom, generation: UInt64, aliases: [String: String],
+                     knownNames: [String: String] = [:],
                      calendar: Calendar = .current, threadRootID: String? = nil,
                      parkedRetryAdmits: @escaping @Sendable () async -> Bool = { true },
                      clock: @escaping @Sendable () -> Date) async throws -> RoomTimelineController {
         let source = try await SDKTimelineSource.make(room: room, mapperRoom: mapperRoom, aliases: aliases,
                                                       calendar: calendar, threadRootID: threadRootID, parkedRetryAdmits: parkedRetryAdmits)
         return RoomTimelineController(source: source, roomID: mapperRoom.roomID, context: mapperRoom.context,
-                                      generation: generation, echoAliases: aliases, calendar: calendar, clock: clock)
+                                      generation: generation, echoAliases: aliases, knownNames: knownNames,
+                                      calendar: calendar, clock: clock)
     }
 
     static func encryption(of room: Room) async -> Bool? { await SDKTimelineSource.encryption(of: room) }
     static func cachedEncryption(of room: Room) -> Bool? { SDKTimelineSource.cachedEncryption(of: room) }
 
+    /// Updates `isEncrypted` in place on the live `SDKTimelineSource`.
+    /// A reload restores hidden plaintext, bot metadata and plain-room link previews.
+    func updateEncryption(_ isEncrypted: Bool?) async -> Bool {
+        guard let sdk = source as? SDKTimelineSource else { return false }
+        return await sdk.updateEncryption(isEncrypted)
+    }
+
     init(source: any ChatTimelineSource, roomID: String, context: RoomContext, generation: UInt64,
-         echoAliases: [String: String] = [:], calendar: Calendar = .current,
+         echoAliases: [String: String] = [:], knownNames: [String: String] = [:],
+         calendar: Calendar = .current,
          clock: @escaping @Sendable () -> Date, pagePublicationTimeout: Duration = .seconds(5)) {
         self.pagePublicationTimeout = pagePublicationTimeout
         self.roomID = roomID; self.generation = generation; self.source = source; self.clock = clock
-        pipeline = TimelinePipeline(roomID: roomID, context: context, generation: generation, calendar: calendar, echoAliases: echoAliases)
+        pipeline = TimelinePipeline(roomID: roomID, context: context, generation: generation,
+                                    calendar: calendar, echoAliases: echoAliases, knownNames: knownNames)
     }
 
     func start(settledSchedules: Set<ChatScheduleExecution> = [], awaitingInitialBatch: Bool = false) async {
@@ -501,6 +539,7 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
     private var isStarting = false, isStopped = false
     private var autoRetried = Set<ChatEventRef>()
     private let parkedRetryAdmits: @Sendable () async -> Bool
+    private var mappedPlainSensitiveContent = false
     private var hiddenPlaintext = Set<String>(), probedIdentities = [String: String](), loggedFailures = Set<String>()
 
     static func make(room: Room, mapperRoom: ItemMapperRoom, aliases: [String: String],
@@ -531,6 +570,11 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
         self.timeline = timeline; self.mapper = mapper; self.threadRootID = threadRootID
         (outputs, outputContinuation) = AsyncStream.makeStream(of: ChatTimelineOutput.self)
         (inputs, inputContinuation) = AsyncStream.makeStream(of: SDKTimelineInput.self)
+    }
+
+    func updateEncryption(_ isEncrypted: Bool?) -> Bool {
+        mapper.updateEncryption(isEncrypted)
+        return isEncrypted == false && (!hiddenPlaintext.isEmpty || mappedPlainSensitiveContent)
     }
 
     func start() async {
@@ -570,6 +614,8 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
     private func map(_ diffs: [TimelineDiff]) -> ChatTimelineBatch {
         if diffs.contains(where: { if case .reset = $0 { true } else if case .clear = $0 { true } else { false } }) {
             mapper.beginReset()
+            mappedPlainSensitiveContent = false
+            hiddenPlaintext.removeAll()
         }
         var mapped = [MappedItem]()
         let chatDiffs = diffs.map { ChatDiff($0) { let v = mapper.map($0); mapped.append(v); return v.item } }
@@ -585,6 +631,10 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
     private func note(_ value: MappedItem) {
         let id = value.item.id
         if value.isTokenParked, let ref = value.item.eventOrTransactionId { retryTokenParked(ref) }
+        switch value.item.kind {
+        case .message, .notice, .image: mappedPlainSensitiveContent = true
+        default: break
+        }
         let hiddenBefore = hiddenPlaintext.count
         if value.isHiddenPlaintext { hiddenPlaintext.insert(id) } else { hiddenPlaintext.remove(id) }
         if hiddenPlaintext.count != hiddenBefore {

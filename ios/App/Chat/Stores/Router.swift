@@ -328,14 +328,6 @@ final class Router: RouterOpening {
         spaceSwitchEnabled ? (selectedTab == .home && spaceScope.isCompany) : (selectedTab == .teamSpace)
     }
 
-    /// Expected tab for a personal vs company route under the current mode.
-    func expectedTab(isTeamSpace: Bool) -> Tab {
-        if isTeamSpace {
-            return spaceSwitchEnabled ? .home : .teamSpace
-        }
-        return .home
-    }
-
     /// Whether the router's selected tab and active `spaceScope` match a
     /// personal or company destination.
     func matchesRoute(isTeamSpace: Bool, companyID: String?) -> Bool {
@@ -1264,11 +1256,6 @@ final class Router: RouterOpening {
             return
         }
         clearCompanyNavigationAndReturnToPersonal()
-    }
-
-    /// Decision A9 explicit entitlement setter (mirrors `setTeamSpaceHidden`).
-    func setCompanyEntitlement(_ entitled: Bool) {
-        setTeamSpaceHidden(!entitled)
     }
 
     /// RD-5 (Decision A9): enables or disables avatar space switching,

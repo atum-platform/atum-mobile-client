@@ -7,6 +7,28 @@ import UIKit
 import XCTest
 
 final class AccountSettingsStateTests: XCTestCase {
+    func testCachedDatesPreserveMediumStyleAndLocalOffset() {
+        let date = Date(timeIntervalSince1970: 1_755_310_012.123)
+        for id in ["en", "vi", "ja", "zh", "zh-Hant"] {
+            let locale = Locale(identifier: id)
+            let reference = DateFormatter()
+            reference.locale = locale
+            reference.dateStyle = .medium
+            for zone in [TimeZone(secondsFromGMT: 0)!, TimeZone(secondsFromGMT: 25_200)!] {
+                reference.timeZone = zone
+                for timed in [false, true] {
+                    reference.timeStyle = timed ? .short : .none
+                    XCTAssertEqual(AtumCachedFormatters.mediumDate(date, locale: locale, includeTime: timed,
+                                                                   timeZone: zone), reference.string(from: date), id)
+                }
+            }
+        }
+        let reference = ISO8601DateFormatter()
+        reference.timeZone = .current
+        reference.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        XCTAssertEqual(AtumCachedFormatters.localTimestamp(date, fractional: true), reference.string(from: date))
+    }
+
     func testSectionIDsAndOrderStayStableAcrossCapabilityStates() {
         // Desktop #190's one index (`settings-index.ts` SETTINGS_APP_SECTIONS,
         // then SETTINGS_SCREEN_SECTIONS less Work; Store is named Discover).

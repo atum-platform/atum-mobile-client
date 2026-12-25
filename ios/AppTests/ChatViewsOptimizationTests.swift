@@ -40,6 +40,15 @@ final class ChatViewsOptimizationTests: XCTestCase {
         XCTAssertEqual(height(after), reserved)
     }
 
+    func testSkippedTranscriptPublicationRequiresFullComparison() {
+        var next = TranscriptDerived(inPlaceFrom: .empty, rows: [], kind: .person,
+                                     botReplyRowID: { _ in nil }, changedRowIDs: ["second"])
+        next.contentRevision = 7
+        XCTAssertNil(next.changes(since: 5))
+        XCTAssertEqual(next.changes(since: 6), ["second"])
+        XCTAssertEqual(next.changes(since: 7), [])
+    }
+
     func testDiffableReconfigureTargetsOnlyChangedExistingRows() {
         let previousIDs = ["r1", "r2", "r3"]
         let previousValues = ["r1": "a", "r2": "b", "r3": "c"]

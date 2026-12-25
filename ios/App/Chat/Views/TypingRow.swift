@@ -117,18 +117,22 @@ struct TypingFaces: View {
         return cluster + CGFloat(count - 1) * (cluster - overlap)
     }
 
+    private struct IndexedFace: Identifiable {
+        let id: Int
+        let face: ChatFace
+    }
+
     var body: some View {
         let size = faces.count == 1 ? Self.single : Self.cluster
         let ground = theme?.design.kit.color(.ground, scheme: scheme) ?? .clear
-        HStack(spacing: faces.count == 1 ? 0 : -Self.overlap) {
-            ForEach(Array(faces.enumerated()), id: \.offset) { _, face in
-                ChatFaceView(face: face, size: size)
-                    .background {
-                        if faces.count > 1 {
-                            Circle().fill(ground).frame(width: size + 2 * Self.ring, height: size + 2 * Self.ring)
-                        }
+        let items = faces.enumerated().map { IndexedFace(id: $0.offset, face: $0.element) }
+        AtumAvatarStack(items: items, overlap: Self.overlap, overflowCount: 0) { item in
+            ChatFaceView(face: item.face, size: size)
+                .background {
+                    if faces.count > 1 {
+                        Circle().fill(ground).frame(width: size + 2 * Self.ring, height: size + 2 * Self.ring)
                     }
-            }
+                }
         }
         .accessibilityHidden(true)
     }

@@ -103,19 +103,20 @@ struct CaptureEventContent: Codable, Equatable, Sendable {
 
     init(item: CaptureQueue.Item) {
         id = item.id.uuidString.lowercased()
-        recorded_at = ISO8601DateFormatter().string(from: item.recordedAt)
+        recorded_at = AtumISO8601.format(item.recordedAt, fractionalSeconds: false)
         source = item.source
         tz = item.tz
         device_id = item.startDeviceId
     }
 
     static func filename(recordedAt: Date, timeZoneID: String) -> String {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.calendar = Calendar(identifier: .gregorian)
-        format.timeZone = TimeZone(identifier: timeZoneID) ?? TimeZone(secondsFromGMT: 0)
-        format.dateFormat = "yyyyMMdd-HHmmss"
-        return "capture-" + format.string(from: recordedAt) + ".ogg"
+        let style = Date.VerbatimFormatStyle(
+            format: "\(year: .padded(4))\(month: .twoDigits)\(day: .twoDigits)-\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))\(minute: .twoDigits)\(second: .twoDigits)",
+            locale: Locale(identifier: "en_US_POSIX"),
+            timeZone: TimeZone(identifier: timeZoneID) ?? TimeZone(secondsFromGMT: 0)!,
+            calendar: Calendar(identifier: .gregorian)
+        )
+        return "capture-" + recordedAt.formatted(style) + ".ogg"
     }
 }
 
@@ -723,10 +724,6 @@ final class CaptureDelivery {
         statusPollSuspended = false
         statusPollBackoffUntil = nil
         statusPollFailureCount = 0
-    }
-
-    func deleteStatusHistory() throws {
-        try statusStore.delete()
     }
 
     /// Network acknowledgements recorded for this account, newest first.

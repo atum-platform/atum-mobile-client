@@ -405,6 +405,8 @@ struct AssistantModelDestinationActions {
     var bootstrapStore: LiveModelBootstrapStore? = nil
     /// Agent principal for keying into `bootstrapStore`.
     var agentPrincipal: NativeID? = nil
+    /// Optional per-load budget factory (default `nil` uses `PhoneModelPickerRead()`).
+    var makeBootstrapBudget: (@MainActor () -> PhoneModelPickerRead)? = nil
 }
 
 enum AssistantAvatarSaveResult { case saved, failed }
@@ -1264,7 +1266,7 @@ struct ChatInfoHome: View {
                 close()
                 actions.onAssistantRetired?()
             },
-            chatOptions: hasAssistantChatOptions ? AnyView(assistantChatOptions) : nil
+            chatOptions: hasAssistantChatOptions ? assistantChatOptions : nil
         )
     }
 

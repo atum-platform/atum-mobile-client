@@ -228,10 +228,6 @@ private struct ChatMotionTransitionModifier: ViewModifier {
     }
 }
 
-enum ChatRowStyle {
-    static func isAnswer(_ item: ChatItem, kind: RoomKind) -> Bool { false }
-}
-
 enum ChatLayout {
     static let sideMargin: CGFloat = 16
     static let bubbleRadius: CGFloat = 20

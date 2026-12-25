@@ -55,16 +55,7 @@ struct ScriptedHomeHost: View {
         self.roster = roster
         design = try! LiveDesign()
         let productRows = Self.rows(roster, locale: Self.locale, copy: design.copy)
-        // Screenshot-only focus for reviewing avatar rows: keep the
-        // assistants and the catalog app bots (Moon, Andy) without scrolling
-        // the full home.roster fixture. Release compiles none of this host.
-        if ProcessInfo.processInfo.arguments.contains("-AtumDebugAvatars") {
-            _rows = State(initialValue: productRows.filter {
-                $0.assistant != nil || $0.isAppBotRoom || $0.id.hasPrefix("app:")
-            })
-        } else {
-            _rows = State(initialValue: productRows)
-        }
+        _rows = State(initialValue: productRows)
     }
 
     private static var hireMode: String? {
@@ -441,16 +432,12 @@ struct ScriptedHomeHost: View {
         let arguments = ProcessInfo.processInfo.arguments
         router.setTeamSpaceHidden(teamSpaceGate.isHidden)
         if Self.retainedChannel { retainTeamSpaceChannel() }
-        if arguments.contains("-AtumDebugAccount") {
-            router.presentAccount()
-        } else if let flag = arguments.firstIndex(of: "-AtumDebugSettings"),
+        if let flag = arguments.firstIndex(of: "-AtumDebugSettings"),
                   arguments.indices.contains(flag + 1) {
             // A screen entrance or an old destination id, as the app routes it.
             router.presentSettings(.legacy(arguments[flag + 1]))
         } else if arguments.contains("-AtumDebugDrive") {
             router.select(tab: .drive)
-        } else if arguments.contains("-AtumDebugStore") {
-            router.select(tab: .store)
         } else if arguments.contains("-AtumDebugTeamSpace") {
             router.select(tab: .teamSpace)
         }

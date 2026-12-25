@@ -612,25 +612,32 @@ struct TeamSpaceThreadsSheet: View {
         .foregroundStyle(atum.color(.soft, scheme: scheme))
     }
 
+    private struct ThreadFace: Identifiable {
+        let id: String
+        let name: String
+        let avatarURI: String?
+    }
+
     @ViewBuilder private func faces(_ thread: CompanyThread) -> some View {
-        HStack(spacing: -4) {
-            ForEach(thread.faces, id: \.senderID) { face in
-                if let name = face.senderName {
-                    MatrixFace(kind: .person, name: name, matrixURI: face.senderAvatarURI, size: 18,
-                               loadMatrixThumbnail: loadMatrixThumbnail)
-                        .overlay(Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 1))
-                }
-            }
+        let items = thread.faces.compactMap { face -> ThreadFace? in
+            guard let name = face.senderName else { return nil }
+            return ThreadFace(id: face.senderID, name: name, avatarURI: face.senderAvatarURI)
+        }
+        AtumAvatarStack(items: items, overlap: 4) { face in
+            MatrixFace(kind: .person, name: face.name, matrixURI: face.avatarURI, size: 18,
+                       loadMatrixThumbnail: loadMatrixThumbnail)
+                .overlay(Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 1))
         }
         .accessibilityHidden(true)
     }
 
     private func ago(_ milliseconds: Int64) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: design.locale)
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000),
-                                         relativeTo: Date())
+        AtumCachedFormatters.relativeString(
+            for: Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000),
+            relativeTo: Date(),
+            locale: Locale(identifier: design.locale),
+            unitsStyle: .full
+        )
     }
 
     private func markRowRead(_ row: CompanyThreadListRow) {

@@ -47,9 +47,6 @@ enum AtumDebugLaunch {
         ProcessInfo.processInfo.arguments.contains(expiredSessionPreviewFlag)
     static let expiredSessionPreviewFlag = "-AtumExpiredSessionPreview"
 
-    /// Internal fresh sign-in probe independent of archive configuration.
-    static let sdkMatrixLoginPilot = ProcessInfo.processInfo.arguments.contains("-AtumSDKMatrixLogin")
-
     /// The scripted hosts' account beta features (W4-Z2): on unless a UI
     /// test passes `-AtumScriptedBetaFeatures NO`, so every existing scripted
     /// walk keeps today's Store and hire, and the gate's walk turns it off.

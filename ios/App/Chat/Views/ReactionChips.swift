@@ -15,7 +15,7 @@ struct ReactionChips: View {
 
     var body: some View {
         if let theme = chat.theme {
-            ChipFlow(spacing: 6, trailing: trailing) {
+            AtumFlowLayout(spacing: 6, alignment: trailing ? .trailing : .leading) {
                 ForEach(row.item.reactions, id: \.key) { reaction in
                     chip(reaction, theme: theme)
                 }
@@ -46,55 +46,5 @@ struct ReactionChips: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(mine ? .isSelected : [])
         .accessibilityIdentifier("reaction." + reaction.key)
-    }
-}
-
-/// Lays chips out in lines that wrap, aligned to the message's side.
-struct ChipFlow: Layout {
-    var spacing: CGFloat
-    var trailing: Bool
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let lines = arrange(width: proposal.width ?? .infinity, subviews: subviews)
-        let width = lines.map(\.width).max() ?? 0
-        let height = lines.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, lines.count - 1))
-        return CGSize(width: proposal.width ?? width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for line in arrange(width: bounds.width, subviews: subviews) {
-            var x = trailing ? bounds.maxX - line.width : bounds.minX
-            for index in line.indices {
-                let size = subviews[index].sizeThatFits(.unspecified)
-                subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-                x += size.width + spacing
-            }
-            y += line.height + spacing
-        }
-    }
-
-    private struct Line {
-        var indices: [Int] = []
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    private func arrange(width: CGFloat, subviews: Subviews) -> [Line] {
-        var lines: [Line] = []
-        var current = Line()
-        for index in subviews.indices {
-            let size = subviews[index].sizeThatFits(.unspecified)
-            let needed = current.indices.isEmpty ? size.width : current.width + spacing + size.width
-            if needed > width, !current.indices.isEmpty {
-                lines.append(current)
-                current = Line()
-            }
-            current.width = current.indices.isEmpty ? size.width : current.width + spacing + size.width
-            current.height = max(current.height, size.height)
-            current.indices.append(index)
-        }
-        if !current.indices.isEmpty { lines.append(current) }
-        return lines
     }
 }

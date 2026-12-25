@@ -103,29 +103,18 @@ struct CompanyWorkCopyResolver {
 
     /// "4m 12s" in the app language, for `threadWorkedFor`.
     func duration(milliseconds: Int64) -> String {
-        let formatter = DateComponentsFormatter()
-        var calendar = Calendar.current
-        calendar.locale = locale
-        formatter.calendar = calendar
-        formatter.unitsStyle = .abbreviated
-        formatter.allowedUnits = milliseconds >= 3_600_000 ? [.hour, .minute] : [.minute, .second]
-        formatter.maximumUnitCount = 2
-        return formatter.string(from: TimeInterval(milliseconds) / 1000) ?? ""
+        AtumCachedFormatters.abbreviatedDuration(milliseconds: milliseconds, locale: locale)
     }
 
     /// A relative time ("5 min ago") for an RFC 3339 wire timestamp, or nil if unreadable.
     func relative(_ rfc3339: String?, now: Date = Date()) -> String? {
         guard let date = Self.date(rfc3339) else { return nil }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = locale
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: min(date, now), relativeTo: now)
+        return AtumCachedFormatters.relativeString(for: min(date, now), relativeTo: now,
+                                                   locale: locale, unitsStyle: .short)
     }
 
     nonisolated static func date(_ rfc3339: String?) -> Date? {
         guard let rfc3339 else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: rfc3339) ?? ISO8601DateFormatter().date(from: rfc3339)
+        return AtumISO8601.parse(rfc3339)
     }
 }

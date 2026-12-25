@@ -39,7 +39,7 @@ struct AccountScreen: View {
     var contactFounder: @MainActor () async -> String?
     var openFounderRoom: (String) -> Void
     /// The assistant's existing card, for Settings > Assistants.
-    var assistantCard: ((AccountAssistantSummary) -> AnyView)?
+    var assistantCard: ((AccountAssistantSummary) -> AssistantCard<EmptyView>)?
     /// Where the sheet opens, and the router's count of asks for it.
     var route: AccountSettingsRoute
     var routeGeneration: UInt64
@@ -103,7 +103,7 @@ struct AccountScreen: View {
          founderDraft: FounderDraftActions? = nil,
          contactFounder: @escaping @MainActor () async -> String? = { nil },
          openFounderRoom: @escaping (String) -> Void = { _ in },
-         assistantCard: ((AccountAssistantSummary) -> AnyView)? = nil,
+         assistantCard: ((AccountAssistantSummary) -> AssistantCard<EmptyView>)? = nil,
          route: AccountSettingsRoute = .index,
          routeGeneration: UInt64 = 0,
          mutedChats: [AccountMutedChat] = [],

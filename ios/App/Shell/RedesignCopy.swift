@@ -19,12 +19,9 @@ enum RedesignCopy {
     /// "{sent} of {total}" for one measured upload attempt, in the system's
     /// file-size words for the app language.
     static func byteProgress(sent: Int64, total: Int64, design: LiveDesign) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        formatter.allowedUnits = [.useKB, .useMB, .useGB]
         return text(.captureAccessoryByteProgress, design: design,
-                    values: ["sent": formatter.string(fromByteCount: sent),
-                             "total": formatter.string(fromByteCount: total)])
+                    values: ["sent": AtumCachedFormatters.fileSize(sent),
+                             "total": AtumCachedFormatters.fileSize(total)])
     }
 
     /// A one/many pair: the `…One` key for exactly one, else `…Count`.

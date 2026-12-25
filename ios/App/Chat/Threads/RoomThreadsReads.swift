@@ -164,29 +164,6 @@ extension LiveAppModel {
         }
     }
 
-    /// MSC4306, for callers explicitly managing a homeserver subscription.
-    func setGroupThreadSubscription(roomID: String, rootID: String, subscribed: Bool) async throws {
-        let (session, room) = try await groupThreadRoom(roomID: roomID, rootID: rootID)
-        try await room.setThreadSubscription(threadRootEventId: rootID, subscribed: subscribed)
-        guard isCurrentGroupThreadRoom(room, roomID: roomID, session: session) else {
-            throw RoomThreadsFailure.unavailable
-        }
-    }
-
-    /// For a read action in the list. The focused store sends its own
-    /// private threaded receipts when it is read normally.
-    func readGroupThread(_ thread: CompanyThread) async throws {
-        guard let latestID = thread.latest?.eventID, latestID != thread.root.eventID else { return }
-        let (session, room) = try await groupThreadRoom(roomID: thread.roomID, rootID: thread.root.eventID)
-        let latest = try await room.loadOrFetchEvent(eventId: latestID)
-        guard latest.threadRootEventId() == thread.root.eventID else { throw RoomThreadsFailure.invalidTarget }
-        guard isCurrentGroupThreadRoom(room, roomID: thread.roomID, session: session) else {
-            throw RoomThreadsFailure.unavailable
-        }
-        try await session.companyReadThread(roomID: thread.roomID, rootID: thread.root.eventID,
-                                            latestEventID: latestID)
-    }
-
     private func groupThreadRoom(roomID: String, rootID: String) async throws -> (LiveMatrixSession, Room) {
         guard CompanyThreadAttention.isRootID(rootID) else { throw RoomThreadsFailure.invalidTarget }
         guard let session = liveMatrix, let room = try? session.room(id: roomID),

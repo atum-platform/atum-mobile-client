@@ -925,3 +925,39 @@ struct AssistantMarkGlyphShape: Shape {
         return path
     }
 }
+
+/// Shared overlapping circular avatar cluster with optional "+n" overflow mark.
+struct AtumAvatarStack<Item: Identifiable, Avatar: View>: View {
+    let items: [Item]
+    let overlap: CGFloat
+    let maxVisible: Int?
+    let overflowCount: Int
+    let overflowLeadingPadding: CGFloat
+    let avatar: (Item) -> Avatar
+
+    init(items: [Item], overlap: CGFloat, maxVisible: Int? = nil,
+         overflowCount: Int? = nil, overflowLeadingPadding: CGFloat = 4,
+         @ViewBuilder avatar: @escaping (Item) -> Avatar) {
+        self.items = items
+        self.overlap = overlap
+        self.maxVisible = maxVisible
+        let shownCount = maxVisible.map { min(items.count, $0) } ?? items.count
+        self.overflowCount = overflowCount ?? max(items.count - shownCount, 0)
+        self.overflowLeadingPadding = overflowLeadingPadding
+        self.avatar = avatar
+    }
+
+    var body: some View {
+        let visible = maxVisible.map { Array(items.prefix($0)) } ?? items
+        HStack(spacing: visible.count > 1 ? -overlap : 0) {
+            ForEach(visible) { item in
+                avatar(item)
+            }
+            if overflowCount > 0 {
+                Text(verbatim: "+\(overflowCount)")
+                    .monospacedDigit()
+                    .padding(.leading, overflowLeadingPadding)
+            }
+        }
+    }
+}

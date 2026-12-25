@@ -928,27 +928,30 @@ struct TeamSpaceChannelAdmissionSection: View {
                         .accessibilityIdentifier("info.company.archived")
                 }
                 card {
-                    navigationRow(glyph: snapshot.channel.visibility == .private ? .lock : .hash,
-                                  title: snapshot.channel.visibility == .private
-                                      ? team.detailsPrivateLine : team.detailsPublicLine,
-                                  trailing: nil, id: "info.company.visibility", destination: nil)
+                    infoRow(glyph: snapshot.channel.visibility == .private ? .lock : .hash,
+                            title: snapshot.channel.visibility == .private
+                                ? team.detailsPrivateLine : team.detailsPublicLine,
+                            trailing: nil, id: "info.company.visibility")
                     divider
                     navigationRow(glyph: .users, title: team.channelMembersMenu,
-                                  trailing: snapshot.memberCount.formatted(), id: "info.company.channel.members",
-                                  destination: AnyView(TeamSpaceChannelMembersView(
-                                      design: design, hooks: hooks, loadMatrixThumbnail: loadMatrixThumbnail)))
+                                  trailing: snapshot.memberCount.formatted(), id: "info.company.channel.members") {
+                        TeamSpaceChannelMembersView(
+                            design: design, hooks: hooks, loadMatrixThumbnail: loadMatrixThumbnail)
+                    }
                     if abilities.addPeople {
                         divider
                         navigationRow(glyph: .plus, title: team.addPeople, trailing: nil,
-                                      id: "info.company.channel.add",
-                                      destination: AnyView(TeamSpaceAddChannelPeopleView(
-                                          design: design, hooks: hooks, loadMatrixThumbnail: loadMatrixThumbnail)))
+                                      id: "info.company.channel.add") {
+                            TeamSpaceAddChannelPeopleView(
+                                design: design, hooks: hooks, loadMatrixThumbnail: loadMatrixThumbnail)
+                        }
                     }
                     if abilities.edit {
                         divider
                         navigationRow(glyph: .pencil, title: team.editChannel, trailing: nil,
-                                      id: "info.company.channel.edit",
-                                      destination: AnyView(TeamSpaceChannelSettingsView(design: design, hooks: hooks)))
+                                      id: "info.company.channel.edit") {
+                            TeamSpaceChannelSettingsView(design: design, hooks: hooks)
+                        }
                     }
                 }
                 if abilities.convertToPrivate || abilities.convertToPublic {
@@ -1080,10 +1083,8 @@ struct TeamSpaceChannelAdmissionSection: View {
             .padding(.horizontal, atum.kit.space(.s4))
     }
 
-    @ViewBuilder
-    private func navigationRow(glyph: AtumGlyph, title: String, trailing: String?, id: String,
-                               destination: AnyView?) -> some View {
-        let label = HStack(spacing: atum.kit.space(.s3)) {
+    private func rowLabel(glyph: AtumGlyph, title: String, trailing: String?, chevron: Bool) -> some View {
+        HStack(spacing: atum.kit.space(.s3)) {
             Image(atum.symbol(glyph))
                 .foregroundStyle(atum.color(.muted, scheme: scheme))
                 .frame(width: 24)
@@ -1093,7 +1094,7 @@ struct TeamSpaceChannelAdmissionSection: View {
             if let trailing {
                 Text(verbatim: trailing).foregroundStyle(atum.color(.soft, scheme: scheme))
             }
-            if destination != nil {
+            if chevron {
                 Image(atum.symbol(.chevronRight))
                     .font(.footnote)
                     .foregroundStyle(atum.color(.muted, scheme: scheme))
@@ -1103,15 +1104,21 @@ struct TeamSpaceChannelAdmissionSection: View {
         .padding(.horizontal, atum.kit.space(.s4))
         .frame(minHeight: 52)
         .contentShape(Rectangle())
-        if let destination {
-            NavigationLink { destination } label: { label }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier(id)
-        } else {
-            label
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier(id)
+    }
+
+    private func infoRow(glyph: AtumGlyph, title: String, trailing: String?, id: String) -> some View {
+        rowLabel(glyph: glyph, title: title, trailing: trailing, chevron: false)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(id)
+    }
+
+    private func navigationRow<Destination: View>(glyph: AtumGlyph, title: String, trailing: String?, id: String,
+                                                  @ViewBuilder destination: () -> Destination) -> some View {
+        NavigationLink(destination: destination) {
+            rowLabel(glyph: glyph, title: title, trailing: trailing, chevron: true)
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 
     private func actionRow(glyph: AtumGlyph, title: String, destructive: Bool, id: String,

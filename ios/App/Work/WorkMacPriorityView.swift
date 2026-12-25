@@ -172,7 +172,7 @@ private struct WorkMacPriorityRowView: View {
                 }
             }
             HStack(spacing: kit.space(.s2)) {
-                FlowChips(spacing: kit.space(.s1)) {
+                AtumFlowLayout(spacing: kit.space(.s1)) {
                     ForEach(row.badges, id: \.self) { badge in
                         WorkStatusChip(design: design, text: text(badge), tone: tone(badge))
                     }

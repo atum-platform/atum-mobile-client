@@ -562,12 +562,7 @@ enum GroupThreadsTime {
             return date.formatted(Date.FormatStyle.dateTime.hour().minute().locale(locale))
         }
         if calendar.isDateInYesterday(date) {
-            let formatter = DateFormatter()
-            formatter.locale = locale
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .none
-            formatter.doesRelativeDateFormatting = true
-            return formatter.string(from: date)
+            return AtumCachedFormatters.mediumDate(date, locale: locale, relative: true)
         }
         if let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
                                               to: calendar.startOfDay(for: now)).day, days < 7, days > 0 {

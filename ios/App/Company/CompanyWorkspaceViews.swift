@@ -1824,14 +1824,14 @@ struct CompanyRolePill: View {
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
     var body: some View {
-        Text(verbatim: role)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(atum.color(isAdmin ? .ink : .soft, scheme: scheme))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(atum.color(isAdmin ? .actionQuiet : .cell, scheme: scheme)))
-            .overlay(Capsule().strokeBorder(atum.color(.frame, scheme: scheme), lineWidth: 0.5))
-            .lineLimit(1)
-            .fixedSize()
+        AtumCapsulePill(
+            text: role,
+            font: .caption2.weight(.semibold),
+            foreground: atum.color(isAdmin ? .ink : .soft, scheme: scheme),
+            background: atum.color(isAdmin ? .actionQuiet : .cell, scheme: scheme),
+            border: atum.color(.frame, scheme: scheme),
+            horizontalPadding: 7,
+            verticalPadding: 2
+        )
     }
 }

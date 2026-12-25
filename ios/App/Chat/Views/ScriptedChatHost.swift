@@ -56,8 +56,7 @@ struct ScriptedChatHost: View {
     @State private var scriptedBanned: Set<String> = [ScriptedCast.anhKhoa]
     @State private var scriptedDefinition: AgentDefinitionSnapshot
     @State private var scriptedElsewhereSent = false
-    @State private var scriptedModels: ManagedModelSnapshot
-    @State private var scriptedModelDestinations: ManagedModelDestinationSnapshot
+    @State private var scriptedModelBox: ScriptedModelBootstrapBox
     /// Set by a scripted training-off confirmation (`-AtumScriptedTraining required`).
     @State private var scriptedTrainingConfirmed = false
     @State private var scriptedPresentation: AgentPresentationSnapshot
@@ -103,9 +102,12 @@ struct ScriptedChatHost: View {
                 ? "# \(script.title)\n\n## Who you are\n\nCalm.\n\n## What you do\n\n"
                     + String(repeating: "Plans and writes. ", count: 1_200)
                 : nil))
-        _scriptedModels = State(initialValue: Self.models())
-        _scriptedModelDestinations = State(initialValue: Self.subscriptionDemo == nil
-            ? Self.modelDestinations() : Self.subscriptionDestinations())
+        let initialModels = Self.models()
+        let initialDestinations = Self.subscriptionDemo == nil
+            ? Self.modelDestinations() : Self.subscriptionDestinations()
+        let modelBox = ScriptedModelBootstrapBox(models: initialModels, destinations: initialDestinations)
+        modelBox.bind(accountID: script.context.ownUserID, allowsWorkReads: Self.allowsScriptedWork)
+        _scriptedModelBox = State(initialValue: modelBox)
         _scriptedPresentation = State(initialValue: Self.presentation())
         if Self.appStoreCapture {
             _scriptedRoutines = State(initialValue: Self.routines(rows: Self.appStoreRoutines(locale: design.locale)))
@@ -172,10 +174,7 @@ struct ScriptedChatHost: View {
         }
         return image.pngData()
     }
-    /// Shows a group chat as a team space channel (flat runs) for captures.
-    static let teamChannelFlag = "-AtumScriptedTeamChannel"
-    private static let isTeamChannel = ProcessInfo.processInfo.arguments.contains(teamChannelFlag)
-    private static let showsConnectionGlyph = ProcessInfo.processInfo.arguments.contains(connectionGlyphFlag)
+    static let showsConnectionGlyph = ProcessInfo.processInfo.arguments.contains(connectionGlyphFlag)
     /// R17 VN2 (`-AtumScriptedVoiceNote`): the real engine on a tone recorder;
     /// a sent note is logged to `voice-note.txt` and the composer clears.
     private static var voiceNotes: ChatVoiceNotes? {
@@ -283,7 +282,7 @@ struct ScriptedChatHost: View {
                             presentation: ChatScreenPresentation(
                                 avatar: Self.avatar(for: script),
                                 info: scriptedInfoResolved ? chatInfo : nil,
-                                teamSpaceChat: Self.isTeamChannel,
+                                teamSpaceChat: false,
                                 infoActions: ChatInfoActions(
                                 setPinned: { _, value in infoPinned = value },
                                 setMuted: { _, value in infoMuted = value },
@@ -328,7 +327,7 @@ struct ScriptedChatHost: View {
                                         matrixAccountID: script.context.ownUserID,
                                         read: {
                                             await Self.slowOfferRead()
-                                            return .value(scriptedModels)
+                                            return .value(scriptedModelBox.models)
                                         },
                                         save: { snapshot, model, effort, _, work, isCurrent in
                                             guard isCurrent() else { return .failed }
@@ -336,25 +335,27 @@ struct ScriptedChatHost: View {
                                                 let current = scriptedWorkSnapshot
                                                 guard work == current,
                                                       current.permitsCloudEffortWrite(at: snapshot.revision) else {
-                                                    return .conflict(scriptedModels)
+                                                    return .conflict(scriptedModelBox.models)
                                                 }
                                             }
-                                            scriptedModels = Self.models(model: model, effort: effort,
-                                                                          revision: Self.nextCloudRevision(after: scriptedModels.revision))
+                                            let nextOffer = Self.models(model: model, effort: effort,
+                                                                        revision: Self.nextCloudRevision(after: scriptedModelBox.models.revision))
                                             // The server's destination read projects the same saved Atum choice.
-                                            scriptedModelDestinations = Self.modelDestinations(
-                                                updating: scriptedModelDestinations,
+                                            let nextDest = Self.modelDestinations(
+                                                updating: scriptedModelBox.destinations,
                                                 destination: try! ManagedModelDestinationID("cloud"),
                                                 model: model,
-                                                revision: Int(scriptedModelDestinations.revision) + 1,
+                                                revision: Int(scriptedModelBox.destinations.revision) + 1,
                                                 effort: effort
                                             )
+                                            scriptedModelBox.updateOffer(nextOffer)
+                                            scriptedModelBox.updateDestination(nextDest)
                                             UITestProbe.append(
-                                                "saved \(model) \(scriptedModels.revision) \(effort.rawValue)",
+                                                "saved \(model) \(nextOffer.revision) \(effort.rawValue)",
                                                 to: "model-choice.txt"
                                             )
-                                            Self.cloudWriteClearsWork(at: scriptedModels.revision)
-                                            return .saved(scriptedModels)
+                                            Self.cloudWriteClearsWork(at: nextOffer.revision, box: scriptedModelBox)
+                                            return .saved(nextOffer)
                                         },
                                         faceKey: scriptedModelFaceKey
                                     ) : nil,
@@ -364,33 +365,38 @@ struct ScriptedChatHost: View {
                                         isCurrent: { true },
                                         read: {
                                             Self.pickerReads.contains("destination-failed")
-                                                ? .failed : .value(scriptedModelDestinations)
+                                                ? .failed : .value(scriptedModelBox.destinations)
                                         },
                                         readOffer: {
                                             await Self.slowOfferRead()
-                                            return .value(scriptedModels)
+                                            return .value(scriptedModelBox.models)
                                         },
                                         save: { _, destination, model, effort, _ in
-                                            scriptedModelDestinations = Self.modelDestinations(
+                                            let nextDest = Self.modelDestinations(
                                                 destination: destination,
                                                 model: model,
-                                                revision: Int(scriptedModelDestinations.revision) + 1,
+                                                revision: Int(scriptedModelBox.destinations.revision) + 1,
                                                 effort: effort ?? .medium
                                             )
+                                            scriptedModelBox.updateDestination(nextDest)
                                             if destination.isCloud {
-                                                scriptedModels = Self.models(
+                                                let nextOffer = Self.models(
                                                     model: model, effort: effort ?? .medium,
-                                                    revision: Self.nextCloudRevision(after: scriptedModels.revision)
+                                                    revision: Self.nextCloudRevision(after: scriptedModelBox.models.revision)
                                                 )
-                                                UITestProbe.append("destination cloud \(model) \(scriptedModelDestinations.revision)",
+                                                scriptedModelBox.updateOffer(nextOffer)
+                                                UITestProbe.append("destination cloud \(model) \(nextDest.revision)",
                                                                    to: "model-choice.txt")
-                                                Self.cloudWriteClearsWork(at: scriptedModels.revision)
+                                                Self.cloudWriteClearsWork(at: nextOffer.revision, box: scriptedModelBox)
                                             }
-                                            return .saved(scriptedModelDestinations)
+                                            return .saved(nextDest)
                                         },
                                         subscriptions: scriptedSubscriptions,
                                         makeWorkSelection: makeScriptedWork,
-                                        faceKey: scriptedModelFaceKey
+                                        faceKey: scriptedModelFaceKey,
+                                        bootstrapStore: scriptedModelBox.store,
+                                        agentPrincipal: scriptedModelBox.models.agentPrincipal,
+                                        makeBootstrapBudget: Self.scriptedBootstrapBudget
                                     ) : nil,
                                 assistantPresentation: script.context.kind == .assistant
                                     ? AssistantPresentationActions(
@@ -513,11 +519,6 @@ struct ScriptedChatHost: View {
                                 loadMatrixThumbnail: Self.photoLoader
                             )
                         )
-                        // Chat parity S4/S5 captures (`-AtumScriptedGroupThreads`).
-                        .modifier(ScriptedGroupThreadsCapture(store: store, design: design,
-                                                              title: scriptedTitle ?? script.title))
-                        // Chat parity ML6 captures (`-AtumScriptedChatActions`).
-                        .modifier(ScriptedChatActionsCapture(store: store, design: design))
                     }
                 }
         }
@@ -892,7 +893,7 @@ struct ScriptedChatHost: View {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "-AtumScriptedModelMemory"), index + 1 < args.count else { return nil }
         return .init(accountID: script.context.ownUserID, roomID: script.name + "/" + args[index + 1],
-                     principal: scriptedModels.agentPrincipal.rawValue)
+                     principal: scriptedModelBox.models.agentPrincipal.rawValue)
     }
 
     /// The scripted subscription actions, only with `-AtumScriptedSubscriptions`.
@@ -916,8 +917,8 @@ struct ScriptedChatHost: View {
                 let next = Self.subscriptionDestinations(
                     source: source == .opencodeGo ? "opencode_go" : "chatgpt_plan",
                     model: model, effort: effort.rawValue,
-                    revision: Int(scriptedModelDestinations.revision) + 1)
-                scriptedModelDestinations = next
+                    revision: Int(scriptedModelBox.destinations.revision) + 1)
+                scriptedModelBox.updateDestination(next)
                 return .saved(next)
             },
             training: ChatGPTTrainingActions(
@@ -954,14 +955,23 @@ struct ScriptedChatHost: View {
     }()
 
     @MainActor private var scriptedWorkSnapshot: WorkModelSelectionSnapshot {
-        Self.workDemo == nil ? .init(revision: scriptedModels.revision, selection: nil) : Self.scriptedWork
+        Self.workDemo == nil ? .init(revision: scriptedModelBox.models.revision, selection: nil) : Self.scriptedWork
+    }
+
+    private static var allowsScriptedWork: Bool {
+        !(workDemo == nil && scriptedConnectionsDemo == "work")
+    }
+
+    private static var scriptedBootstrapBudget: (@MainActor () -> PhoneModelPickerRead)? {
+        guard pickerReads.contains("slow-offer") else { return nil }
+        return { PhoneModelPickerRead(sourceLimit: .seconds(25), overallLimit: .seconds(30)) }
     }
 
     @MainActor private var makeScriptedWork: (@MainActor () -> PhoneModelPickerWorkSelection?)? {
         // The work account fixture without a Work picker still exercises W4-X2.
-        if Self.workDemo == nil, Self.scriptedConnectionsDemo == "work" { return nil }
+        guard Self.allowsScriptedWork else { return nil }
         return {
-            PhoneModelPickerWorkSelection(agentPrincipal: scriptedModels.agentPrincipal, calls: scriptedWorkCalls,
+            PhoneModelPickerWorkSelection(agentPrincipal: scriptedModelBox.models.agentPrincipal, calls: scriptedWorkCalls,
                                           isCurrent: { true })
         }
     }
@@ -971,11 +981,97 @@ struct ScriptedChatHost: View {
     }
 
     /// The platform's 0536 trigger runs when an Atum choice updates the managed row.
-    @MainActor private static func cloudWriteClearsWork(at revision: Int64) {
+    @MainActor private static func cloudWriteClearsWork(at revision: Int64, box: ScriptedModelBootstrapBox? = nil) {
         guard workDemo != nil else { return }
         let hadSelection = scriptedWork.selection != nil
         scriptedWork = workSnapshot(revision: Int(revision), selection: NSNull())
+        if let box { box.store.recordWorkSelection(scriptedWork, for: box.models.agentPrincipal) }
         if hadSelection { UITestProbe.append("work cleared \(revision)", to: "model-choice.txt") }
+    }
+
+    @MainActor private final class ScriptedModelBootstrapBox {
+        var models: ManagedModelSnapshot
+        var destinations: ManagedModelDestinationSnapshot
+        let store = LiveModelBootstrapStore(retryPolicy: .disabled)
+
+        init(models: ManagedModelSnapshot, destinations: ManagedModelDestinationSnapshot) {
+            self.models = models
+            self.destinations = destinations
+        }
+
+        func updateOffer(_ value: ManagedModelSnapshot) {
+            models = value
+            store.recordOffer(value, for: value.agentPrincipal)
+        }
+
+        func updateDestination(_ value: ManagedModelDestinationSnapshot) {
+            destinations = value
+            store.recordDestination(value, for: models.agentPrincipal)
+        }
+
+        func bind(accountID: String, allowsWorkReads: Bool) {
+            let transport = ModelBootstrapTransport(
+                readOffer: { [weak self] _ in
+                    await ScriptedChatHost.slowOfferRead()
+                    guard let self else { return .unavailable }
+                    return .value(self.models)
+                },
+                readDestination: { [weak self] _ in
+                    guard let self else { return .unavailable }
+                    return ScriptedChatHost.pickerReads.contains("destination-failed")
+                        ? .failed : .value(self.destinations)
+                },
+                readWorkSelection: { [weak self] _, isCurrent in
+                    await ScriptedChatHost.slowWorkRead()
+                    guard isCurrent(), let self else { throw ScriptedReadFailure() }
+                    return ScriptedChatHost.workDemo == nil
+                        ? .init(revision: self.models.revision, selection: nil)
+                        : ScriptedChatHost.scriptedWork
+                },
+                readWorkEligibility: { _, isCurrent in
+                    guard isCurrent(), ScriptedChatHost.workDemo != nil,
+                          !ScriptedChatHost.pickerReads.contains("work-failed") else {
+                        throw ScriptedReadFailure()
+                    }
+                    return ScriptedChatHost.scriptedWorkEligibility
+                },
+                readWorkMachines: { plan, isCurrent in
+                    guard isCurrent() else { throw ScriptedReadFailure() }
+                    return ScriptedChatHost.scriptedWorkMachines(plan)
+                },
+                writeWorkSelection: { [weak self] _, selection, revision, isCurrent in
+                    guard isCurrent(), ScriptedChatHost.workDemo != nil else { throw ScriptedReadFailure() }
+                    guard revision == ScriptedChatHost.scriptedWork.revision else { return .conflict }
+                    var saved: [String: Any] = ["provider": "atum-work", "plan": selection.plan.rawValue,
+                                                "model": selection.model]
+                    if let effort = selection.effort { saved["effort"] = effort.rawValue }
+                    ScriptedChatHost.scriptedWork = ScriptedChatHost.workSnapshot(revision: Int(revision) + 1,
+                                                                                  selection: saved)
+                    UITestProbe.append("work \(selection.plan.rawValue) \(selection.model) \(ScriptedChatHost.scriptedWork.revision)"
+                                       + (selection.effort.map { " effort \($0.rawValue)" } ?? ""),
+                                       to: "model-choice.txt")
+                    if let self {
+                        self.store.recordWorkSelection(ScriptedChatHost.scriptedWork, for: self.models.agentPrincipal)
+                    }
+                    return .saved(ScriptedChatHost.scriptedWork)
+                },
+                readAccount: {
+                    if let demo = ScriptedChatHost.subscriptionDemo {
+                        let account = ScriptedChatHost.subscriptionAccount(demo)
+                        return PhoneSubscriptionAccountReads(
+                            chatGPT: {
+                                if ScriptedChatHost.pickerReads.contains("chatgpt-failed") { throw ScriptedReadFailure() }
+                                return account.chatGPT
+                            },
+                            openCodeGo: { account.openCodeGo },
+                            accountConnections: { account.accountConnections }
+                        )
+                    }
+                    return PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+                }
+            )
+            store.bind(accountID: accountID, transport: transport, allowsWorkReads: { allowsWorkReads }, isCurrent: { true })
+        }
     }
 
     /// `-AtumScriptedPickerReads work-efforts` (picker parity, 2026-12-12):

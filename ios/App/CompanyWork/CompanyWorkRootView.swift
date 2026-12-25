@@ -655,17 +655,18 @@ struct CompanyWorkChip: View {
 
     var body: some View {
         if let kit, let atum {
-            HStack(spacing: kit.space(.s1)) {
-                Image(atum.symbol(glyph))
-                    .accessibilityHidden(true)
-                Text(verbatim: text)
-                    .lineLimit(2)
-            }
-            .font(kit.font(.caption))
-            .foregroundStyle(kit.color(tone.role, scheme: scheme))
-            .padding(.horizontal, kit.space(.s2))
-            .padding(.vertical, kit.space(.s1))
-            .background(kit.color(tone.fill, scheme: scheme), in: Capsule())
+            AtumCapsulePill(
+                text: text,
+                lead: .glyph(atum.symbol(glyph)),
+                font: kit.font(.caption),
+                foreground: kit.color(tone.role, scheme: scheme),
+                background: kit.color(tone.fill, scheme: scheme),
+                horizontalPadding: kit.space(.s2),
+                verticalPadding: kit.space(.s1),
+                leadSpacing: kit.space(.s1),
+                lineLimit: 2,
+                fixedSizeHorizontal: false
+            )
         }
     }
 }

@@ -6,14 +6,12 @@ import Foundation
 /// Debug only: the `chat.agent-desk` scenario's host routes (W4-E3). The
 /// schedule and file listings are JSON in the Shell's exact shapes, decoded by
 /// the real wire types. Controls are recorded for the UI probe and answer
-/// `{changed: 1}`; `-AtumScriptedDeskStopped` answers 409 (its computer is off).
+/// `{changed: 1}`.
 /// No network.
 @MainActor
 enum ScriptedAgentDesk {
-    static func actions(scenario: String,
-                        arguments: [String] = ProcessInfo.processInfo.arguments) -> AgentDeskActions? {
+    static func actions(scenario: String) -> AgentDeskActions? {
         guard scenario == ScriptedScenario.chatAgentDesk.rawValue else { return nil }
-        let stopped = arguments.contains("-AtumScriptedDeskStopped")
         return AgentDeskActions(
             agentUserID: ScriptedCast.atum,
             steers: true,
@@ -26,7 +24,7 @@ enum ScriptedAgentDesk {
             control: { control in
                 UITestProbe.append("control \(control.action)", to: "agent-desk.txt")
                 try? await Task.sleep(for: .milliseconds(300))
-                return stopped ? .stopped : .changed(1)
+                return .changed(1)
             }
         )
     }

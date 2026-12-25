@@ -448,11 +448,10 @@ struct StoreItemSheet: View {
     // MARK: Actions
 
     @ViewBuilder private var actionBar: some View {
-        let content = actionContent
         let hasRecovery = assistantRecoveryNotice != nil
-        if content != nil || hasRecovery {
+        if hasActionContent || hasRecovery {
             VStack(spacing: kit.space(.s2)) {
-                content
+                actionContent
                 if hasRecovery {
                     Button(copy(StoreCopyKey.purchasedTitle)) {
                         openPurchased()
@@ -471,76 +470,74 @@ struct StoreItemSheet: View {
         }
     }
 
-    private var actionContent: AnyView? {
+    private var hasActionContent: Bool {
+        switch phase {
+        case .ready, .unresolved, .comingSoon, .purchasesClosed, .loading: true
+        case .blocked(.insufficientBalance), .readFailed: commerce != nil
+        case .owned: roomID(assistant) != nil
+        case .info, .pending, .assistantRecovery, .notForSale, .blocked: false
+        }
+    }
+
+    @ViewBuilder private var actionContent: some View {
         switch phase {
         case .ready(let value):
             let amount = StoreOutcomePresentation.protons(value.price, locale: design.locale)
-            return AnyView(
-                Button {
-                    quote = value
-                    reviewing = true
-                } label: {
-                    StoreGetLabel(design: design, amount: value.price == 0 ? nil : amount)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.atumPrimary)
-                .accessibilityLabel(value.price == 0 ? copy(StoreShelfCopyKey.get)
-                    : copy(StoreShelfCopyKey.getWithPrice, [.text(copy(StoreCopyKey.protons, [.text(amount)]))]))
-                .accessibilityIdentifier("store.detail.acquire")
-            )
+            Button {
+                quote = value
+                reviewing = true
+            } label: {
+                StoreGetLabel(design: design, amount: value.price == 0 ? nil : amount)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.atumPrimary)
+            .accessibilityLabel(value.price == 0 ? copy(StoreShelfCopyKey.get)
+                : copy(StoreShelfCopyKey.getWithPrice, [.text(copy(StoreCopyKey.protons, [.text(amount)]))]))
+            .accessibilityIdentifier("store.detail.acquire")
         case .blocked(.insufficientBalance):
-            guard commerce != nil else { return nil }
-            return AnyView(
+            if commerce != nil {
                 ProtonTopUpButton(design: design, style: .atumPrimary, fullWidth: true,
                                   present: { showsTopUp = true })
-            )
+            }
         case .owned:
-            guard let roomID = roomID(assistant) else { return nil }
-            return AnyView(
+            if let roomID = roomID(assistant) {
                 Button(copy(StoreCopyKey.open)) { open(roomID) }
                     .buttonStyle(.atumSecondary)
                     .accessibilityIdentifier("store.detail.open")
-            )
+            }
         case .unresolved(let attempt):
-            return AnyView(checkStatusButton(attempt))
+            checkStatusButton(attempt)
         case .comingSoon:
-            return AnyView(
-                Button {} label: {
-                    Text(copy(StoreCopyKey.comingSoon)).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.atumPrimary)
-                .disabled(true)
-                .accessibilityIdentifier("store.detail.soon")
-            )
+            Button {} label: {
+                Text(copy(StoreCopyKey.comingSoon)).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.atumPrimary)
+            .disabled(true)
+            .accessibilityIdentifier("store.detail.soon")
         case .purchasesClosed:
-            return AnyView(
-                Text(copy(StoreCopyKey.purchasesClosed))
-                    .font(kit.font(.callout))
-                    .foregroundStyle(kit.color(.ink3, scheme: scheme))
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: kit.phoneControlHeight(.primary))
-                    .accessibilityIdentifier("store.detail.closed")
-            )
+            Text(copy(StoreCopyKey.purchasesClosed))
+                .font(kit.font(.callout))
+                .foregroundStyle(kit.color(.ink3, scheme: scheme))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: kit.phoneControlHeight(.primary))
+                .accessibilityIdentifier("store.detail.closed")
         case .readFailed:
-            guard let commerce else { return nil }
-            return AnyView(
+            if let commerce {
                 Button(copy(StoreCopyKey.retry)) { Task { await commerce.refresh() } }
                     .buttonStyle(.atumSecondary)
                     .accessibilityIdentifier("store.detail.retry")
-            )
+            }
         case .loading:
-            return AnyView(
-                AtomWait()
-                    .frame(width: 20, height: 20)
-                    .foregroundStyle(kit.color(.ink3, scheme: scheme))
-                    .frame(minHeight: kit.phoneControlHeight(.primary))
-                    .accessibilityElement()
-                    .accessibilityLabel(copy(StoreCopyKey.loading))
-                    .accessibilityIdentifier("store.detail.loading")
-            )
+            AtomWait()
+                .frame(width: 20, height: 20)
+                .foregroundStyle(kit.color(.ink3, scheme: scheme))
+                .frame(minHeight: kit.phoneControlHeight(.primary))
+                .accessibilityElement()
+                .accessibilityLabel(copy(StoreCopyKey.loading))
+                .accessibilityIdentifier("store.detail.loading")
         case .info, .pending, .assistantRecovery, .notForSale, .blocked:
-            return nil
+            EmptyView()
         }
     }
 

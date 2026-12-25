@@ -308,12 +308,6 @@ final class CaptureQueue {
         return item.state != .discarded
     }
 
-    /// True only when a non-discarded capture is queued or delivering for this owner.
-    func hasDeliveryItem(id: UUID, owner: Owner) -> Bool {
-        guard let item = try? ownedItem(id, owner: owner) else { return false }
-        return item.state.isDeliveryState
-    }
-
     /// The non-discarded capture for this owner, if any.
     func item(id: UUID, owner: Owner) -> Item? {
         try? ownedItem(id, owner: owner)
@@ -387,11 +381,6 @@ final class CaptureQueue {
         item.targetAssistantUserID = assistantUserID
         item.targetRoomID = roomID
         try write(item)
-    }
-
-    func deleteUnrecoverable(id: UUID, owner: Owner) throws {
-        guard try ownedItem(id, owner: owner).state == .unrecoverable else { throw Failure.invalidState }
-        try fm.removeItem(at: files(id).directory)
     }
 
     func deleteHeld(id: UUID, owner: Owner) throws {

@@ -534,19 +534,16 @@ struct CompanyPeopleRolesBadge: View {
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
 
     var body: some View {
-        Label {
-            Text(verbatim: text)
-        } icon: {
-            Image(atum.symbol(.hash)).imageScale(.small)
-        }
-        .labelStyle(.titleAndIcon)
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(atum.kitColor(.ink2, scheme: scheme))
-        .padding(.horizontal, atum.kit.space(.s2))
-        .padding(.vertical, atum.kit.space(.s1))
-        .background(atum.kitColor(.fillQuiet, scheme: scheme), in: Capsule())
-        .lineLimit(1)
-        .fixedSize()
+        AtumCapsulePill(
+            text: text,
+            lead: .glyph(atum.symbol(.hash), scale: .small),
+            font: .caption2.weight(.semibold),
+            foreground: atum.kitColor(.ink2, scheme: scheme),
+            background: atum.kitColor(.fillQuiet, scheme: scheme),
+            horizontalPadding: atum.kit.space(.s2),
+            verticalPadding: atum.kit.space(.s1),
+            leadSpacing: atum.kit.space(.s1)
+        )
     }
 }
 

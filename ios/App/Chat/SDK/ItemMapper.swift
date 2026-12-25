@@ -7,7 +7,7 @@ struct ItemMapperRoom: Sendable {
     let roomID: String
     let context: RoomContext
     /// `Room.latestEncryptionState()` at open: false = plain, true = encrypted, nil = unknown (fail-closed).
-    let isEncrypted: Bool?
+    var isEncrypted: Bool?
     let knownNames: [String: String]
     let catalogBotUserIDs: Set<String>
     let languageCode: String
@@ -66,7 +66,7 @@ struct ItemMapperBotParseCache {
 }
 
 final class ItemMapper {
-    private let room: ItemMapperRoom
+    private var room: ItemMapperRoom
     private let calendar: Calendar
     private var identities: DisplayIdentityTable
     private var botParseCache = ItemMapperBotParseCache()
@@ -75,6 +75,10 @@ final class ItemMapper {
         self.room = room
         self.calendar = calendar
         identities = DisplayIdentityTable(aliases: aliases)
+    }
+
+    func updateEncryption(_ isEncrypted: Bool?) {
+        room.isEncrypted = isEncrypted
     }
 
     var aliases: [String: String] { identities.aliases }

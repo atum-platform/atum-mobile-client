@@ -42,7 +42,7 @@ struct AccountSettingsDetailCallbacks {
     /// The assistant's existing card (name, photo, instructions, model,
     /// routines), built by the app root from the chat's own assistant actions.
     /// Settings never implements a second editor. Nil: no card to open.
-    var assistantCard: ((AccountAssistantSummary) -> AnyView)? = nil
+    var assistantCard: ((AccountAssistantSummary) -> AssistantCard<EmptyView>)? = nil
     /// Encrypted messages › Private chats (ML5 trust UI). Nil hides the row.
     var openSecurity: (() -> Void)? = nil
 }
@@ -1789,11 +1789,9 @@ struct AccountHandleEditor: View {
         switch notice {
         case let .copy(key): return copy.text(key)
         case let .tooSoon(date):
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: design.locale)
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .none
-            return copy.text("tooSoon", [.text(formatter.string(from: date))])
+            let formatted = AtumCachedFormatters.mediumDate(
+                date, locale: Locale(identifier: design.locale))
+            return copy.text("tooSoon", [.text(formatted)])
         }
     }
 

@@ -182,7 +182,6 @@ final class CompanyWorkspaceModel {
     private(set) var channelsByCompany = [String: CompanyChannelDirectory]()
     private var snapshotCache = CompanySnapshotCache()
     var snapshotsByCompany: [String: CompanySnapshot] { snapshotCache.snapshots }
-    var staleSnapshotCompanyIDs: Set<String> { snapshotCache.staleCompanyIDs }
     func isSnapshotStale(companyID: String) -> Bool { snapshotCache.isStale(companyID: companyID) }
     private(set) var channelsLoading = Set<String>()
     private(set) var membersLoading = Set<String>()
