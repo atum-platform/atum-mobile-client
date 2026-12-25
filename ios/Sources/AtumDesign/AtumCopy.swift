@@ -59,7 +59,6 @@ public struct AtumCopy: Sendable {
 
         let locales: Set<String>
         let knownKeys: Set<String>
-        let isVendored: Bool
         private let cacheKey: String?
         private let catalogLoader: @Sendable () throws -> Data
         private let contractLoader: (@Sendable () throws -> Data)?
@@ -70,7 +69,6 @@ public struct AtumCopy: Sendable {
              contractLoader: (@Sendable () throws -> Data)?,
              locales: Set<String>,
              initialLocales: Set<String>,
-             isVendored: Bool,
              cacheKey: String?) throws {
             let eagerContract: Contract?
             if let contractData {
@@ -107,7 +105,6 @@ public struct AtumCopy: Sendable {
 
             self.locales = locales
             self.knownKeys = keys
-            self.isVendored = isVendored
             self.cacheKey = cacheKey
             self.catalogLoader = catalogLoader
             self.contractLoader = contractLoader
@@ -1111,7 +1108,17 @@ public struct AtumCopy: Sendable {
                 let encoded = encode(knownKeys: knownKeys, table: table)
                 let folder = url.deletingLastPathComponent()
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try? encoded.write(to: url, options: .atomic)
+                do {
+                    try encoded.write(to: url, options: .atomic)
+                } catch { return }
+                // Only prune completed files belonging to earlier catalog hashes.
+                let manager = FileManager.default
+                let names = (try? manager.contentsOfDirectory(atPath: folder.path)) ?? []
+                for name in names where !name.hasPrefix(cacheKey + "-") {
+                    guard name.range(of: #"^[0-9a-f]{64}-[A-Za-z0-9-]+\.bin$"#,
+                                     options: .regularExpression) != nil else { continue }
+                    try? manager.removeItem(at: folder.appendingPathComponent(name))
+                }
             }
         }
 
@@ -1157,7 +1164,8 @@ public struct AtumCopy: Sendable {
                     return nil
                 }
                 var offset = magic.count
-                guard let count = readUInt32(buf, &offset, limit: payloadEnd) else { return nil }
+                guard let count = readUInt32(buf, &offset, limit: payloadEnd),
+                      Int(count) <= (payloadEnd - offset) / 5 else { return nil }
                 var knownKeys = Set<String>()
                 knownKeys.reserveCapacity(Int(count))
                 var table: [String: Localization] = [:]
@@ -1306,7 +1314,6 @@ public struct AtumCopy: Sendable {
                               contractLoader: nil,
                               locales: locales,
                               initialLocales: initial,
-                              isVendored: false,
                               cacheKey: nil)
         self.locales = locales
     }
@@ -1323,7 +1330,6 @@ public struct AtumCopy: Sendable {
             contractLoader: { try AtumDesign.mappedData(for: "copy-contract.json") },
             locales: locales,
             initialLocales: initialLocales,
-            isVendored: true,
             cacheKey: cacheKey
         )
         return vendoredCache.withLock { cached in
@@ -1355,19 +1361,8 @@ public struct AtumCopy: Sendable {
         guard locales.contains(locale) else { throw CopyError.unsupportedLocale(locale) }
         guard storage.knownKeys.contains(key) else { throw CopyError.missingKey(key) }
 
-        #if !DEBUG
-        // Release cold-launch fast path: plain 0-argument vendored strings resolve
-        // straight from the active locale table without parsing copy-contract.json.
-        if storage.isVendored, arguments.isEmpty {
-            guard let localization = try storage.localization(forKey: key, locale: locale) else {
-                throw CopyError.missingKey(key)
-            }
-            if localization.substitutions == nil {
-                return localization.value
-            }
-        }
-        #endif
-
+        // Even a literal may require a choice argument folded into its key.
+        // Load the contract on first use and validate identically in Release.
         let contract = try storage.resolvedContract()
         guard let parameters = contract.parameters[key] else {
             throw CopyError.missingKey(key)

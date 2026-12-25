@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 /// (`kCGImageSourceShouldCache: false`) and forces immediate thumbnail decode
 /// to stay safely within iOS extension memory ceilings (24 MiB NSE budget).
 public enum ExtensionImageThumbnail {
-    private static let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+    private static var sourceOptions: CFDictionary { [kCGImageSourceShouldCache: false] as CFDictionary }
 
     public static func cgImage(url: URL, maxPixelSize: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }

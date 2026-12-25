@@ -2508,11 +2508,8 @@ public struct AgentsRead: Sendable {
                     if let precheckBlockedGate, rejected != nil, !precheckBlockedGate() {
                         throw NativeDispatchBlocked()
                     }
-                    return try await self.authorize(
-                        rejecting: rejected,
-                        reportsAuthenticationFailure: reportsAuthenticationFailure,
-                        isCurrent: { true }
-                    )
+                    do { return try await self.authorization(rejected) }
+                    catch { throw AuthorizationFailure(rejected: rejected, underlying: error) }
                 },
                 beforeSend: {
                     guard !Task.isCancelled, canSend?() != false else {
@@ -2561,9 +2558,25 @@ public struct AgentsRead: Sendable {
                 throw NativeDomainClientFailure.transportUnavailable
             }
             return reply
+        } catch let failure as AuthorizationFailure {
+            // Check ownership after the suspension, before notifying session observers.
+            if reportsAuthenticationFailure, isCurrent() {
+                reportAuthorizationFailure(failure.rejected, error: failure.underlying)
+            }
+            throw failure.underlying
         } catch {
             throw mapDomainTransportError(error)
         }
+    }
+
+    private struct AuthorizationFailure: Error {
+        let rejected: MatrixBearerRejection?
+        let underlying: any Error
+    }
+
+    private func reportAuthorizationFailure(_ rejected: MatrixBearerRejection?, error: any Error) {
+        if let rejected, let combinedRejectionObserver { combinedRejectionObserver(.refresh(rejected), error) }
+        else { authenticationFailureObserver(error) }
     }
 
     func authorize(rejecting rejected: MatrixBearerRejection? = nil, reportsAuthenticationFailure: Bool = true,
@@ -2573,8 +2586,7 @@ public struct AgentsRead: Sendable {
             return try await authorization(rejected)
         } catch {
             if reportsAuthenticationFailure, isCurrent() {
-                if let rejected, let combinedRejectionObserver { combinedRejectionObserver(.refresh(rejected), error) }
-                else { authenticationFailureObserver(error) }
+                reportAuthorizationFailure(rejected, error: error)
             }
             throw error
         }

@@ -1,4 +1,5 @@
 import CoreGraphics
+import ImageIO
 import UniformTypeIdentifiers
 import XCTest
 import AtumExtensionCore
@@ -70,6 +71,23 @@ final class AtumExtensionCoreTests: XCTestCase {
         let secondValue = try await second.value
         XCTAssertEqual(firstValue, 1)
         XCTAssertEqual(secondValue, 2)
+    }
+
+    func testThumbnailAppliesEXIFOrientationBeforeDisplay() throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 80, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        let jpeg = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+            jpeg, UTType.jpeg.identifier as CFString, 1, nil
+        ))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()),
+                                   [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let thumbnail = try XCTUnwrap(ExtensionImageThumbnail.cgImage(data: jpeg as Data, maxPixelSize: 40))
+        XCTAssertEqual(thumbnail.width, 20)
+        XCTAssertEqual(thumbnail.height, 40)
     }
 
     func testExtensionMonogramRendererAndImageThumbnailBoundedDecode() throws {

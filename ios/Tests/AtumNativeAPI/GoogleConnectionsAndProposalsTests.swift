@@ -1057,3 +1057,27 @@ private final class GoogleCoreTestURLProtocol: URLProtocol {
         return data
     }
 }
+
+extension GoogleConnectionsAndProposalsTests {
+    @MainActor
+    func testRetiredGoogleRequestDoesNotReportAuthorizationFailure() async {
+        @MainActor final class Session {
+            var current = true
+            var reports = 0
+        }
+        let session = Session()
+        let client = NativeDomainClient(testAuthorization: { _ in
+            await Task.yield()
+            session.current = false
+            throw NativeDomainClientFailure.authenticationRefused
+        }, protocolClasses: [], onAuthenticationFailure: { _ in session.reports += 1 })
+        do {
+            _ = try await client.googleConnectionStatus(isCurrent: { session.current })
+            XCTFail("Expected authorization failure")
+        } catch {
+            XCTAssertEqual(error as? NativeDomainClientFailure, .authenticationRefused)
+        }
+        XCTAssertFalse(session.current)
+        XCTAssertEqual(session.reports, 0)
+    }
+}
