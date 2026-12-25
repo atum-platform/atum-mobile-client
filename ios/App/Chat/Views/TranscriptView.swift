@@ -76,18 +76,21 @@ struct TranscriptView: View {
             onFocusReleased: { DispatchQueue.main.async { routedHighlightRowID = nil } },
             onNearTopChanged: { near in DispatchQueue.main.async { if nearTop != near { nearTop = near } } }
         )
-        return ZStack {
-            // Bleed vertically behind the top navigation bar and bottom
-            // `.safeAreaBar` so UIKit delivers real safe-area insets and iOS 26
-            // Liquid Glass `UIScrollEdgeEffect` softens both edges without
-            // clipping along a hard ledge. Keep `.keyboard` and horizontal safe
-            // areas respected, and keep this `ZStack` safe-area bounded so
-            // `loadingEarlierOverlay` and `ChatScreen.emptyOverlay` stay clear
-            // of the bars.
-            TranscriptCollectionRepresentable(inputs: inputs, bridge: bridge)
-                .ignoresSafeArea(.container, edges: .vertical)
+        // The outer reader and overlays stay between the bars. Measure only
+        // the extra space the collection gets behind them, excluding the keyboard.
+        return GeometryReader { viewport in
+            GeometryReader { expanded in
+                let frame = expanded.frame(in: .named("chat.viewport"))
+                TranscriptCollectionRepresentable(
+                    inputs: inputs, bridge: bridge,
+                    barOverlap: UIEdgeInsets(top: max(0, -frame.minY), left: 0,
+                                             bottom: max(0, frame.maxY - viewport.size.height), right: 0)
+                )
                 .id(ObjectIdentifier(store))
+            }
+            .ignoresSafeArea(.container, edges: .vertical)
         }
+            .coordinateSpace(name: "chat.viewport")
             .onAppear {
                 mountedStore = ObjectIdentifier(store)
                 bridge.lastSnapshot = store.snapshot
@@ -334,16 +337,19 @@ private struct TranscriptEnvironmentStamp: Equatable {
 private struct TranscriptCollectionRepresentable: UIViewControllerRepresentable {
     let inputs: TranscriptCollectionInputs
     let bridge: TranscriptBridge
+    let barOverlap: UIEdgeInsets
 
     func makeUIViewController(context: Context) -> TranscriptCollectionController {
         let controller = TranscriptCollectionController()
         bridge.controller = controller
+        controller.barOverlap = barOverlap
         controller.apply(inputs)
         return controller
     }
 
     func updateUIViewController(_ controller: TranscriptCollectionController, context: Context) {
         bridge.controller = controller
+        controller.barOverlap = barOverlap
         controller.apply(inputs)
     }
 
@@ -454,6 +460,26 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         }
         dataSource = .init(collectionView: collectionView) { view, path, id in
             view.dequeueConfiguredReusableCell(using: reg, for: path, item: id)
+        }
+    }
+
+    var barOverlap: UIEdgeInsets = .zero {
+        didSet {
+            if oldValue != barOverlap { viewIfLoaded?.setNeedsLayout() }
+        }
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        guard view.window != nil else { return }
+        // SwiftUI's composer is a sibling, so UIKit may know only about
+        // the home indicator. Supply just the missing part of each bar.
+        let safe = view.safeAreaInsets
+        let extra = additionalSafeAreaInsets
+        let top = max(0, barOverlap.top - max(0, safe.top - extra.top))
+        let bottom = max(0, barOverlap.bottom - max(0, safe.bottom - extra.bottom))
+        if abs(top - extra.top) > 0.5 || abs(bottom - extra.bottom) > 0.5 {
+            additionalSafeAreaInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
         }
     }
 

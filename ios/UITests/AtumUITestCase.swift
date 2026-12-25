@@ -101,7 +101,9 @@ extension AtumUITestCase {
         let raw: String
         let top: String
         let bottom: String?
-        let className: String
+        let isTranscript: Bool
+        let y: Int?
+        let height: Int?
         let safeTop: Int?
         let safeBottom: Int?
 
@@ -113,7 +115,9 @@ extension AtumUITestCase {
             }
             top = field("top=") ?? ""
             bottom = field("bottom=")
-            className = tokens.first(where: { !$0.contains("=") }) ?? ""
+            isTranscript = field("transcript=") == "1"
+            y = field("y=").flatMap(Int.init)
+            height = field("h=").flatMap(Int.init)
             safeTop = (field("safeTop=") ?? field("safe=")).flatMap(Int.init)
             safeBottom = field("safeBottom=").flatMap(Int.init)
         }

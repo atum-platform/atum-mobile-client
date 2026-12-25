@@ -99,7 +99,7 @@ struct AtumMobileApp: App {
 /// regresses to zero), written to `scroll-edges.txt` as one line whenever it
 /// changes:
 /// `n=<count> | top=<soft|hard|automatic>[/hidden]
-/// bottom=<soft|hard|automatic>[/hidden] <class> y=<window y> h=<height>
+/// bottom=<soft|hard|automatic>[/hidden] <class> [transcript=1] y=<window y> h=<height>
 /// safeTop=<top inset> safeBottom=<bottom inset> | …`. `automatic` is what
 /// iOS 26 resolved to the hard edge under a bar (the ledge); the UI tests
 /// require `soft`. Text views, keyboards and scroll views under 200 pt are left
@@ -148,9 +148,10 @@ enum ScrollEdgeProbe {
             let top = scroll.topEdgeEffect
             let bottom = scroll.bottomEdgeEffect
             let frame = scroll.convert(scroll.bounds, to: window)
+            let marker = scroll.accessibilityIdentifier == AccessibilityID.transcript ? "transcript=1 " : ""
             entries.append("top=\(describe(top.style))\(top.isHidden ? "/hidden" : "") "
                            + "bottom=\(describe(bottom.style))\(bottom.isHidden ? "/hidden" : "") "
-                           + "\(String(describing: type(of: scroll))) y=\(Int(frame.minY)) "
+                           + "\(String(describing: type(of: scroll))) \(marker)y=\(Int(frame.minY)) "
                            + "h=\(Int(frame.height)) "
                            + "safeTop=\(Int(scroll.safeAreaInsets.top)) "
                            + "safeBottom=\(Int(scroll.safeAreaInsets.bottom))")
