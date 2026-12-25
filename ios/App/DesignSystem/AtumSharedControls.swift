@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 /// Catalog verification is semantic data, not a name-based visual heuristic.
 enum AppVerificationTier: Equatable, Sendable {
@@ -187,12 +186,4 @@ final class AtumShareMessage: NSObject, UIActivityItemSource {
         "\(message)\n\(url.absoluteString)"
     }
     func activityViewController(_ controller: UIActivityViewController, subjectForActivityType _: UIActivity.ActivityType?) -> String { subject }
-}
-
-/// File copy wrapper for native SwiftUI `.fileExporter(isPresented:item:defaultFilename:)`.
-struct AtumExportedFile: Transferable {
-    let url: URL
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: .data) { SentTransferredFile($0.url) }
-    }
 }
