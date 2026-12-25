@@ -22,6 +22,29 @@ final class TranscriptUITests: TranscriptUITestCase {
         keepScreenshot("u1-open", of: app)
     }
 
+    /// REQ-CHAT-BOTTOM-LEDGE-LIQUID-GLASS-01: the native UICollectionView
+    /// transcript must bleed edge-to-edge behind both the top navigation bar
+    /// and the bottom `.safeAreaBar` composer with soft iOS 26 Liquid Glass
+    /// scroll edges on both top and bottom (no hard horizontal clip ledge).
+    @MainActor
+    func testChatTranscriptHasSoftTopAndBottomScrollEdges() {
+        let app = launchChat(ScriptedScenario.chatKeyboard.rawValue,
+                             extra: Self.scrollEdgeProbeArguments(probeFolder))
+        assertVisible(latest(app), in: app, "soft scroll edges latest")
+        let entries = readScrollEdgeEntries("chat-transcript-edges", in: app, probe: probeFolder)
+        guard let transcript = entries.first(where: { $0.className.contains("TranscriptCollection") }) else {
+            return XCTFail("No TranscriptCollection entry in scroll-edges.txt: \(entries.map(\.raw))")
+        }
+        XCTAssertGreaterThan(transcript.safeTop ?? 0, 0,
+                             "TranscriptCollection must bleed under the top navigation bar: \(transcript.raw)")
+        XCTAssertGreaterThan(transcript.safeBottom ?? 0, 0,
+                             "TranscriptCollection must bleed under the bottom composer safeAreaBar: \(transcript.raw)")
+        XCTAssertEqual(transcript.top, "soft",
+                       "TranscriptCollection topEdgeEffect must be soft and visible: \(transcript.raw)")
+        XCTAssertEqual(transcript.bottom, "soft",
+                       "TranscriptCollection bottomEdgeEffect must be soft and visible: \(transcript.raw)")
+    }
+
     /// U2: typing dots, then the answer, fully visible; still following.
     @MainActor
     func testU2DotsThenAnswerStayInView() {

@@ -91,6 +91,29 @@ class ScrollEdgeSeamTests(unittest.TestCase):
                 missing.append(str(path.relative_to(ROOT)))
         self.assertEqual(missing, [], "a UIKit scroll view the SwiftUI modifier does not reach")
 
+    def test_chat_transcript_collection_bleeds_into_vertical_safe_area_with_soft_edges(self):
+        """REQ-CHAT-BOTTOM-LEDGE-LIQUID-GLASS-01: the native UICollectionView
+        transcript must ignore vertical container safe areas so it flows behind
+        both the top navigation bar and `.safeAreaBar(edge: .bottom)` with
+        iOS 26 Liquid Glass soft scroll edges on both edges, without ignoring
+        the keyboard safe area."""
+        path = APP / "Chat/Views/TranscriptView.swift"
+        code = "\n".join(line for _, line in code_lines(path))
+        self.assertIn("view.atumSoftScrollEdges()", code)
+        self.assertIn("setContentScrollView(collectionView, for: .all)", code)
+        start = code.index("TranscriptCollectionRepresentable(")
+        call_site = code[start:code.index(".onAppear", start)]
+        self.assertIn(
+            ".ignoresSafeArea(.container, edges: .vertical)",
+            call_site,
+            "TranscriptCollectionRepresentable must bleed behind top nav bar and bottom safeAreaBar",
+        )
+        self.assertNotIn(
+            ".ignoresSafeArea()",
+            call_site,
+            "must not ignore .keyboard safe area (would hide bottom messages behind keyboard)",
+        )
+
     def test_root_header_veil_is_the_ground_and_never_a_ledge(self):
         """UI-HEADERS-GLASS: the root header's separation is a translucent veil of the
         page's own ground (invisible at rest), reached through the one shared insets

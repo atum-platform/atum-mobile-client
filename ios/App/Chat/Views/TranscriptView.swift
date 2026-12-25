@@ -76,8 +76,18 @@ struct TranscriptView: View {
             onFocusReleased: { DispatchQueue.main.async { routedHighlightRowID = nil } },
             onNearTopChanged: { near in DispatchQueue.main.async { if nearTop != near { nearTop = near } } }
         )
-        return TranscriptCollectionRepresentable(inputs: inputs, bridge: bridge)
-            .id(ObjectIdentifier(store))
+        return ZStack {
+            // Bleed vertically behind the top navigation bar and bottom
+            // `.safeAreaBar` so UIKit delivers real safe-area insets and iOS 26
+            // Liquid Glass `UIScrollEdgeEffect` softens both edges without
+            // clipping along a hard ledge. Keep `.keyboard` and horizontal safe
+            // areas respected, and keep this `ZStack` safe-area bounded so
+            // `loadingEarlierOverlay` and `ChatScreen.emptyOverlay` stay clear
+            // of the bars.
+            TranscriptCollectionRepresentable(inputs: inputs, bridge: bridge)
+                .ignoresSafeArea(.container, edges: .vertical)
+                .id(ObjectIdentifier(store))
+        }
             .onAppear {
                 mountedStore = ObjectIdentifier(store)
                 bridge.lastSnapshot = store.snapshot
@@ -436,6 +446,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
             collectionView.topAnchor.constraint(equalTo: view.topAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
+        setContentScrollView(collectionView, for: .all)
         collectionView.addGestureRecognizer(dismissTapRecognizer)
         collectionView.addGestureRecognizer(holdRecognizer)
         let reg = UICollectionView.CellRegistration<TranscriptRowCell, String> { [weak self] cell, _, id in
@@ -468,7 +479,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         if activeSearchRowID != nil {
             placeFocus()
         } else if store.follow.isFollowing {
-            if distanceFromBottom > TranscriptRows.pinnedTolerance { scrollToBottomImmediately() }
+            if !isOffsetPinnedToBottom { scrollToBottomImmediately() }
         } else if let anchor = heldAnchor {
             holdAnchorOffset(anchor, oldOffsetY: collectionView.contentOffset.y, wrapAdjusting: true)
         }
@@ -558,7 +569,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
             if !hasPerformedInitialScroll {
                 performInitialBottomScroll()
             } else if following, activeSearchRowID == nil, !isUserScrolling, !collectionView.isScrollAnimating,
-                      distanceFromBottom > TranscriptRows.pinnedTolerance {
+                      !isOffsetPinnedToBottom {
                 scrollToBottomImmediately()
             } else if let anchor = anchorBefore {
                 holdAnchorOffset(anchor, oldOffsetY: oldOffsetY, wrapAdjusting: false)
@@ -664,6 +675,9 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
     private var bottomOffsetY: CGFloat {
         let i = collectionView.adjustedContentInset
         return max(-i.top, collectionView.contentSize.height - (collectionView.bounds.height - i.top - i.bottom) - i.top)
+    }
+    private var isOffsetPinnedToBottom: Bool {
+        abs(Double(collectionView.contentOffset.y - bottomOffsetY)) <= TranscriptRows.pinnedTolerance
     }
     private var distanceFromBottom: Double {
         max(0, Double(collectionView.contentSize.height - (collectionView.contentOffset.y + collectionView.bounds.height - collectionView.adjustedContentInset.bottom)))
@@ -926,7 +940,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
             UITestProbe.append(String(format: "insetTop=%.1f", insetTop), to: "geometry.txt")
         }
         #endif
-        if hasPerformedInitialScroll { reconcileLayout() }
+        reconcileLayout()
     }
 
     private func flushPendingAfterScroll() {

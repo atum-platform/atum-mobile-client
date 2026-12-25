@@ -93,13 +93,17 @@ struct AtumMobileApp: App {
 
 #if DEBUG
 /// HDR2, Debug only (`-AtumUITestScrollEdgeProbe` with
-/// `-AtumUITestProbeDir`): twice a second, the resolved top scroll edge of
-/// every vertical scroll view that sits under a bar (its top safe area is
-/// not zero), written to `scroll-edges.txt` as one line whenever it changes:
-/// `n=<count> | top=<soft|hard|automatic>[/hidden] <class> y=<window y>
-/// h=<height> safe=<top inset> | …`. `automatic` is what iOS 26 resolved to
-/// the hard edge under a bar (the ledge); the UI tests require `soft`.
-/// Text views, keyboards and scroll views under 200 pt are left out.
+/// `-AtumUITestProbeDir`): twice a second, the resolved top and bottom scroll
+/// edges of every vertical scroll view that sits under a bar (its top or bottom
+/// safe area is not zero, plus the chat transcript even if its safe area
+/// regresses to zero), written to `scroll-edges.txt` as one line whenever it
+/// changes:
+/// `n=<count> | top=<soft|hard|automatic>[/hidden]
+/// bottom=<soft|hard|automatic>[/hidden] <class> y=<window y> h=<height>
+/// safeTop=<top inset> safeBottom=<bottom inset> | …`. `automatic` is what
+/// iOS 26 resolved to the hard edge under a bar (the ledge); the UI tests
+/// require `soft`. Text views, keyboards and scroll views under 200 pt are left
+/// out.
 @MainActor
 enum ScrollEdgeProbe {
     static let file = "scroll-edges.txt"
@@ -139,12 +143,17 @@ enum ScrollEdgeProbe {
         if let scroll = view as? UIScrollView, !(scroll is UITextView),
            scroll.bounds.width >= 200, scroll.bounds.height >= 200,
            scroll.alwaysBounceVertical || scroll.contentSize.height > scroll.bounds.height + 1,
-           scroll.safeAreaInsets.top > 0 {
-            let edge = scroll.topEdgeEffect
+           scroll.safeAreaInsets.top > 0 || scroll.safeAreaInsets.bottom > 0
+               || scroll.accessibilityIdentifier == AccessibilityID.transcript {
+            let top = scroll.topEdgeEffect
+            let bottom = scroll.bottomEdgeEffect
             let frame = scroll.convert(scroll.bounds, to: window)
-            entries.append("top=\(describe(edge.style))\(edge.isHidden ? "/hidden" : "") "
+            entries.append("top=\(describe(top.style))\(top.isHidden ? "/hidden" : "") "
+                           + "bottom=\(describe(bottom.style))\(bottom.isHidden ? "/hidden" : "") "
                            + "\(String(describing: type(of: scroll))) y=\(Int(frame.minY)) "
-                           + "h=\(Int(frame.height)) safe=\(Int(scroll.safeAreaInsets.top))")
+                           + "h=\(Int(frame.height)) "
+                           + "safeTop=\(Int(scroll.safeAreaInsets.top)) "
+                           + "safeBottom=\(Int(scroll.safeAreaInsets.bottom))")
         }
         for subview in view.subviews { visit(subview, in: window, into: &entries) }
     }
