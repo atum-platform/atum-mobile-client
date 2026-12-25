@@ -76,8 +76,21 @@ struct TranscriptView: View {
             onFocusReleased: { DispatchQueue.main.async { routedHighlightRowID = nil } },
             onNearTopChanged: { near in DispatchQueue.main.async { if nearTop != near { nearTop = near } } }
         )
-        return TranscriptCollectionRepresentable(inputs: inputs, bridge: bridge)
-            .id(ObjectIdentifier(store))
+        // The outer reader and overlays stay between the bars. Measure only
+        // the extra space the collection gets behind them, excluding the keyboard.
+        return GeometryReader { viewport in
+            GeometryReader { expanded in
+                let frame = expanded.frame(in: .named("chat.viewport"))
+                TranscriptCollectionRepresentable(
+                    inputs: inputs, bridge: bridge,
+                    barOverlap: UIEdgeInsets(top: max(0, -frame.minY), left: 0,
+                                             bottom: max(0, frame.maxY - viewport.size.height), right: 0)
+                )
+                .id(ObjectIdentifier(store))
+            }
+            .ignoresSafeArea(.container, edges: .vertical)
+        }
+            .coordinateSpace(name: "chat.viewport")
             .onAppear {
                 mountedStore = ObjectIdentifier(store)
                 bridge.lastSnapshot = store.snapshot
@@ -324,16 +337,19 @@ private struct TranscriptEnvironmentStamp: Equatable {
 private struct TranscriptCollectionRepresentable: UIViewControllerRepresentable {
     let inputs: TranscriptCollectionInputs
     let bridge: TranscriptBridge
+    let barOverlap: UIEdgeInsets
 
     func makeUIViewController(context: Context) -> TranscriptCollectionController {
         let controller = TranscriptCollectionController()
         bridge.controller = controller
+        controller.barOverlap = barOverlap
         controller.apply(inputs)
         return controller
     }
 
     func updateUIViewController(_ controller: TranscriptCollectionController, context: Context) {
         bridge.controller = controller
+        controller.barOverlap = barOverlap
         controller.apply(inputs)
     }
 
@@ -436,6 +452,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
             collectionView.topAnchor.constraint(equalTo: view.topAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
+        setContentScrollView(collectionView, for: .all)
         collectionView.addGestureRecognizer(dismissTapRecognizer)
         collectionView.addGestureRecognizer(holdRecognizer)
         let reg = UICollectionView.CellRegistration<TranscriptRowCell, String> { [weak self] cell, _, id in
@@ -443,6 +460,26 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         }
         dataSource = .init(collectionView: collectionView) { view, path, id in
             view.dequeueConfiguredReusableCell(using: reg, for: path, item: id)
+        }
+    }
+
+    var barOverlap: UIEdgeInsets = .zero {
+        didSet {
+            if oldValue != barOverlap { viewIfLoaded?.setNeedsLayout() }
+        }
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        guard view.window != nil else { return }
+        // SwiftUI's composer is a sibling, so UIKit may know only about
+        // the home indicator. Supply just the missing part of each bar.
+        let safe = view.safeAreaInsets
+        let extra = additionalSafeAreaInsets
+        let top = max(0, barOverlap.top - max(0, safe.top - extra.top))
+        let bottom = max(0, barOverlap.bottom - max(0, safe.bottom - extra.bottom))
+        if abs(top - extra.top) > 0.5 || abs(bottom - extra.bottom) > 0.5 {
+            additionalSafeAreaInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
         }
     }
 
@@ -468,7 +505,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         if activeSearchRowID != nil {
             placeFocus()
         } else if store.follow.isFollowing {
-            if distanceFromBottom > TranscriptRows.pinnedTolerance { scrollToBottomImmediately() }
+            if !isOffsetPinnedToBottom { scrollToBottomImmediately() }
         } else if let anchor = heldAnchor {
             holdAnchorOffset(anchor, oldOffsetY: collectionView.contentOffset.y, wrapAdjusting: true)
         }
@@ -558,7 +595,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
             if !hasPerformedInitialScroll {
                 performInitialBottomScroll()
             } else if following, activeSearchRowID == nil, !isUserScrolling, !collectionView.isScrollAnimating,
-                      distanceFromBottom > TranscriptRows.pinnedTolerance {
+                      !isOffsetPinnedToBottom {
                 scrollToBottomImmediately()
             } else if let anchor = anchorBefore {
                 holdAnchorOffset(anchor, oldOffsetY: oldOffsetY, wrapAdjusting: false)
@@ -664,6 +701,9 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
     private var bottomOffsetY: CGFloat {
         let i = collectionView.adjustedContentInset
         return max(-i.top, collectionView.contentSize.height - (collectionView.bounds.height - i.top - i.bottom) - i.top)
+    }
+    private var isOffsetPinnedToBottom: Bool {
+        abs(Double(collectionView.contentOffset.y - bottomOffsetY)) <= TranscriptRows.pinnedTolerance
     }
     private var distanceFromBottom: Double {
         max(0, Double(collectionView.contentSize.height - (collectionView.contentOffset.y + collectionView.bounds.height - collectionView.adjustedContentInset.bottom)))
@@ -926,7 +966,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
             UITestProbe.append(String(format: "insetTop=%.1f", insetTop), to: "geometry.txt")
         }
         #endif
-        if hasPerformedInitialScroll { reconcileLayout() }
+        reconcileLayout()
     }
 
     private func flushPendingAfterScroll() {

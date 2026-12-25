@@ -22,6 +22,39 @@ final class TranscriptUITests: TranscriptUITestCase {
         keepScreenshot("u1-open", of: app)
     }
 
+    /// REQ-CHAT-BOTTOM-LEDGE-LIQUID-GLASS-01: the native UICollectionView
+    /// transcript must bleed edge-to-edge behind both the top navigation bar
+    /// and the bottom `.safeAreaBar` composer with soft iOS 26 Liquid Glass
+    /// scroll edges on both top and bottom (no hard horizontal clip ledge).
+    @MainActor
+    func testChatTranscriptHasSoftTopAndBottomScrollEdges() {
+        let app = launchChat(ScriptedScenario.chatKeyboard.rawValue,
+                             extra: Self.scrollEdgeProbeArguments(probeFolder))
+        XCTAssertTrue(waitFor(15) {
+            self.probeLines("scroll-edges.txt").last?.text.contains("transcript=1 ") == true
+        }, "The probe never sampled the transcript")
+        let entries = readScrollEdgeEntries("chat-transcript-edges", in: app, probe: probeFolder)
+        assertVisible(latest(app), in: app, "soft scroll edges latest")
+        guard let transcript = entries.first(where: \.isTranscript),
+              let y = transcript.y, let height = transcript.height,
+              let top = transcript.safeTop, let bottom = transcript.safeBottom else {
+            return XCTFail("No TranscriptCollection entry in scroll-edges.txt: \(entries.map(\.raw))")
+        }
+        // A status bar or home indicator alone can give positive insets while
+        // leaving rows behind the navigation controls or the composer.
+        let barBottom = visibleTop(app), composerTop = visibleBottom(app)
+        XCTAssertGreaterThan(top, 0, transcript.raw)
+        XCTAssertGreaterThan(bottom, 0, transcript.raw)
+        XCTAssertLessThan(CGFloat(y), barBottom, transcript.raw)
+        XCTAssertGreaterThanOrEqual(CGFloat(y + top), barBottom - Self.framePoints, transcript.raw)
+        XCTAssertGreaterThan(CGFloat(y + height), composerTop, transcript.raw)
+        XCTAssertLessThanOrEqual(CGFloat(y + height - bottom), composerTop + Self.framePoints, transcript.raw)
+        XCTAssertEqual(transcript.top, "soft",
+                       "TranscriptCollection topEdgeEffect must be soft and visible: \(transcript.raw)")
+        XCTAssertEqual(transcript.bottom, "soft",
+                       "TranscriptCollection bottomEdgeEffect must be soft and visible: \(transcript.raw)")
+    }
+
     /// U2: typing dots, then the answer, fully visible; still following.
     @MainActor
     func testU2DotsThenAnswerStayInView() {
