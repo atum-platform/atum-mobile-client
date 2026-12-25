@@ -473,13 +473,15 @@ private struct CompanyBoardPriorityPill: View {
     private var kit: AtumKit { design.kit }
 
     var body: some View {
-        Text(verbatim: CompanyBoardCopy.priority(priority, locale: design.locale))
-            .font(kit.font(.caption).weight(.semibold))
-            .foregroundStyle(kit.color(ink, scheme: scheme))
-            .lineLimit(1)
-            .padding(.horizontal, kit.space(.s2))
-            .padding(.vertical, kit.space(.s1))
-            .background(kit.color(fill, scheme: scheme), in: Capsule())
+        AtumCapsulePill(
+            text: CompanyBoardCopy.priority(priority, locale: design.locale),
+            font: kit.font(.caption).weight(.semibold),
+            foreground: kit.color(ink, scheme: scheme),
+            background: kit.color(fill, scheme: scheme),
+            horizontalPadding: kit.space(.s2),
+            verticalPadding: kit.space(.s1),
+            fixedSizeHorizontal: false
+        )
     }
 
     private var ink: AtumKit.ColorRole {
@@ -517,16 +519,9 @@ private struct CompanyBoardOwnerFaces: View {
     var body: some View {
         let owners = CompanyBoardMembers.owners(card, in: members)
         if !owners.isEmpty {
-            HStack(spacing: -size / 3) {
-                ForEach(owners.prefix(3)) { member in
-                    MatrixFace(kind: .person, name: member.name, matrixURI: member.avatarURI,
-                               size: min(size, 32), loadMatrixThumbnail: loadMatrixThumbnail)
-                }
-                if owners.count > 3 {
-                    Text(verbatim: "+\(owners.count - 3)")
-                        .monospacedDigit()
-                        .padding(.leading, size / 2)
-                }
+            AtumAvatarStack(items: owners, overlap: size / 3, maxVisible: 3, overflowLeadingPadding: size / 2) { member in
+                MatrixFace(kind: .person, name: member.name, matrixURI: member.avatarURI,
+                           size: min(size, 32), loadMatrixThumbnail: loadMatrixThumbnail)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: owners.map(\.name).formatted(.list(type: .and))))

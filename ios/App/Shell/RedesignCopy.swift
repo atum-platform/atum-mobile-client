@@ -19,12 +19,11 @@ enum RedesignCopy {
     /// "{sent} of {total}" for one measured upload attempt, in the system's
     /// file-size words for the app language.
     static func byteProgress(sent: Int64, total: Int64, design: LiveDesign) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        let style = ByteCountFormatStyle(style: .file, allowedUnits: [.kb, .mb, .gb])
+            .locale(Locale(identifier: design.locale))
         return text(.captureAccessoryByteProgress, design: design,
-                    values: ["sent": formatter.string(fromByteCount: sent),
-                             "total": formatter.string(fromByteCount: total)])
+                    values: ["sent": sent.formatted(style),
+                             "total": total.formatted(style)])
     }
 
     /// A one/many pair: the `…One` key for exactly one, else `…Count`.

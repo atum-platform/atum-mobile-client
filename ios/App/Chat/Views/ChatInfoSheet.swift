@@ -1264,7 +1264,7 @@ struct ChatInfoHome: View {
                 close()
                 actions.onAssistantRetired?()
             },
-            chatOptions: hasAssistantChatOptions ? AnyView(assistantChatOptions) : nil
+            chatOptions: hasAssistantChatOptions ? assistantChatOptions : nil
         )
     }
 

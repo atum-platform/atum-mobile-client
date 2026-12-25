@@ -859,10 +859,12 @@ private struct AssistantRoutineRunsView: View {
         }
     }
     private func date(_ milliseconds: Int64) -> String {
-        let formatter = DateFormatter(); formatter.locale = Locale(identifier: design.locale)
-        formatter.timeZone = TimeZone(identifier: routine.timezone)
-        formatter.dateStyle = .medium; formatter.timeStyle = .short
-        return formatter.string(from: Date(timeIntervalSince1970: Double(milliseconds) / 1_000))
+        let style = Date.FormatStyle(
+            date: .abbreviated, time: .shortened,
+            locale: Locale(identifier: design.locale),
+            timeZone: TimeZone(identifier: routine.timezone) ?? .current
+        )
+        return Date(timeIntervalSince1970: Double(milliseconds) / 1_000).formatted(style)
     }
     private func copy(_ key: AssistantCardCopyKey) -> String { design.text(key.rawValue) }
 }

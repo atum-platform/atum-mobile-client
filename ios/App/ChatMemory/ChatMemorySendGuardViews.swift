@@ -129,11 +129,3 @@ struct ChatMemorySendHoldDialog: ViewModifier {
         }
     }
 }
-
-extension View {
-    /// Presents a held protected send's decision as an alert.
-    func chatMemorySendHold(design: LiveDesign, heldSend: Binding<ChatMemoryHeldSend?>,
-                            act: @escaping ChatMemoryHoldHandler) -> some View {
-        modifier(ChatMemorySendHoldDialog(design: design, heldSend: heldSend, act: act))
-    }
-}

@@ -592,6 +592,7 @@ extension RootTabs where WorkContent == EmptyView {
     }
 }
 
+#if DEBUG
 /// The simple one-line placeholder an unavailable destination opens. It is a
 /// real tab destination, never a dead tap; the tab itself is never dimmed.
 struct PhoneComingSoonView: View {
@@ -627,6 +628,7 @@ struct PhoneComingSoonView: View {
         .accessibilityIdentifier("phone.comingSoon." + tab.rawValue)
     }
 }
+#endif
 
 /// Tab titles come only from the committed design export.
 @MainActor

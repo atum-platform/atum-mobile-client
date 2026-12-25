@@ -371,14 +371,16 @@ private struct CompanyMarketplacePill: View {
 
     var body: some View {
         let theme = tone == .accent ? workspaceTheme?.palette(scheme) : nil
-        Text(verbatim: label)
-            .font(kit.font(.caption).weight(.semibold))
-            .foregroundStyle(theme?.accentText.color ?? kit.color(ink, scheme: scheme))
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, kit.space(.s2))
-            .padding(.vertical, kit.space(.s1))
-            .background(theme?.accentSoft.color ?? kit.color(fill, scheme: scheme), in: Capsule())
+        AtumCapsulePill(
+            text: label,
+            font: kit.font(.caption).weight(.semibold),
+            foreground: theme?.accentText.color ?? kit.color(ink, scheme: scheme),
+            background: theme?.accentSoft.color ?? kit.color(fill, scheme: scheme),
+            horizontalPadding: kit.space(.s2),
+            verticalPadding: kit.space(.s1),
+            lineLimit: nil,
+            fixedSizeHorizontal: false
+        )
     }
 
     private var ink: AtumKit.ColorRole {

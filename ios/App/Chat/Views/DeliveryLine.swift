@@ -149,11 +149,9 @@ struct ReaderAvatarMarks: View {
             showsNames = true
         } label: {
             HStack(spacing: theme.design.kit.space(.s1)) {
-                HStack(spacing: -Self.overlap) {
-                    ForEach(shown) { entry in
-                        ChatFaceView(face: entry.face, size: Self.faceSize)
-                            .frame(width: Self.faceSize, height: Self.faceSize)
-                    }
+                AtumAvatarStack(items: shown, overlap: Self.overlap, overflowCount: 0) { entry in
+                    ChatFaceView(face: entry.face, size: Self.faceSize)
+                        .frame(width: Self.faceSize, height: Self.faceSize)
                 }
                 if extra > 0 {
                     Text(verbatim: "+\(extra)")

@@ -440,8 +440,7 @@ struct ChatComposer: View {
     static let pillID = "composer.pill"
 }
 
-/// Assistant model picker chip backed directly by `LiveModelBootstrapStore`
-/// (with lightweight local fallback only for scripted hosts without a bootstrap store).
+/// Assistant model picker chip backed directly by `LiveModelBootstrapStore`.
 private struct ComposerModelChoiceButton: View {
     let design: LiveDesign
     let actions: AssistantModelActions?
@@ -450,19 +449,8 @@ private struct ComposerModelChoiceButton: View {
     let isVisible: Bool
     @Binding var presented: Bool
 
-    /// Local-only state for scripted hosts when `destinations?.bootstrapStore == nil`,
-    /// plus transient chip-pick overrides.
-    @MainActor private struct FallbackState {
-        var offer: ManagedModelSnapshot?
-        var destination: ManagedModelDestinationSnapshot?
-        var destinationState = PhoneModelPickerReadState.unavailable
-        var account = PhoneModelPickerAccount()
-        var work: PhoneModelPickerWorkSelection?
-        var settled = false
-    }
-
-    @State private var fallback = FallbackState()
     @State private var picked: PhoneModelPickerProjection.ChipPick?
+    @State private var emptyAccount = PhoneModelPickerAccount()
     @State private var readLifetime = ModelPickerLifetime()
     @State private var workReadLanded = false
     @State private var workGraceOver = false
@@ -487,37 +475,22 @@ private struct ComposerModelChoiceButton: View {
         ComposerModelLifecycleInput(workHoldKey: workHoldKey, isVisible: isVisible, aiConsentAllowed: aiConsentAllowed)
     }
 
-    private var effectiveOffer: ManagedModelSnapshot? {
-        let live = bootstrapEntry?.offer
-        if let live, live.revision >= fallback.offer?.revision ?? .min { return live }
-        return fallback.offer ?? live
-    }
-
-    private var effectiveDestination: ManagedModelDestinationSnapshot? {
-        let live = bootstrapEntry?.destination
-        if let live, live.revision >= fallback.destination?.revision ?? .min { return live }
-        return fallback.destination ?? live
-    }
-
+    private var effectiveOffer: ManagedModelSnapshot? { bootstrapEntry?.offer }
+    private var effectiveDestination: ManagedModelDestinationSnapshot? { bootstrapEntry?.destination }
     private var effectiveDestinationReadState: PhoneModelPickerReadState {
-        bootstrapEntry?.destinationState ?? fallback.destinationState
+        bootstrapEntry?.destinationState ?? .unavailable
     }
-
     private var effectiveReadsSettled: Bool {
-        if let entry = bootstrapEntry { return entry.isSettled && entry.destinationState != .failed }
-        return fallback.settled
+        guard let entry = bootstrapEntry else { return false }
+        return entry.isSettled && entry.destinationState != .failed
     }
-
     private var effectiveAccountState: PhoneModelPickerAccount {
-        destinations?.bootstrapStore?.accountState ?? fallback.account
+        destinations?.bootstrapStore?.accountState ?? emptyAccount
     }
-
     private var effectiveWork: PhoneModelPickerWorkSelection? {
-        guard aiConsentAllowed else { return nil }
-        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
-            return store.sharedWorkSelection(for: principal)
-        }
-        return fallback.work
+        guard aiConsentAllowed, let store = destinations?.bootstrapStore,
+              let principal = destinations?.agentPrincipal else { return nil }
+        return store.sharedWorkSelection(for: principal)
     }
 
     private var rememberedFace: PhoneModelPickerProjection.ChipShown? {
@@ -729,80 +702,44 @@ private struct ComposerModelChoiceButton: View {
     }
 
     private func read(force: Bool = false) async {
-        guard aiConsentAllowed, !Task.isCancelled, let token = readLifetime.beginLoad() else { return }
+        guard aiConsentAllowed, !Task.isCancelled,
+              let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal,
+              let destinations, destinations.isCurrent(),
+              let token = readLifetime.beginLoad() else { return }
         defer { readLifetime.endLoad(token) }
-
-        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal, let destinations {
-            guard destinations.isCurrent() else { return }
-            if retryInterest?.principal != principal {
-                releaseRetryInterest()
-                retryInterest = (store.acquireRetryInterest(for: principal), principal)
-            }
-            if let offer = store.entry(for: principal)?.offer { ModelNameMemory.remember(offer, for: modelFaceKey) }
-            let entry = await store.bootstrap(for: principal, force: force)
-            guard aiConsentAllowed, destinations.isCurrent(),
-                  readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
-            if let offer = entry.offer { ModelNameMemory.remember(offer, for: modelFaceKey) }
-            landWorkRead()
-            if effectiveWork?.value?.readySnapshot?.selection != nil { picked = nil }
-            return
+        if retryInterest?.principal != principal {
+            releaseRetryInterest()
+            retryInterest = (store.acquireRetryInterest(for: principal), principal)
         }
-
-        // Scripted host path without `LiveModelBootstrapStore`.
-        fallback.settled = false
-        if destinations != nil { fallback.destinationState = .loading }
-        if fallback.work?.value == nil { fallback.work = destinations?.makeWorkSelection?() }
-        let localWork = fallback.work
-        let localReadAccount = destinations?.subscriptions?.read
-        // The host's read closures are not Sendable. Keep them on the view's actor.
-        async let offerResult = readOfferDirect()
-        async let destResult = readDestinationDirect()
-        async let workLoad: Void = readWorkDirect(localWork)
-        async let accountLoad: Void = readAccountDirect(localReadAccount)
-        let (offer, dest, _, _) = await (offerResult, destResult, workLoad, accountLoad)
-        guard aiConsentAllowed, destinations?.isCurrent() ?? actions?.isCurrent() ?? true,
-              readLifetime.isCurrentLoad(token), !Task.isCancelled else {
-            if !aiConsentAllowed { fallback.work?.retire(); fallback.work = nil }
-            return
-        }
-        if case let .value(value)? = offer { adopt(offer: value) }
-        if let dest {
-            if case let .value(value) = dest { adopt(destination: value) }
-            fallback.destinationState = dest.state
-        }
+        if let offer = store.entry(for: principal)?.offer { ModelNameMemory.remember(offer, for: modelFaceKey) }
+        let entry = await store.bootstrap(for: principal, force: force)
+        guard aiConsentAllowed, destinations.isCurrent(),
+              readLifetime.isCurrentLoad(token), !Task.isCancelled else { return }
+        if let offer = entry.offer { ModelNameMemory.remember(offer, for: modelFaceKey) }
         landWorkRead()
-        guard !presented else { return }
-        if fallback.work?.value?.readySnapshot?.selection != nil { picked = nil }
-        fallback.settled = fallback.destinationState != .failed
-    }
-
-    private func readOfferDirect() async -> AssistantModelLoadResult? { await actions?.read() }
-    private func readDestinationDirect() async -> AssistantModelDestinationLoadResult? { await destinations?.read() }
-    private func readWorkDirect(_ work: PhoneModelPickerWorkSelection?) async { await work?.reload() }
-    private func readAccountDirect(_ reads: PhoneSubscriptionAccountReads?) async {
-        if let reads { await fallback.account.reload(reads) }
+        if effectiveWork?.value?.readySnapshot?.selection != nil { picked = nil }
     }
 
     private func adopt(offer: ManagedModelSnapshot) {
-        guard offer.revision >= fallback.offer?.revision ?? .min else { return }
         ModelNameMemory.remember(offer, for: modelFaceKey)
-        fallback.offer = offer
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
+            store.recordOffer(offer, for: principal)
+        }
         picked = PhoneModelPickerProjection.reconciled(picked, destination: effectiveDestination, offer: offer)
     }
 
     private func adopt(destination value: ManagedModelDestinationSnapshot) {
-        guard value.revision >= fallback.destination?.revision ?? .min else { return }
-        fallback.destination = value
-        fallback.destinationState = .ready
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
+            store.recordDestination(value, for: principal)
+        }
         picked = PhoneModelPickerProjection.reconciled(picked, destination: value, offer: effectiveOffer)
     }
 
     private func adopt(workSelection saved: WorkModelSelectionSnapshot) {
         guard aiConsentAllowed else { return }
-        if destinations?.bootstrapStore == nil, fallback.work?.value == nil {
-            fallback.work = destinations?.makeWorkSelection?()
+        if let store = destinations?.bootstrapStore, let principal = destinations?.agentPrincipal {
+            store.recordWorkSelection(saved, for: principal)
         }
-        effectiveWork?.recordConfirmedSelection(saved)
         landWorkRead()
         if effectiveWork?.value?.readySnapshot?.selection != nil { picked = nil }
     }
@@ -831,14 +768,11 @@ private struct ComposerModelChoiceButton: View {
         if effects.releaseRetryInterest { releaseRetryInterest() }
         if effects.resetScope {
             readLifetime.retire()
-            fallback = FallbackState()
             picked = nil
         }
         if effects.revokeConsent {
             presented = false
             readLifetime.retire()
-            if destinations?.bootstrapStore == nil { fallback.work?.retire() }
-            fallback.work = nil
         }
     }
 

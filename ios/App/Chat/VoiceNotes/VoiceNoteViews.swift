@@ -466,7 +466,7 @@ struct VoiceNoteBubble: View {
     let fill: Color
     let shape: AnyShape
     let speech: RowSpeech
-    var meta: AnyView? = nil
+    var meta: BubbleMeta? = nil
     /// The folded `atum.voice-transcript/1` line; nil draws the bubble as before.
     var transcript: VoiceTranscriptPresentation.Line? = nil
     /// The row's face gutter and flat-run layout, for the transcript's fold.

@@ -407,7 +407,7 @@ struct AccountConnectionsSections: View {
         let authorization = state.authorizations[source] ?? .notDetermined
         let title = AppleSourcesText.text(design, AppleSourcesPendingCopy.rowTitle(source))
         return VStack(alignment: .leading, spacing: kit.space(.s2)) {
-            connectionRow(lead: AnyView(glyph(Self.appleGlyph(source))), title: title,
+            connectionRow(lead: glyph(Self.appleGlyph(source)), title: title,
                           line: AppleSourcesText.text(design, AppleSourcesPendingCopy.rowLine(source)),
                           status: AppleSourcesText.text(design, AppleSourcesPendingCopy.state(row)),
                           identifier: "account.settings.connections.apple.\(source.rawValue)") {
@@ -568,7 +568,7 @@ struct AccountConnectionsSections: View {
                          : AccountConnectionsCopy.line(AccountConnectionsView.line(row)))
         return connectionRow(
             // The 28 pt lead column the tool glyphs share keeps the titles aligned.
-            lead: AnyView(AccountPlanMark(design: design, plan: row.plan).frame(minWidth: 28)),
+            lead: AccountPlanMark(design: design, plan: row.plan).frame(minWidth: 28),
             title: row.plan.productName, line: line,
             identifier: "account.settings.connections.plan." + row.plan.rawValue) {
             if row.offersConnect {
@@ -604,8 +604,8 @@ struct AccountConnectionsSections: View {
     /// where it stands (follow-up: the key sheet, docs/ports/w4-e6-connections.md).
     private func openCodeGoRow(_ line: AccountConnectionsCopy.Phrase) -> some View {
         connectionRow(
-            lead: AnyView(ProviderMark(design: design, provider: "opencode-go", label: "OpenCode Go", size: 22)
-                .frame(minWidth: 28)),
+            lead: ProviderMark(design: design, provider: "opencode-go", label: "OpenCode Go", size: 22)
+                .frame(minWidth: 28),
             title: "OpenCode Go",
             line: words(line),
             identifier: "account.settings.connections.opencode-go") { EmptyView() }
@@ -614,12 +614,12 @@ struct AccountConnectionsSections: View {
     @ViewBuilder private func toolRow(_ row: AccountToolRow) -> some View {
         switch row {
         case .ownerChats:
-            connectionRow(lead: AnyView(glyph(.messages)),
+            connectionRow(lead: glyph(.messages),
                           title: words(AccountConnectionsCopy.ownerChatsTitle),
                           line: words(AccountConnectionsCopy.ownerChatsLine),
                           identifier: "account.settings.connections.owner-chats") { EmptyView() }
         case let .homeHub(id, name, connected):
-            connectionRow(lead: AnyView(glyph(.home)), title: name,
+            connectionRow(lead: glyph(.home), title: name,
                           line: words(AccountConnectionsCopy.homeToolsLine),
                           status: connected ? nil : words(AccountConnectionsCopy.notConnected),
                           identifier: "account.settings.connections." + id) { EmptyView() }
@@ -646,9 +646,9 @@ struct AccountConnectionsSections: View {
     /// One connection: its mark, its name, one quiet line under it, and an
     /// optional status word or action at the end. At accessibility sizes the
     /// action goes under the text instead of squeezing it.
-    private func connectionRow<Control: View>(lead: AnyView, title: String, line: String,
-                                              status: String? = nil, identifier: String,
-                                              @ViewBuilder control: () -> Control) -> some View {
+    private func connectionRow<Lead: View, Control: View>(lead: Lead, title: String, line: String,
+                                                          status: String? = nil, identifier: String,
+                                                          @ViewBuilder control: () -> Control) -> some View {
         let text = VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.body)

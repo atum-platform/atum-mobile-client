@@ -68,7 +68,7 @@ struct MediaImageContent: View {
     /// and a refresh that fails offline does not take a shown photo away.
     private var shownImage: UIImage? {
         if let warm = warmImage { return warm }
-        if case let .loaded(data) = presentationPhase { return Self.decode(data: data, width: width, height: height) }
+        if case let .loaded(media) = presentationPhase { return media.image }
         return nil
     }
 
@@ -135,7 +135,7 @@ struct MediaImageContent: View {
             return
         }
         guard let media = row.item.media, let theme else { return }
-        let data: Data? = if case let .loaded(value) = presentationPhase { value } else { nil }
+        let data: Data? = if case let .loaded(value) = presentationPhase { value.data } else { nil }
         presenter?.viewer = MediaViewerRequest(
             rowID: row.id,
             media: media,
@@ -148,11 +148,18 @@ struct MediaImageContent: View {
     }
 
     private func load(_ identity: LoadID) async {
-        if let local = identity.localFileURL,
-           let data = try? Data(contentsOf: local, options: [.mappedIfSafe]) {
+        let targetWidth = width
+        let targetHeight = height
+        if let local = identity.localFileURL {
+            let decoded = await Task.detached(priority: .userInitiated) { () -> (Data, UIImage?)? in
+                guard let data = try? Data(contentsOf: local, options: [.mappedIfSafe]) else { return nil }
+                return (data, Self.decode(data: data, width: targetWidth, height: targetHeight))
+            }.value
             guard isCurrent(identity) else { return }
-            phase = .loaded(data)
-            return
+            if let (data, image) = decoded {
+                phase = .loaded(DecodedMedia(data: data, image: image))
+                return
+            }
         }
         guard let media = identity.media else {
             guard isCurrent(identity) else { return }
@@ -165,15 +172,18 @@ struct MediaImageContent: View {
             return
         }
         guard isCurrent(identity) else { return }
-        remember(data, identity: identity)
-        phase = .loaded(data)
+        let image = await Task.detached(priority: .userInitiated) {
+            Self.decode(data: data, width: targetWidth, height: targetHeight)
+        }.value
+        guard isCurrent(identity) else { return }
+        if let image { remember(image, identity: identity) }
+        phase = .loaded(DecodedMedia(data: data, image: image))
     }
 
     /// Decodes once into the account's memo, fenced to the account scope the
     /// load began under, so the next open of this chat paints it at once.
-    private func remember(_ data: Data, identity: LoadID) {
-        guard identity.localFileURL == nil, let media = identity.media,
-              let image = Self.decode(data: data, width: width, height: height) else { return }
+    private func remember(_ image: UIImage, identity: LoadID) {
+        guard identity.localFileURL == nil, let media = identity.media else { return }
         let key = ChatMediaDecodedMemo.key(account: ownUserID,
                                            handle: media.thumbnailSourceHandle ?? media.sourceHandle,
                                            width: identity.width, height: identity.height)
@@ -199,7 +209,7 @@ struct MediaImageContent: View {
         return ChatCopy.text(theme.design, key)
     }
 
-    private static func decode(data: Data, width: CGFloat, height: CGFloat) -> UIImage? {
+    nonisolated private static func decode(data: Data, width: CGFloat, height: CGFloat) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -311,9 +321,18 @@ final class ChatMediaDecodedMemo {
     }
 }
 
+private struct DecodedMedia: Equatable {
+    let data: Data
+    let image: UIImage?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.data == rhs.data && (lhs.image == nil) == (rhs.image == nil)
+    }
+}
+
 private enum MediaImagePhase: Equatable {
     case loading
-    case loaded(Data)
+    case loaded(DecodedMedia)
     case failed
 
     var isLoaded: Bool { if case .loaded = self { true } else { false } }
@@ -329,7 +348,7 @@ struct MediaFileContent: View {
     var answerStyle = false
     /// The bubble's corner (`BubbleMeta`), at the far end of the card's
     /// second line, as desktop's `MatrixFileCard` puts it on the size line.
-    var meta: AnyView? = nil
+    var meta: BubbleMeta? = nil
 
     @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme

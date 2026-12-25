@@ -71,8 +71,11 @@ struct LegalScreen: View {
 struct LicencesScreen: View {
     let design: LiveDesign
     @Environment(\.colorScheme) private var scheme
+    @State private var text: String = Self.cachedText ?? ""
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
+
+    @MainActor private static var cachedText: String?
 
     var body: some View {
         ScrollView {
@@ -86,9 +89,20 @@ struct LicencesScreen: View {
         .background(atum.color(.ground, scheme: scheme).ignoresSafeArea())
         .phoneScreenName(design.text("src.matrix.legal-copy.copy.openSourceLicences"))
         .accessibilityIdentifier("account.licences.screen")
+        .task {
+            if let cached = Self.cachedText {
+                text = cached
+                return
+            }
+            let loaded = await Task.detached(priority: .userInitiated) {
+                Self.loadLicencesText()
+            }.value
+            Self.cachedText = loaded
+            text = loaded
+        }
     }
 
-    private var text: String {
+    nonisolated private static func loadLicencesText() -> String {
         guard let url = Bundle.main.url(forResource: "ThirdPartyLicences", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let licences = try? JSONDecoder().decode([BundledLicence].self, from: data) else { return "" }

@@ -250,7 +250,7 @@ struct MessageBubbleRow: View {
         case .file where row.item.media?.isVoice == true:
             if let media = row.item.media {
                 VoiceNoteBubble(row: row, media: media, trailing: trailing, fill: fill, shape: AnyShape(shape),
-                                speech: speech, meta: showsMeta ? AnyView(BubbleMeta(row: row)) : nil,
+                                speech: speech, meta: showsMeta ? BubbleMeta(row: row) : nil,
                                 transcript: VoiceTranscriptPresentation.line(for: row.item),
                                 gutter: avatarSlot, flat: flat)
             }
@@ -327,7 +327,7 @@ struct MessageBubbleRow: View {
                 MediaFileContent(row: row, fill: .clear,
                                  tileFill: kit.color(.fillQuiet, scheme: scheme),
                                  shape: AnyShape(shape), roomTitle: roomTitle, roomKind: kind,
-                                 meta: showsMeta ? AnyView(BubbleMeta(row: row)) : nil)
+                                 meta: showsMeta ? BubbleMeta(row: row) : nil)
                 if let line = VoiceTranscriptPresentation.line(for: row.item) {
                     VoiceTranscriptSection(row: row, line: line, design: theme.design,
                                            ink: theme.color("ink", scheme), trailing: false,

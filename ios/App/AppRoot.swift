@@ -1955,12 +1955,8 @@ private struct ShellRosterObserver: View {
             }
             // Communication notifications: what only the app knows about a room
             // (assistant/app faces, Team Space names and logos) for the extension.
-            .task(id: NotificationRoomPublisher.input(ownUserID: model.notificationOwnUserID,
-                                                      rooms: rooms,
-                                                      workspace: model.companyWorkspace)) {
-                guard let input = NotificationRoomPublisher.input(ownUserID: model.notificationOwnUserID,
-                                                                  rooms: rooms,
-                                                                  workspace: model.companyWorkspace) else { return }
+            .task(id: notificationInput) {
+                guard let input = notificationInput else { return }
                 // Coalesce bursts of roster updates into one write.
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled else { return }
@@ -1968,6 +1964,12 @@ private struct ShellRosterObserver: View {
                     await model.avatarThumbnail(uri: uri, pixelSide: side)
                 }
             }
+    }
+
+    private var notificationInput: NotificationRoomPublisher.Input? {
+        NotificationRoomPublisher.input(ownUserID: model.notificationOwnUserID,
+                                        rooms: model.cachedProductRooms(),
+                                        workspace: model.companyWorkspace)
     }
 }
 
@@ -2846,7 +2848,7 @@ private struct AccountSheetHost: View {
                       assistantCard: { assistant in
                           // The chat's own assistant card, with the same
                           // per-assistant actions the chat info sheet gives it.
-                          AnyView(AssistantCard(
+                          AssistantCard(
                               design: design,
                               identity: AssistantCardIdentity(
                                   roomID: assistant.roomID,
@@ -2881,7 +2883,7 @@ private struct AccountSheetHost: View {
                               handles: model.assistantHandleActions(roomID: assistant.roomID),
                               retire: model.assistantRetireActions(roomID: assistant.roomID),
                               onRetired: { router.dismissAccount() }
-                          ))
+                          )
                       },
                       route: router.settingsRoute,
                       routeGeneration: router.settingsRouteGeneration,

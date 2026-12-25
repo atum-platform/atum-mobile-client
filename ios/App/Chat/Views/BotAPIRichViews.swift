@@ -322,13 +322,14 @@ private struct BotAPIRichBadge: View {
         case .warning: (.warn, .warnFill)
         case .critical: (.danger, .dangerFill)
         }
-        Text(verbatim: badge.text)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(kit.color(ink, scheme: scheme))
-            .padding(.horizontal, kit.space(.s2))
-            .padding(.vertical, 2) // design-lint: allow: a badge capsule's half-step inset, as the Kit chip
-            .background(Capsule().fill(kit.color(fill, scheme: scheme)))
-            .fixedSize()
+        AtumCapsulePill(
+            text: badge.text,
+            font: .caption2.weight(.semibold),
+            foreground: kit.color(ink, scheme: scheme),
+            background: kit.color(fill, scheme: scheme),
+            horizontalPadding: kit.space(.s2),
+            verticalPadding: 2 // design-lint: allow: a badge capsule's half-step inset, as the Kit chip
+        )
     }
 }
 

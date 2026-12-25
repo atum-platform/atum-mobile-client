@@ -80,7 +80,6 @@ extension TeamSpaceCopy {
     // Email invitations (desktop invite sheet)
     func inviteEmailRow(_ email: String) -> String { text(Self.w1 + "inviteSheet.emailRow", email) }
     func inviteEmailInvited(_ email: String) -> String { text(Self.w1 + "inviteSheet.emailInvited", email) }
-    var inviteEmailNotSent: String { text(Self.w1 + "inviteSheet.emailNotSent") }
 }
 
 // MARK: Review round 2

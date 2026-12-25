@@ -112,8 +112,6 @@ struct CaptureCopy {
     var tooShort: String { text("la.tooShort") }
     var micBusy: String { text("la.micBusy") }
     var failed: String { text("la.failed") }
-    var overlayInstruction: String { text("overlay.instruction") }
-    var overlayLimit: String { text("overlay.limit") }
 
     // MARK: Confirmations (§3.6)
 
@@ -147,15 +145,8 @@ struct CaptureCopy {
     var overlayDiscardConfirm: String { CaptureOverlayExtraCopy.text("overlay.discard.confirm", locale: design.locale) }
     var overlayDiscardKeep: String { CaptureOverlayExtraCopy.text("overlay.discard.keep", locale: design.locale) }
     var overlayWarning: String { CaptureOverlayExtraCopy.text("overlay.warning", locale: design.locale) }
-    var overlayGuideDrivePhrase: String { CaptureOverlayExtraCopy.text("overlay.guide.drive.phrase", locale: design.locale) }
-    var overlayGuideDriveDest: String { CaptureOverlayExtraCopy.text("overlay.guide.drive.dest", locale: design.locale) }
-    var overlayGuideInboxPhrase: String { CaptureOverlayExtraCopy.text("overlay.guide.inbox.phrase", locale: design.locale) }
-    var overlayGuideInboxDest: String { CaptureOverlayExtraCopy.text("overlay.guide.inbox.dest", locale: design.locale) }
-    var overlaySetupMicPrompt: String { CaptureOverlayExtraCopy.text("overlay.setup.micPrompt", locale: design.locale) }
-    var overlaySetupAllowAndStart: String { CaptureOverlayExtraCopy.text("overlay.setup.allowAndStart", locale: design.locale) }
     var overlaySetupLiveActivities: String { CaptureOverlayExtraCopy.text("overlay.setup.liveActivities", locale: design.locale) }
     var overlaySetupRecordNow: String { CaptureOverlayExtraCopy.text("overlay.setup.recordNow", locale: design.locale) }
-    var overlaySetupRoomUnavailable: String { CaptureOverlayExtraCopy.text("overlay.setup.roomUnavailable", locale: design.locale) }
     var overlayFailedStart: String { CaptureOverlayExtraCopy.text("overlay.failed.start", locale: design.locale) }
     var overlayFailedKept: String { CaptureOverlayExtraCopy.text("overlay.failed.kept", locale: design.locale) }
     var overlayFailedOpenVoiceCapture: String { CaptureOverlayExtraCopy.text("overlay.failed.openVoiceCapture", locale: design.locale) }
@@ -286,21 +277,6 @@ struct CaptureCopy {
 
     private func extra(_ suffix: String, _ arguments: KeyValuePairs<String, String> = [:]) -> String {
         CaptureOverlayExtraCopy.text(suffix, locale: design.locale, arguments: arguments)
-    }
-
-    func overlayGuideAgentPhrase(_ agent: String) -> String {
-        CaptureOverlayExtraCopy.text("overlay.guide.agent.phrase", locale: design.locale, arguments: ["agent": agent])
-    }
-
-    func overlayGuideAgentDest(_ agent: String) -> String {
-        CaptureOverlayExtraCopy.text("overlay.guide.agent.dest", locale: design.locale, arguments: ["agent": agent])
-    }
-
-    func overlayRoutingHint(agent: String?) -> String {
-        if let agent, !agent.isEmpty {
-            return CaptureOverlayExtraCopy.text("overlay.routingHint", locale: design.locale, arguments: ["agent": agent])
-        }
-        return CaptureOverlayExtraCopy.text("overlay.routingHint.none", locale: design.locale)
     }
 }
 

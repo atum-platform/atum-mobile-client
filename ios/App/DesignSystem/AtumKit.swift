@@ -309,24 +309,33 @@ struct AtumKitElevation<S: InsettableShape>: ViewModifier {
         self.shape = shape
     }
 
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
         if let kit {
-            elevated(content, layers: kit.shadow(level, scheme: scheme))
+            let layers = kit.shadow(level, scheme: scheme)
+            content
+                .modifier(AtumKitShadowLayerModifier(layer: layers.first, shape: shape))
+                .modifier(AtumKitShadowLayerModifier(layer: layers.dropFirst().first, shape: shape))
+                .modifier(AtumKitShadowLayerModifier(layer: layers.dropFirst(2).first, shape: shape))
         } else {
             content
         }
     }
+}
 
-    private func elevated(_ content: Content, layers: [AtumKit.ShadowLayer]) -> AnyView {
-        var view = AnyView(content)
-        for layer in layers {
+private struct AtumKitShadowLayerModifier<S: InsettableShape>: ViewModifier {
+    let layer: AtumKit.ShadowLayer?
+    let shape: S
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let layer {
             if layer.blur == 0, layer.spread > 0 {
-                view = AnyView(view.overlay(shape.strokeBorder(layer.color.color, lineWidth: layer.spread)))
+                content.overlay(shape.strokeBorder(layer.color.color, lineWidth: layer.spread))
             } else {
-                view = AnyView(view.shadow(color: layer.color.color, radius: layer.blur / 2, x: layer.x, y: layer.y))
+                content.shadow(color: layer.color.color, radius: layer.blur / 2, x: layer.x, y: layer.y)
             }
+        } else {
+            content
         }
-        return view
     }
 }
 
@@ -424,7 +433,6 @@ extension ButtonStyle where Self == AtumKitButtonStyle {
     static var atumPlain: AtumKitButtonStyle { .init(kind: .plain) }
     static var atumDanger: AtumKitButtonStyle { .init(kind: .danger) }
     static var atumDestructive: AtumKitButtonStyle { .init(kind: .destructive) }
-    static var atumGlass: AtumKitButtonStyle { .init(kind: .glass) }
 }
 
 // MARK: - Identity shapes

@@ -1271,7 +1271,7 @@ struct HomeScreen: View {
                 // TOUCH1 (spec X10): a drag of the room list hides the search keyboard at once.
                 .scrollDismissesKeyboard(.immediately)
                 .refreshable { await actions.refresh() }
-                .animation(reduceMotion ? nil : .default,
+                .animation(reduceMotion || scenePhase != .active ? nil : .default,
                            value: HomeRowMotion.animatedOrder(ids: sections.ids,
                                                               liveSettled: liveRowsSettled))
                 .onChange(of: presentation.rowsProvenance, initial: true) { _, provenance in

@@ -397,7 +397,15 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
     private weak var rowRelay: ChatRowInteractionsRelay?
     private var hostEnvironment: TranscriptRowHostEnvironment?
     private var currentIDs: [String] = []
+    private var rowIndexByID: [String: Int] = [:]
     private var modelsByID: [String: TranscriptRowModel] = [:]
+    private var lastRowOrderRevision: UInt64?
+    private var lastKind: RoomKind?
+    private var lastTitle: String?
+    private var lastHighlights: [String: ChatSearchHighlight] = [:]
+    private var lastRoutedHighlightRowID: String?
+    private var lastAppBotNotices: [String: AppBotNoticeDisplay] = [:]
+    private var lastSeenSlotRowID: String?
     private var growingIDs: Set<String> = []
     private var scenePhase: ScenePhase = .active
     private var covered = false
@@ -515,14 +523,17 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         noteReading()
         collectionView.delegate = nil
         cancelHold(); pendingInputs = nil; pendingSearchFocus = nil
-        modelsByID.removeAll(); hostEnvironment = nil
+        modelsByID.removeAll(); rowIndexByID.removeAll(); lastRowOrderRevision = nil
+        lastHighlights.removeAll(); lastAppBotNotices.removeAll()
+        lastRoutedHighlightRowID = nil; lastSeenSlotRowID = nil; lastKind = nil; lastTitle = nil
+        hostEnvironment = nil
         store = nil; chrome = nil; rowRelay = nil
         onFollowStateChanged = nil; onNearTopChanged = nil; onFocusReleased = nil
     }
 
     func apply(_ inputs: TranscriptCollectionInputs) {
         let storeChanged = store !== inputs.store
-        if storeChanged { hasPerformedInitialScroll = false }
+        if storeChanged { hasPerformedInitialScroll = false; lastRowOrderRevision = nil; rowIndexByID.removeAll() }
         store = inputs.store; chrome = inputs.chrome; rowRelay = inputs.rowRelay
         covered = inputs.covered; scenePhase = inputs.scenePhase; dynamicTypeSize = inputs.dynamicTypeSize
         if covered || scenePhase != .active { cancelHold() }
@@ -544,12 +555,79 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
 
         let derived = inputs.derived
         growingIDs = derived.growingIDs
+        let highlights = inputs.search?.highlights ?? [:]
+
+        // O(1) incremental fast path for streaming token / in-place row updates when row order is unchanged.
+        if !envChanged, hasPerformedInitialScroll,
+           lastRowOrderRevision == derived.rowOrderRevision,
+           let baseChanged = derived.changedRowIDs,
+           lastKind == inputs.store.kind, lastTitle == inputs.store.title,
+           lastHighlights == highlights, lastAppBotNotices == inputs.appBotNotices,
+           currentIDs.count == derived.contentRows.count, rowIndexByID.count == currentIDs.count {
+            var candidates = baseChanged
+            if lastRoutedHighlightRowID != inputs.routedHighlightRowID {
+                if let old = lastRoutedHighlightRowID { candidates.insert(old) }
+                if let new = inputs.routedHighlightRowID { candidates.insert(new) }
+            }
+            if lastSeenSlotRowID != inputs.seenSlotRowID {
+                if let old = lastSeenSlotRowID { candidates.insert(old) }
+                if let new = inputs.seenSlotRowID { candidates.insert(new) }
+            }
+            var canApplyFast = true
+            var reconfigure: [String] = []
+            var updatedModels: [(String, TranscriptRowModel)] = []
+            reconfigure.reserveCapacity(candidates.count)
+            updatedModels.reserveCapacity(candidates.count)
+            for id in candidates {
+                guard let idx = rowIndexByID[id], derived.contentRows.indices.contains(idx),
+                      derived.contentRows[idx].id == id else {
+                    canApplyFast = false
+                    break
+                }
+                let row = derived.contentRows[idx]
+                let nextModel = TranscriptRowModel(
+                    row: row, kind: inputs.store.kind, roomTitle: inputs.store.title,
+                    parsed: inputs.store.parsed(for: row), searchHighlight: highlights[id],
+                    isGrowing: derived.growingIDs.contains(id), isBotReplyActive: derived.botReplyRowID == id,
+                    isRoutedHighlight: inputs.routedHighlightRowID == id,
+                    appBotNotice: inputs.appBotNotices[id], seenSlotRowID: inputs.seenSlotRowID == id ? id : nil
+                )
+                if modelsByID[id] != nextModel {
+                    updatedModels.append((id, nextModel))
+                    reconfigure.append(id)
+                }
+            }
+            if canApplyFast {
+                lastRoutedHighlightRowID = inputs.routedHighlightRowID
+                lastSeenSlotRowID = inputs.seenSlotRowID
+                guard !reconfigure.isEmpty else {
+                    scheduleGeometry(); return
+                }
+                for (id, model) in updatedModels { modelsByID[id] = model }
+                var snapshot = dataSource.snapshot()
+                snapshot.reconfigureItems(reconfigure)
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                isAdjustingOffset = true
+                dataSource.apply(snapshot, animatingDifferences: false)
+                isAdjustingOffset = false
+                CATransaction.commit()
+                reconcileLayout()
+                #if DEBUG
+                recordContentHeightIfNeeded()
+                #endif
+                return
+            }
+        }
+
         var nextIDs: [String] = []
+        var nextIndexByID: [String: Int] = [:]
         var nextModels: [String: TranscriptRowModel] = [:]
         nextIDs.reserveCapacity(derived.contentRows.count)
+        nextIndexByID.reserveCapacity(derived.contentRows.count)
         nextModels.reserveCapacity(derived.contentRows.count)
-        let highlights = inputs.search?.highlights ?? [:]
         for row in derived.contentRows where nextModels[row.id] == nil {
+            nextIndexByID[row.id] = nextIDs.count
             nextIDs.append(row.id)
             nextModels[row.id] = TranscriptRowModel(
                 row: row, kind: inputs.store.kind, roomTitle: inputs.store.title,
@@ -564,7 +642,13 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
             previousIDs: currentIDs, previousValues: modelsByID,
             nextIDs: nextIDs, nextValues: nextModels, environmentChanged: envChanged
         )
+        lastRowOrderRevision = derived.rowOrderRevision
+        lastKind = inputs.store.kind; lastTitle = inputs.store.title
+        lastHighlights = highlights; lastRoutedHighlightRowID = inputs.routedHighlightRowID
+        lastAppBotNotices = inputs.appBotNotices; lastSeenSlotRowID = inputs.seenSlotRowID
+
         guard nextIDs != currentIDs || !reconfigure.isEmpty || !hasPerformedInitialScroll else {
+            rowIndexByID = nextIndexByID
             scheduleGeometry(); return
         }
 
@@ -572,7 +656,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         let anchorBefore = (!following && activeSearchRowID == nil && hasPerformedInitialScroll)
             ? captureVisibleAnchor(surviving: Set(nextIDs)) : nil
         let oldOffsetY = collectionView.contentOffset.y
-        currentIDs = nextIDs; modelsByID = nextModels
+        currentIDs = nextIDs; rowIndexByID = nextIndexByID; modelsByID = nextModels
 
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
@@ -583,7 +667,10 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         CATransaction.setDisableActions(true)
         isAdjustingOffset = true
         dataSource.apply(snapshot, animatingDifferences: false)
-        collectionView.layoutIfNeeded()
+        // Only force synchronous collection layout when anchoring a prepend or performing the initial bottom scroll.
+        if !hasPerformedInitialScroll || anchorBefore != nil {
+            collectionView.layoutIfNeeded()
+        }
         if !nextIDs.isEmpty {
             if !hasPerformedInitialScroll {
                 performInitialBottomScroll()
@@ -621,12 +708,20 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
                 }
         }.margins(.all, 0)
 
-        let swipeEnabled = env.chat.messageActions.map { presenter in
-            SwipeToReply.isAvailable(menuItems: MessageMenuInteraction.items(
-                for: model.row, kind: model.kind, presenter: presenter,
-                pins: env.pinMenu, forward: env.forwardMenu
-            ))
-        } ?? false
+        let swipeEnabled: Bool = {
+            guard let presenter = env.chat.messageActions, model.kind != .appBot else { return false }
+            let item = model.row.item
+            switch item.kind {
+            case .message, .image, .file: break
+            default: return false
+            }
+            guard ChatItemRules.canReply(item) else { return false }
+            if presenter.replyOpensThread, presenter.openThread != nil,
+               MessageMenuRules.threadRootID(for: item) != nil {
+                return false
+            }
+            return true
+        }()
         let iconName = env.chat.theme?.design.symbol(MessageMenuActions.glyph(.reply).rawValue)
         let tintColor = env.chat.theme.map { UIColor($0.design.kit.color(.ink, scheme: env.colorScheme)) } ?? .label
         let actions = env.chat.actions
@@ -1223,28 +1318,55 @@ struct TranscriptDerived: Equatable, Sendable {
     let seenSlotRowID: String?
     let botReplyRowID: String?
     let contentRows: [ChatRow]
+    let changedRowIDs: Set<String>?
+    let rowOrderRevision: UInt64
 
     static let empty = TranscriptDerived()
-    private init() { loadingEarlier = false; rowIDs = []; growingIDs = []; seenSlotRowID = nil; botReplyRowID = nil; contentRows = [] }
+    private init() {
+        loadingEarlier = false; rowIDs = []; growingIDs = []; seenSlotRowID = nil
+        botReplyRowID = nil; contentRows = []; changedRowIDs = nil; rowOrderRevision = 0
+    }
 
-    @MainActor init(rows: [ChatRow], kind: RoomKind, botReplyRowID: ([ChatRow]) -> String?) {
+    @MainActor init(rows: [ChatRow], kind: RoomKind, botReplyRowID: ([ChatRow]) -> String?,
+                    rowOrderRevision: UInt64 = 0) {
         let content = TranscriptRows.content(rows)
         loadingEarlier = content.count != rows.count; rowIDs = content.map(\.id)
         growingIDs = MessageFold.growingIDs(in: content)
         seenSlotRowID = DeliveryLine.seenSlotRowID(in: content, kind: kind, flat: false)
         self.botReplyRowID = botReplyRowID(content); contentRows = content
+        changedRowIDs = nil; self.rowOrderRevision = rowOrderRevision
     }
 
-    /// Reuses unchanged `rowIDs` on in-place `.set` updates without rebuilding the ID list.
+    /// Reuses unchanged `rowIDs` on in-place `.set` updates without rebuilding the ID list,
+    /// propagating `changedRowIDs` (plus any growing/seen-slot/bot-reply transitions) for O(1) commit.
     @MainActor init(inPlaceFrom previous: TranscriptDerived, rows: [ChatRow], kind: RoomKind,
-                    botReplyRowID: ([ChatRow]) -> String?) {
+                    botReplyRowID: ([ChatRow]) -> String?, changedRowIDs: Set<String>? = nil,
+                    rowOrderRevision: UInt64 = 0) {
         let content = TranscriptRows.content(rows)
         loadingEarlier = content.count != rows.count
-        rowIDs = content.count == previous.rowIDs.count ? previous.rowIDs : content.map(\.id)
+        let sameCount = content.count == previous.rowIDs.count
+        rowIDs = sameCount ? previous.rowIDs : content.map(\.id)
         growingIDs = MessageFold.growingIDs(in: content)
         seenSlotRowID = DeliveryLine.seenSlotRowID(in: content, kind: kind, flat: false)
         self.botReplyRowID = botReplyRowID(content)
         contentRows = content
+        self.rowOrderRevision = rowOrderRevision
+        if sameCount, var ids = changedRowIDs {
+            if previous.growingIDs != growingIDs {
+                ids.formUnion(previous.growingIDs.symmetricDifference(growingIDs))
+            }
+            if previous.seenSlotRowID != seenSlotRowID {
+                if let old = previous.seenSlotRowID { ids.insert(old) }
+                if let new = seenSlotRowID { ids.insert(new) }
+            }
+            if previous.botReplyRowID != self.botReplyRowID {
+                if let old = previous.botReplyRowID { ids.insert(old) }
+                if let new = self.botReplyRowID { ids.insert(new) }
+            }
+            self.changedRowIDs = ids
+        } else {
+            self.changedRowIDs = nil
+        }
     }
 
     func seenSlot(flat: Bool) -> String? { flat ? nil : seenSlotRowID }

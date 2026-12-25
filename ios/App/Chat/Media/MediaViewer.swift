@@ -195,7 +195,10 @@ struct MediaViewer: View {
 
     private func load() async {
         if let local = request.localFileURL,
-           let data = try? Data(contentsOf: local, options: [.mappedIfSafe]) {
+           let data = await Task.detached(priority: .userInitiated, operation: {
+               try? Data(contentsOf: local, options: [.mappedIfSafe])
+           }).value {
+            guard !Task.isCancelled else { return }
             imageData = data
             if let retained = await Self.retainedShareFile(data: data, sourceURL: local) {
                 guard !Task.isCancelled else {
@@ -211,7 +214,10 @@ struct MediaViewer: View {
 
         if let mediaFile = await access.file(request.media), !Task.isCancelled {
             shareFile = mediaFile
-            if let data = try? Data(contentsOf: mediaFile.url, options: [.mappedIfSafe]) {
+            let url = mediaFile.url
+            if let data = await Task.detached(priority: .userInitiated, operation: {
+                try? Data(contentsOf: url, options: [.mappedIfSafe])
+            }).value, !Task.isCancelled {
                 imageData = data
                 failed = false
                 return

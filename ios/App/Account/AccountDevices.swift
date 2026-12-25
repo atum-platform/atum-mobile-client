@@ -77,15 +77,19 @@ enum AccountDeviceList {
 /// within the hour, hours within the day, then days, in the app's language.
 enum AccountDeviceSeen {
     static func ago(_ date: Date, now: Date = Date(), locale: String) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: locale)
-        formatter.dateTimeStyle = .named
-        formatter.unitsStyle = .full
+        let locale = Locale(identifier: locale)
         let minutes = Int((min(date, now).timeIntervalSince(now) / 60).rounded())
-        if minutes > -60 { return formatter.localizedString(from: DateComponents(minute: minutes)) }
+        if minutes > -60 {
+            return AtumCachedFormatters.relativeString(from: DateComponents(minute: minutes),
+                                                       locale: locale, unitsStyle: .full, dateTimeStyle: .named)
+        }
         let hours = Int((Double(minutes) / 60).rounded())
-        if hours > -24 { return formatter.localizedString(from: DateComponents(hour: hours)) }
-        return formatter.localizedString(from: DateComponents(day: Int((Double(hours) / 24).rounded())))
+        if hours > -24 {
+            return AtumCachedFormatters.relativeString(from: DateComponents(hour: hours),
+                                                       locale: locale, unitsStyle: .full, dateTimeStyle: .named)
+        }
+        return AtumCachedFormatters.relativeString(from: DateComponents(day: Int((Double(hours) / 24).rounded())),
+                                                   locale: locale, unitsStyle: .full, dateTimeStyle: .named)
     }
 }
 

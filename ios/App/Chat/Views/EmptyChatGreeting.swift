@@ -90,7 +90,7 @@ private struct StarterChips: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        CenteredChipFlow(spacing: 8) {
+        AtumFlowLayout(spacing: 8, alignment: .center) {
             ForEach(Array(EmptyChatPolicy.starters.enumerated()), id: \.offset) { index, starter in
                 Button {
                     onPick(theme.copy.text(starter.text))
@@ -114,62 +114,6 @@ private struct StarterChips: View {
                 .accessibilityIdentifier("chat.starter.\(index)")
             }
         }
-    }
-}
-
-/// Centred wrapping rows, as desktop's `flex-wrap justify-center`.
-private struct CenteredChipFlow: Layout {
-    let spacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = rows(for: subviews, width: proposal.width ?? .infinity)
-        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
-        let width = rows.map(\.width).max() ?? 0
-        return CGSize(width: proposal.width ?? width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in rows(for: subviews, width: bounds.width) {
-            var x = bounds.minX + (bounds.width - row.width) / 2
-            for index in row.indices {
-                let size = fitted(subviews[index], width: bounds.width)
-                subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-                x += size.width + spacing
-            }
-            y += row.height + spacing
-        }
-    }
-
-    private struct Row {
-        var indices: [Int] = []
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    /// A chip never grows past the line (a long translation wraps).
-    private func fitted(_ subview: LayoutSubview, width: CGFloat) -> CGSize {
-        let natural = subview.sizeThatFits(.unspecified)
-        guard natural.width > width else { return natural }
-        return subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
-    }
-
-    private func rows(for subviews: Subviews, width: CGFloat) -> [Row] {
-        var rows = [Row]()
-        var current = Row()
-        for index in subviews.indices {
-            let size = fitted(subviews[index], width: width)
-            let needed = current.indices.isEmpty ? size.width : current.width + spacing + size.width
-            if needed > width, !current.indices.isEmpty {
-                rows.append(current)
-                current = Row()
-            }
-            current.width = current.indices.isEmpty ? size.width : current.width + spacing + size.width
-            current.height = max(current.height, size.height)
-            current.indices.append(index)
-        }
-        if !current.indices.isEmpty { rows.append(current) }
-        return rows
     }
 }
 

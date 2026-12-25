@@ -1443,12 +1443,11 @@ enum AppleDeviceResults {
     static func time(_ date: Date) -> AppleDeviceJSON {
         let millis = (date.timeIntervalSince1970 * 1_000).rounded()
         let rounded = Date(timeIntervalSince1970: millis / 1_000)
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = .current
-        formatter.formatOptions = millis.truncatingRemainder(dividingBy: 1_000) == 0
-            ? [.withInternetDateTime]
-            : [.withInternetDateTime, .withFractionalSeconds]
-        return .string(formatter.string(from: rounded))
+        let style = Date.ISO8601FormatStyle(
+            includingFractionalSeconds: millis.truncatingRemainder(dividingBy: 1_000) != 0,
+            timeZone: .current
+        )
+        return .string(rounded.formatted(style))
     }
 
     static func due(_ due: AppleReminderDue) -> AppleDeviceJSON {

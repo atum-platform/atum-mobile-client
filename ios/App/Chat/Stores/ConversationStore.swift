@@ -879,7 +879,8 @@ final class LiveConversationStore: ConversationStore {
                                         catalogBotUserIDs: info.catalogBotUserIDs, languageCode: info.languageCode, confirmedAppBot: info.confirmedBot)
         do {
             let controller = try await RoomTimelineController.make(
-                room: room, mapperRoom: mapperRoom, generation: generation, aliases: identityAliases, threadRootID: info.threadRootID,
+                room: room, mapperRoom: mapperRoom, generation: generation, aliases: identityAliases,
+                knownNames: info.knownNames, threadRootID: info.threadRootID,
                 parkedRetryAdmits: { [weak self] in await self?.admitsQueuedDispatch() ?? false }, clock: clock)
             guard generation == self.generation, !isClosed, isCurrent(), !Task.isCancelled else { controller.close(); return }
             let initialSDKState = RoomTimelineController.cachedEncryption(of: room)
@@ -888,12 +889,18 @@ final class LiveConversationStore: ConversationStore {
                 guard room.membership() == .joined else { self.detach(); return }
                 guard isCurrent(), self.roomIsEncrypted != true else { return }
                 if encrypted == true {
-                    self.info.roomIsEncrypted = true; self.roomIsEncrypted = true
-                    guard isEncrypted == false else { return }
+                    self.info.roomIsEncrypted = true; self.roomIsEncrypted = true; self.mapperInfo.roomIsEncrypted = true
+                    guard isEncrypted == false else {
+                        _ = await self.controller?.updateEncryption(true)
+                        return
+                    }
                 } else if encrypted == nil {
                     guard isEncrypted == false, initialSDKState == false, RoomTimelineController.cachedEncryption(of: room) == nil else { return }
                 } else {
                     guard isEncrypted == nil, initialSDKState == nil, RoomTimelineController.cachedEncryption(of: room) == false else { return }
+                    self.roomIsEncrypted = false; self.info.roomIsEncrypted = false; self.mapperInfo.roomIsEncrypted = false
+                    let needsReload = await self.controller?.updateEncryption(false) ?? false
+                    guard needsReload else { return }
                 }
                 await self.attach(room: room, isCurrent: isCurrent)
             })
@@ -921,8 +928,15 @@ final class LiveConversationStore: ConversationStore {
             guard let self, !Task.isCancelled, self.generation == generation, !self.isClosed, isCurrent(), let encryption else { return }
             self.encryptionRefresh = nil
             guard self.roomIsEncrypted != true, self.info.roomIsEncrypted != true else { return }
-            if encryption { self.roomIsEncrypted = true; self.info.roomIsEncrypted = true }
-            if !encryption { await self.attachVerifiedRoom(room, isCurrent: isCurrent, verifiedPlain: true) }
+            if encryption {
+                self.roomIsEncrypted = true; self.info.roomIsEncrypted = true; self.mapperInfo.roomIsEncrypted = true
+                _ = await self.controller?.updateEncryption(true)
+            } else {
+                self.roomIsEncrypted = false; self.info.roomIsEncrypted = false; self.mapperInfo.roomIsEncrypted = false
+                if await self.controller?.updateEncryption(false) == true {
+                    await self.attachVerifiedRoom(room, isCurrent: isCurrent, verifiedPlain: true)
+                }
+            }
         }
     }
 
@@ -932,15 +946,14 @@ final class LiveConversationStore: ConversationStore {
         room = nil; roomIsCurrent = nil; roomIsEncrypted = info.roomIsEncrypted; mapperInfo = info
         generation &+= 1
         let controller = RoomTimelineController(source: source, roomID: roomID, context: info.context,
-                                                generation: generation, echoAliases: identityAliases, clock: clock)
+                                                generation: generation, echoAliases: identityAliases,
+                                                knownNames: info.knownNames, clock: clock)
         await install(controller, generation: generation)
     }
 
     private func install(_ controller: RoomTimelineController, generation: UInt64, awaitingInitialBatch: Bool = false) async {
         guard generation == self.generation, !isClosed else { controller.close(); return }
         self.controller = controller; lastSequence = 0
-        await controller.updatePresentation(scope: info.context.companyTurnScope, knownNames: info.knownNames)
-        guard generation == self.generation, !isClosed else { return }
         controller.onPublication = { [weak self] in self?.receive($0) }
         controller.onInitialBatch = { [weak self] pub in
             guard let self, self.generation == generation, !self.isClosed,
@@ -1053,7 +1066,17 @@ final class LiveConversationStore: ConversationStore {
         identityAliases = publication.echoAliases; mappedSenderIDs = publication.mappedSenderIDs; rebuildsAfterFailure = 0
         let parsedSource = ParsedBodiesSource(generation: projected.snapshot.generation, revision: publication.parsedRevision)
         let parsesChanged = parsedSource != parsedBodiesSource
-        if parsesChanged { parsedBodiesSource = parsedSource; parsedBodies = publication.parsedBodies }
+        if parsesChanged {
+            parsedBodiesSource = parsedSource
+            switch publication.parsedBodiesUpdate {
+            case let .full(all):
+                parsedBodies = all
+            case let .delta(updated, removed):
+                if projected.snapshot.generation != snapshot.generation { parsedBodies.removeAll(keepingCapacity: true) }
+                for id in removed { parsedBodies.removeValue(forKey: id) }
+                for (id, parsed) in updated { parsedBodies[id] = parsed }
+            }
+        }
         let now = clock()
         let scopeIsCurrent = publication.companyTurnScope == info.context.companyTurnScope
         if !scopeIsCurrent {
@@ -1503,11 +1526,12 @@ final class LiveConversationStore: ConversationStore {
         snapshot = next; snapshotRevision &+= 1
         rowsSendInFlight = VoiceNotePresentation.sendInFlight(next.rows)
         sendHandoff.observe(next.rows)
-        refreshSendInFlight(); refreshAwaitingAnswer(); refreshLatestAnswerFallback(); refreshRowMirrors(inPlace: isIncremental)
+        refreshSendInFlight(); refreshAwaitingAnswer(); refreshLatestAnswerFallback()
+        refreshRowMirrors(inPlace: isIncremental, changedRowIDs: isIncremental ? incrementalChangedIDs : nil)
     }
 
-    private func refreshRowMirrors(inPlace: Bool) {
-        refreshTranscript(inPlace: inPlace); refreshEmptyChat()
+    private func refreshRowMirrors(inPlace: Bool, changedRowIDs: Set<String>? = nil) {
+        refreshTranscript(inPlace: inPlace, changedRowIDs: changedRowIDs); refreshEmptyChat()
         let working = ChatScreen.agentWorking(snapshot.rows)
         if working != agentWorking { agentWorking = working; AtumDiagnostics.replyStreaming(started: working) }
         let completed = agentUserIDs.count == 1
@@ -1530,14 +1554,40 @@ final class LiveConversationStore: ConversationStore {
         }
     }
 
-    private func refreshTranscript(inPlace: Bool) {
+    private func refreshTranscript(inPlace: Bool, changedRowIDs: Set<String>? = nil) {
         if inPlace {
-            transcript = TranscriptDerived(inPlaceFrom: transcript, rows: snapshot.rows, kind: kind, botReplyRowID: { self.botReplyRowID(in: $0) })
+            let next = TranscriptDerived(
+                inPlaceFrom: transcript, rows: snapshot.rows, kind: kind,
+                botReplyRowID: { self.botReplyRowID(in: $0) },
+                changedRowIDs: changedRowIDs, rowOrderRevision: rowOrderRevision
+            )
+            if next.rowIDs != transcript.rowIDs {
+                rowOrderRevision &+= 1
+                transcript = TranscriptDerived(
+                    rows: snapshot.rows, kind: kind,
+                    botReplyRowID: { self.botReplyRowID(in: $0) },
+                    rowOrderRevision: rowOrderRevision
+                )
+            } else {
+                transcript = next
+            }
             return
         }
-        let next = TranscriptDerived(rows: snapshot.rows, kind: kind, botReplyRowID: { self.botReplyRowID(in: $0) })
-        if next.rowIDs != transcript.rowIDs { rowOrderRevision &+= 1 }
-        transcript = next
+        let prelim = TranscriptDerived(
+            rows: snapshot.rows, kind: kind,
+            botReplyRowID: { self.botReplyRowID(in: $0) },
+            rowOrderRevision: rowOrderRevision
+        )
+        if prelim.rowIDs != transcript.rowIDs {
+            rowOrderRevision &+= 1
+            transcript = TranscriptDerived(
+                rows: snapshot.rows, kind: kind,
+                botReplyRowID: { self.botReplyRowID(in: $0) },
+                rowOrderRevision: rowOrderRevision
+            )
+        } else {
+            transcript = prelim
+        }
     }
 
     private func refreshEmptyChat() {
