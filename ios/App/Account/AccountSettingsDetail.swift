@@ -1789,9 +1789,8 @@ struct AccountHandleEditor: View {
         switch notice {
         case let .copy(key): return copy.text(key)
         case let .tooSoon(date):
-            let formatted = date.formatted(
-                Date.FormatStyle(date: .abbreviated, time: .omitted, locale: Locale(identifier: design.locale))
-            )
+            let formatted = AtumCachedFormatters.mediumDate(
+                date, locale: Locale(identifier: design.locale))
             return copy.text("tooSoon", [.text(formatted)])
         }
     }

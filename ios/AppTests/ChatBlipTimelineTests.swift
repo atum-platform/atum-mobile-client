@@ -362,7 +362,8 @@ final class ChatBlipTimelineTests: XCTestCase {
         encrypted.roomIsEncrypted = true
         XCTAssertTrue(store.updateRoomInfo(encrypted))
         XCTAssertEqual(store.roomIsEncrypted, true)
-        XCTAssertNil(store.snapshot.rows.first { $0.id == "welcome" }?.item.botAPI)
+        XCTAssertFalse(store.snapshot.rows.contains { $0.id == "welcome" })
+        XCTAssertNil(store.parsedBodies["welcome"])
         XCTAssertNil(store.latestChatChipsBotRowID)
         XCTAssertFalse(store.updateRoomInfo(initial))
         XCTAssertEqual(store.roomIsEncrypted, true)

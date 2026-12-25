@@ -330,7 +330,7 @@ final class S4S5StateTests: XCTestCase {
     }
 
     @MainActor
-    func testViewerKeepsImageIdentityUntilBytesOrMotionChange() throws {
+    func testViewerKeepsImageIdentityUntilBytesOrMotionChange() async throws {
         let decoder = ViewerImageDecoder()
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
         func photo(_ color: UIColor) -> Data {
@@ -340,13 +340,18 @@ final class S4S5StateTests: XCTestCase {
             }
         }
         let bytes = photo(.red)
-        let first = try XCTUnwrap(decoder.image(for: bytes, animated: false))
-        XCTAssertTrue(first === decoder.image(for: bytes, animated: false))
-        let animated = try XCTUnwrap(decoder.image(for: bytes, animated: true))
+        let initial = await decoder.image(for: bytes, animated: false)
+        let first = try XCTUnwrap(initial)
+        let repeated = await decoder.image(for: bytes, animated: false)
+        XCTAssertTrue(first === repeated)
+        let motion = await decoder.image(for: bytes, animated: true)
+        let animated = try XCTUnwrap(motion)
         XCTAssertFalse(first === animated)
-        let next = try XCTUnwrap(decoder.image(for: photo(.blue), animated: true))
+        let replacement = await decoder.image(for: photo(.blue), animated: true)
+        let next = try XCTUnwrap(replacement)
         XCTAssertFalse(animated === next)
-        XCTAssertNil(decoder.image(for: Data(), animated: false))
+        let invalid = await decoder.image(for: Data(), animated: false)
+        XCTAssertNil(invalid)
     }
 
     @MainActor

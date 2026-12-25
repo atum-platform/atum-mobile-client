@@ -38,9 +38,8 @@ struct AssistantHandleCopy {
     func failure(_ refusal: AgentAliasRefusal, rename: Bool) -> String {
         switch refusal {
         case let .limit(seconds?) where rename && seconds > 0:
-            let formatted = Date().addingTimeInterval(TimeInterval(seconds)).formatted(
-                Date.FormatStyle(date: .abbreviated, time: .omitted, locale: Locale(identifier: design.locale))
-            )
+            let formatted = AtumCachedFormatters.mediumDate(
+                Date().addingTimeInterval(TimeInterval(seconds)), locale: Locale(identifier: design.locale))
             return text("tooSoon", [.text(formatted)])
         case .limit: return text("limit")
         case .invalid: return text("invalid")

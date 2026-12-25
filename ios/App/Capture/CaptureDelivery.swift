@@ -103,7 +103,7 @@ struct CaptureEventContent: Codable, Equatable, Sendable {
 
     init(item: CaptureQueue.Item) {
         id = item.id.uuidString.lowercased()
-        recorded_at = item.recordedAt.formatted(Date.ISO8601FormatStyle())
+        recorded_at = AtumISO8601.format(item.recordedAt, fractionalSeconds: false)
         source = item.source
         tz = item.tz
         device_id = item.startDeviceId

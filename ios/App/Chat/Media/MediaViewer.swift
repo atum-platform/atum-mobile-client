@@ -13,7 +13,17 @@ struct MediaViewer: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var decoder = ViewerImageDecoder()
+    private struct DecodeRequest: Equatable {
+        let id: String
+        let data: Data?
+        let animated: Bool
+    }
+    @State private var decoded: (request: DecodeRequest, image: UIImage)?
     @State private var imageData: Data?
+    private var decodeRequest: DecodeRequest {
+        DecodeRequest(id: request.id, data: imageData ?? request.initialImageData,
+                      animated: request.media.isAnimated && !reduceMotion)
+    }
     @State private var shareFile: LiveMediaFile?
     @State private var ownedShareDirectory: URL?
     @State private var failed = false
@@ -82,13 +92,20 @@ struct MediaViewer: View {
         .accessibilityIdentifier(AccessibilityID.mediaViewer)
         .accessibilityAction(.escape) { close() }
         .task(id: request.id) { await load() }
+        .task(id: decodeRequest) {
+            let key = decodeRequest
+            decoded = nil
+            guard let data = key.data,
+                  let image = await decoder.image(for: data, animated: key.animated),
+                  !Task.isCancelled, key == decodeRequest else { return }
+            decoded = (key, image)
+        }
         .onDisappear { removeOwnedShareFile() }
     }
 
     @ViewBuilder private var content: some View {
-        if let data = imageData ?? request.initialImageData,
-           let image = decoder.image(for: data, animated: request.media.isAnimated && !reduceMotion) {
-            ZoomableMediaImage(image: image, zoomScale: $zoomScale,
+        if let decoded, decoded.request == decodeRequest {
+            ZoomableMediaImage(image: decoded.image, zoomScale: $zoomScale,
                                controlsVisible: $controlsVisible)
                 .ignoresSafeArea()
                 .simultaneousGesture(
@@ -273,14 +290,15 @@ struct MediaViewer: View {
 }
 
 /// A viewer owns one decoded image. Zoom and toolbar updates must hand UIKit the same object.
-@MainActor
-final class ViewerImageDecoder {
+actor ViewerImageDecoder {
     private var previous: (data: Data, animated: Bool, image: UIImage?)?
 
     func image(for data: Data, animated: Bool) -> UIImage? {
+        guard !Task.isCancelled else { return nil }
         if let previous, previous.animated == animated, previous.data == data { return previous.image }
         previous = nil
         let image = Self.decode(data, animated: animated)
+        guard !Task.isCancelled else { return nil }
         previous = (data, animated, image)
         return image
     }
@@ -294,6 +312,7 @@ final class ViewerImageDecoder {
         var frames = [UIImage]()
         var duration = 0.0
         for index in 0..<count {
+            guard !Task.isCancelled else { return nil }
             guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,

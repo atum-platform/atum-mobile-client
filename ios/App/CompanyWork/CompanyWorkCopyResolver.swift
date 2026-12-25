@@ -115,7 +115,6 @@ struct CompanyWorkCopyResolver {
 
     nonisolated static func date(_ rfc3339: String?) -> Date? {
         guard let rfc3339 else { return nil }
-        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(rfc3339))
-            ?? (try? Date.ISO8601FormatStyle().parse(rfc3339))
+        return AtumISO8601.parse(rfc3339)
     }
 }

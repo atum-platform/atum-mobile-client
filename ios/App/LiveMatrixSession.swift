@@ -1342,20 +1342,6 @@ final class LiveMatrixSession {
         return (try? runtime.client.getRoom(roomId: roomID))?.membership()
     }
 
-    /// Reads local SQLite metadata for a joined room pushed by NSE before
-    /// Sliding Sync has published it in `rooms`.
-    func localPushedRoomSummary(_ roomID: String) async -> (title: String, isDirect: Bool, roomType: String?)? {
-        guard (try? runtime.requireCurrent()) != nil,
-              let room = try? runtime.client.getRoom(roomId: roomID),
-              room.membership() == .joined, !room.isSpace(),
-              let info = try? await room.roomInfo(),
-              info.membership == .joined, !info.isSpace else { return nil }
-        let type = await LiveMatrixRoomListListener.roomType(from: room)
-        let title = [info.displayName, info.rawName]
-            .lazy.compactMap(MatrixPersonName.readableRoomName).first ?? ""
-        return (title, info.isDirect, type)
-    }
-
     /// Event-driven waiter woken immediately whenever `rooms` or `invites`
     /// publishes a new snapshot, replacing fixed-interval polling loops.
     func waitForRoomUpdate<T>(
@@ -1364,8 +1350,7 @@ final class LiveMatrixSession {
         match: @escaping @MainActor () async -> T?
     ) async -> T? {
         guard stillCurrent(), !Task.isCancelled else { return nil }
-        if let immediate = await match() { return immediate }
-        guard stillCurrent(), !Task.isCancelled else { return nil }
+        // Subscribe before matching. A match can suspend during roster enrichment.
         let token = UUID()
         let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         roomUpdateWaiters[token] = continuation
@@ -1380,12 +1365,16 @@ final class LiveMatrixSession {
             timer.cancel()
             roomUpdateWaiters.removeValue(forKey: token)?.finish()
         }
+        continuation.yield(())
         for await _ in stream {
             guard stillCurrent(), !Task.isCancelled else { return nil }
-            if let value = await match() { return value }
+            let value = await match()
+            guard stillCurrent(), !Task.isCancelled else { return nil }
+            if let value { return value }
         }
         guard stillCurrent(), !Task.isCancelled else { return nil }
-        return await match()
+        let value = await match()
+        return stillCurrent() && !Task.isCancelled ? value : nil
     }
 
     private func notifyRoomUpdateWaiters() {
@@ -2327,7 +2316,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
                 awaitingPushRead.insert(id)
             }
             if !roomIDs.contains(id) { pushedRoomIDs.insert(id) }
-            readAndPublish([id])
+            readAndPublish([id], priority: .userInitiated)
         }
     }
 
@@ -2471,7 +2460,8 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
         }
     }
 
-    private func readAndPublish(_ touched: [String], forceMemberRefresh: Bool = false) {
+    private func readAndPublish(_ touched: [String], forceMemberRefresh: Bool = false,
+                                priority: TaskPriority? = nil) {
         guard !displaySuspended else { return }
         let requests = touched.compactMap { id -> ReadRequest? in
             guard let room = rooms[id] else { return nil }
@@ -2516,7 +2506,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             }
             chunks = slices
         }
-        readTasks[batch] = Task.detached { [weak self] in
+        readTasks[batch] = Task.detached(priority: priority) { [weak self] in
             guard let self else { return }
             for (index, chunk) in chunks.enumerated() {
                 guard !Task.isCancelled else { return }

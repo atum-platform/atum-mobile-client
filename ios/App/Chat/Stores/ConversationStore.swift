@@ -457,7 +457,10 @@ final class LiveConversationStore: ConversationStore {
             || info.catalogBotUserIDs != updated.catalogBotUserIDs || info.context.kind != updated.context.kind {
             chatChipsFactsRevision &+= 1
         }
-        if encrypted, roomIsEncrypted != true { roomIsEncrypted = true }
+        if encrypted, roomIsEncrypted != true {
+            if mapperInfo.roomIsEncrypted == false { discardPlainProjection() }
+            roomIsEncrypted = true
+        }
         let previousContext = info.context
         info = updated
         if encrypted { info.roomIsEncrypted = true }
@@ -888,19 +891,22 @@ final class LiveConversationStore: ConversationStore {
                 guard let self, self.generation == generation, !self.isClosed else { return }
                 guard room.membership() == .joined else { self.detach(); return }
                 guard isCurrent(), self.roomIsEncrypted != true else { return }
+                let wasPlain = self.roomIsEncrypted == false
                 if encrypted == true {
+                    if wasPlain { self.discardPlainProjection() }
                     self.info.roomIsEncrypted = true; self.roomIsEncrypted = true; self.mapperInfo.roomIsEncrypted = true
-                    guard isEncrypted == false else {
+                    guard wasPlain else {
                         _ = await self.controller?.updateEncryption(true)
                         return
                     }
                 } else if encrypted == nil {
-                    guard isEncrypted == false, initialSDKState == false, RoomTimelineController.cachedEncryption(of: room) == nil else { return }
+                    guard wasPlain, RoomTimelineController.cachedEncryption(of: room) == nil else { return }
+                    self.discardPlainProjection()
                 } else {
-                    guard isEncrypted == nil, initialSDKState == nil, RoomTimelineController.cachedEncryption(of: room) == false else { return }
+                    guard !wasPlain, RoomTimelineController.cachedEncryption(of: room) == false else { return }
                     self.roomIsEncrypted = false; self.info.roomIsEncrypted = false; self.mapperInfo.roomIsEncrypted = false
                     let needsReload = await self.controller?.updateEncryption(false) ?? false
-                    guard needsReload else { return }
+                    guard needsReload, self.generation == generation, self.roomIsEncrypted == false else { return }
                 }
                 await self.attach(room: room, isCurrent: isCurrent)
             })
@@ -929,11 +935,15 @@ final class LiveConversationStore: ConversationStore {
             self.encryptionRefresh = nil
             guard self.roomIsEncrypted != true, self.info.roomIsEncrypted != true else { return }
             if encryption {
+                let wasPlain = self.roomIsEncrypted == false
+                if wasPlain { self.discardPlainProjection() }
                 self.roomIsEncrypted = true; self.info.roomIsEncrypted = true; self.mapperInfo.roomIsEncrypted = true
-                _ = await self.controller?.updateEncryption(true)
+                if wasPlain { await self.attach(room: room, isCurrent: isCurrent) }
+                else { _ = await self.controller?.updateEncryption(true) }
             } else {
+                guard self.roomIsEncrypted == nil, RoomTimelineController.cachedEncryption(of: room) != true else { return }
                 self.roomIsEncrypted = false; self.info.roomIsEncrypted = false; self.mapperInfo.roomIsEncrypted = false
-                if await self.controller?.updateEncryption(false) == true {
+                if await self.controller?.updateEncryption(false) == true, self.generation == generation, self.roomIsEncrypted == false {
                     await self.attachVerifiedRoom(room, isCurrent: isCurrent, verifiedPlain: true)
                 }
             }
@@ -985,6 +995,16 @@ final class LiveConversationStore: ConversationStore {
     func reloadAfterRecovery() async {
         guard let room else { return }
         await attach(room: room, isCurrent: roomIsCurrent ?? { true })
+    }
+
+    /// A replacement timeline can take time to arrive. Do not carry previously
+    /// admitted plaintext through the handover after plain status is revoked.
+    private func discardPlainProjection() {
+        projected = nil
+        handoverRows = nil
+        mergedRows = nil
+        parsedBodies.removeAll()
+        parsedBodiesSource = nil
     }
 
     func detach() {
@@ -1555,39 +1575,19 @@ final class LiveConversationStore: ConversationStore {
     }
 
     private func refreshTranscript(inPlace: Bool, changedRowIDs: Set<String>? = nil) {
-        if inPlace {
-            let next = TranscriptDerived(
-                inPlaceFrom: transcript, rows: snapshot.rows, kind: kind,
-                botReplyRowID: { self.botReplyRowID(in: $0) },
-                changedRowIDs: changedRowIDs, rowOrderRevision: rowOrderRevision
-            )
-            if next.rowIDs != transcript.rowIDs {
-                rowOrderRevision &+= 1
-                transcript = TranscriptDerived(
-                    rows: snapshot.rows, kind: kind,
-                    botReplyRowID: { self.botReplyRowID(in: $0) },
-                    rowOrderRevision: rowOrderRevision
-                )
-            } else {
-                transcript = next
-            }
-            return
-        }
-        let prelim = TranscriptDerived(
-            rows: snapshot.rows, kind: kind,
-            botReplyRowID: { self.botReplyRowID(in: $0) },
-            rowOrderRevision: rowOrderRevision
-        )
-        if prelim.rowIDs != transcript.rowIDs {
+        var next = inPlace
+            ? TranscriptDerived(inPlaceFrom: transcript, rows: snapshot.rows, kind: kind,
+                                botReplyRowID: { self.botReplyRowID(in: $0) },
+                                changedRowIDs: changedRowIDs, rowOrderRevision: rowOrderRevision)
+            : TranscriptDerived(rows: snapshot.rows, kind: kind,
+                                botReplyRowID: { self.botReplyRowID(in: $0) },
+                                rowOrderRevision: rowOrderRevision)
+        if next.rowIDs != transcript.rowIDs {
             rowOrderRevision &+= 1
-            transcript = TranscriptDerived(
-                rows: snapshot.rows, kind: kind,
-                botReplyRowID: { self.botReplyRowID(in: $0) },
-                rowOrderRevision: rowOrderRevision
-            )
-        } else {
-            transcript = prelim
+            next.rowOrderRevision = rowOrderRevision
         }
+        next.contentRevision = transcript.contentRevision &+ 1
+        transcript = next
     }
 
     private func refreshEmptyChat() {

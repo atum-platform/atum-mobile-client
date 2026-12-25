@@ -311,7 +311,7 @@ final class RoomTimelineController {
     static func cachedEncryption(of room: Room) -> Bool? { SDKTimelineSource.cachedEncryption(of: room) }
 
     /// Updates `isEncrypted` in place on the live `SDKTimelineSource`.
-    /// Returns true only when previously hidden plaintext messages require a reload to unhide.
+    /// A reload restores hidden plaintext, bot metadata and plain-room link previews.
     func updateEncryption(_ isEncrypted: Bool?) async -> Bool {
         guard let sdk = source as? SDKTimelineSource else { return false }
         return await sdk.updateEncryption(isEncrypted)
@@ -539,6 +539,7 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
     private var isStarting = false, isStopped = false
     private var autoRetried = Set<ChatEventRef>()
     private let parkedRetryAdmits: @Sendable () async -> Bool
+    private var mappedPlainSensitiveContent = false
     private var hiddenPlaintext = Set<String>(), probedIdentities = [String: String](), loggedFailures = Set<String>()
 
     static func make(room: Room, mapperRoom: ItemMapperRoom, aliases: [String: String],
@@ -573,7 +574,7 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
 
     func updateEncryption(_ isEncrypted: Bool?) -> Bool {
         mapper.updateEncryption(isEncrypted)
-        return isEncrypted == false && !hiddenPlaintext.isEmpty
+        return isEncrypted == false && (!hiddenPlaintext.isEmpty || mappedPlainSensitiveContent)
     }
 
     func start() async {
@@ -613,6 +614,8 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
     private func map(_ diffs: [TimelineDiff]) -> ChatTimelineBatch {
         if diffs.contains(where: { if case .reset = $0 { true } else if case .clear = $0 { true } else { false } }) {
             mapper.beginReset()
+            mappedPlainSensitiveContent = false
+            hiddenPlaintext.removeAll()
         }
         var mapped = [MappedItem]()
         let chatDiffs = diffs.map { ChatDiff($0) { let v = mapper.map($0); mapped.append(v); return v.item } }
@@ -628,6 +631,10 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
     private func note(_ value: MappedItem) {
         let id = value.item.id
         if value.isTokenParked, let ref = value.item.eventOrTransactionId { retryTokenParked(ref) }
+        switch value.item.kind {
+        case .message, .notice, .image: mappedPlainSensitiveContent = true
+        default: break
+        }
         let hiddenBefore = hiddenPlaintext.count
         if value.isHiddenPlaintext { hiddenPlaintext.insert(id) } else { hiddenPlaintext.remove(id) }
         if hiddenPlaintext.count != hiddenBefore {

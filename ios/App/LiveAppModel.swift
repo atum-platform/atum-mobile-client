@@ -1699,7 +1699,7 @@ final class LiveAppModel {
         assistantPlacementTask?.cancel(); assistantPlacementTask = nil
         cancelAssistantLifecycle()
         homeHoldTask?.cancel(); homeHoldTask = nil
-        foregroundRefreshTask?.cancel(); foregroundRefreshTask = nil
+        foregroundRefreshTask?.cancel(); foregroundRefreshTask = nil; isRefreshingDomainOnForeground = false
         sessionAccountDataTask?.cancel(); sessionAccountDataTask = nil
         sessionAccountDataRefreshed = nil
         keepAliveTask?.cancel(); keepAliveTask = nil
@@ -2021,15 +2021,10 @@ final class LiveAppModel {
               !companyWorkspace.isAwaitingOwnerDm(roomID),
               let liveMatrix,
               liveMatrix.roomMembership(roomID) == .joined else { return false }
-        if liveMatrix.rooms.contains(where: { $0.roomID == roomID }) {
-            return cachedProductRooms().contains { $0.id == roomID && $0.canOpen && !$0.isInvitation }
-        }
-        // Fast path: room already synced locally into SQLite (e.g. by NSE) before Sliding Sync roster finishes.
-        guard let sdkRoom = try? liveMatrix.room(id: roomID), !sdkRoom.isSpace(),
-              !retiredCaptureRoomIDs.contains(roomID),
-              !retiredAssistantRoomIDs.contains(roomID),
-              !hiddenRooms.isHidden(roomID: roomID, latestTimestamp: nil) else { return false }
-        return true
+        // A joined SDK handle alone has neither a route nor a conversation context.
+        // Keep the tap pending while wakeSyncForPushTap reads this room from SQLite.
+        guard liveMatrix.rooms.contains(where: { $0.roomID == roomID && $0.hasCreateState }) else { return false }
+        return cachedProductRooms().contains { $0.id == roomID && $0.canOpen && !$0.isInvitation }
     }
 
     /// Whether a notification for this room may be shown in the foreground. A room that only claims
@@ -7355,28 +7350,14 @@ final class LiveAppModel {
               !companyWorkspace.isAwaitingOwnerDm(roomID),
               !companyWorkspace.isWithheldTeamSpaceRoom(roomID) else { return nil }
         discardPreparedChatRestore(keeping: nil)
-        let row: LiveProductRoom
-        if let cached = cachedProductRooms().first(where: { $0.id == roomID && $0.canOpen }) {
-            row = cached
-        } else if !roomID.hasPrefix("app:"), let session = liveMatrix,
-                  let local = await session.localPushedRoomSummary(roomID) {
-            guard stillCurrent(), !signOutInProgress, liveMatrix === session,
-                  !companyWorkspace.isWithheldTeamSpaceRoom(roomID),
-                  !companyWorkspace.isAwaitingOwnerDm(roomID),
-                  !MobileRoomTypePolicy.isHiddenFromChats(local.roomType),
-                  !retiredCaptureRoomIDs.contains(roomID),
-                  !retiredAssistantRoomIDs.contains(roomID),
-                  !TeamSpaceRoomType.isClaimed(local.roomType)
-                      || companyWorkspace.claim(roomID: roomID) != nil
-                      || companyWorkspace.conversationClaim(roomID: roomID) != nil else { return nil }
-            row = LiveProductRoom(id: roomID, kind: local.isDirect ? .people : .group, title: local.title)
-        } else {
-            return nil
-        }
+        guard let row = cachedProductRooms().first(where: { $0.id == roomID && $0.canOpen }) else { return nil }
         if row.isInvitation {
             guard await acceptInvitationAndWait(roomID, stillCurrent: stillCurrent) else { return nil }
-            let joinedRow = productRooms().first(where: { $0.id == roomID }) ?? row
-            guard stillCurrent() else { return nil }
+            guard stillCurrent(), !signOutInProgress,
+                  !companyWorkspace.isWithheldTeamSpaceRoom(roomID),
+                  !companyWorkspace.isAwaitingOwnerDm(roomID),
+                  let joinedRow = productRooms().first(where: { $0.id == roomID && $0.canOpen && !$0.isInvitation })
+            else { return nil }
             openConversation(roomID: roomID, row: joinedRow)
             return conversation?.roomID
         }
@@ -8023,8 +8004,8 @@ final class LiveAppModel {
     func sceneWillEnterForeground() {
         isSceneActive = true
         guard !signOutInProgress else { return }
-        // Reset transient renewal backoff on foreground return so sync never stays stuck offline.
-        renewalRetry = MobileSessionContinuityPolicy.RenewalRetry()
+        // Reuse the session's transient-only reset. Custody refusal must survive foregrounding.
+        liveMatrix?.onResetRenewalBackoff?()
         startSessionKeepAlive()
         if returningFromBackground, !didRefreshDomainOnForegroundEntry {
             didRefreshDomainOnForegroundEntry = true
@@ -8332,13 +8313,17 @@ final class LiveAppModel {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isRefreshingDomainOnForeground = false
-                self.foregroundRefreshTask = nil
+                // Teardown cancels and clears the slot. A later session may already own it.
+                if !Task.isCancelled {
+                    self.isRefreshingDomainOnForeground = false
+                    self.foregroundRefreshTask = nil
+                }
             }
+            guard !Task.isCancelled, account == self.accountScopeGeneration else { return }
             async let domainReads: Void = self.refreshDomainReads()
             async let companyRefresh: Void = self.refreshCompanyWorkspace()
             _ = await (domainReads, companyRefresh)
-            guard account == self.accountScopeGeneration, !self.signOutInProgress,
+            guard !Task.isCancelled, account == self.accountScopeGeneration, !self.signOutInProgress,
                   case .signedIn = self.stage else { return }
             let shouldRecoverModels: [NativeID]? = {
                 guard let startingMatrix, self.liveMatrix === startingMatrix,
@@ -8372,7 +8357,7 @@ final class LiveAppModel {
             async let shortcuts = self.refreshAppShortcuts()
             async let firstRun = self.refreshFirstRunMarker()
             _ = await (modelRecovery, pointers, shortcuts, firstRun)
-            guard account == self.accountScopeGeneration, !self.signOutInProgress,
+            guard !Task.isCancelled, account == self.accountScopeGeneration, !self.signOutInProgress,
                   case .signedIn = self.stage else { return }
             self.startPendingAssistantLifecycleResume()
         }
@@ -12404,7 +12389,7 @@ final class LiveAppModel {
             context = replacementContext
             sessionAccountDataTask?.cancel(); sessionAccountDataTask = nil
             sessionAccountDataRefreshed = nil
-            foregroundRefreshTask?.cancel(); foregroundRefreshTask = nil
+            foregroundRefreshTask?.cancel(); foregroundRefreshTask = nil; isRefreshingDomainOnForeground = false
             liveMatrix = replacement
             cancelScheduledDomainReads()
             installCaptureSession(replacement)

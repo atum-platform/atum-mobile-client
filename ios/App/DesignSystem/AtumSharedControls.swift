@@ -269,7 +269,16 @@ enum AtumCachedFormatters {
 
     private final class State: @unchecked Sendable {
         var relative = [RelativeKey: RelativeDateTimeFormatter]()
-        var relativeMedium = [String: DateFormatter]()
+        var medium = [MediumKey: DateFormatter]()
+        let localWhole = ISO8601DateFormatter()
+        let localFractional = ISO8601DateFormatter()
+        let bytes = ByteCountFormatter()
+
+        init() {
+            localFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            bytes.countStyle = .file
+            bytes.allowedUnits = [.useKB, .useMB, .useGB]
+        }
         var duration = [DurationKey: DateComponentsFormatter]()
     }
 
@@ -311,20 +320,41 @@ enum AtumCachedFormatters {
         }
     }
 
-    static func relativeMediumDate(_ date: Date, locale: Locale) -> String {
-        let key = locale.identifier
+    private struct MediumKey: Hashable {
+        let locale: Locale
+        let relative: Bool
+        let includeTime: Bool
+    }
+
+    static func mediumDate(_ date: Date, locale: Locale, relative: Bool = false,
+                           includeTime: Bool = false, timeZone: TimeZone = .current) -> String {
+        let key = MediumKey(locale: locale, relative: relative, includeTime: includeTime)
         return lock.withLock { state in
-            let formatter = state.relativeMedium[key] ?? {
+            let formatter = state.medium[key] ?? {
                 let f = DateFormatter()
                 f.locale = locale
                 f.dateStyle = .medium
-                f.timeStyle = .none
-                f.doesRelativeDateFormatting = true
-                state.relativeMedium[key] = f
+                f.timeStyle = includeTime ? .short : .none
+                f.doesRelativeDateFormatting = relative
+                state.medium[key] = f
                 return f
             }()
+            if formatter.timeZone != timeZone { formatter.timeZone = timeZone }
             return formatter.string(from: date)
         }
+    }
+
+    static func localTimestamp(_ date: Date, fractional: Bool) -> String {
+        lock.withLock { state in
+            let formatter = fractional ? state.localFractional : state.localWhole
+            let zone = TimeZone.current
+            if formatter.timeZone != zone { formatter.timeZone = zone }
+            return formatter.string(from: date)
+        }
+    }
+
+    static func fileSize(_ count: Int64) -> String {
+        lock.withLock { $0.bytes.string(fromByteCount: count) }
     }
 
     static func abbreviatedDuration(milliseconds: Int64, locale: Locale) -> String {

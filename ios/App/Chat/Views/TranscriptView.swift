@@ -399,6 +399,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
     private var currentIDs: [String] = []
     private var rowIndexByID: [String: Int] = [:]
     private var modelsByID: [String: TranscriptRowModel] = [:]
+    private var lastContentRevision: UInt64?
     private var lastRowOrderRevision: UInt64?
     private var lastKind: RoomKind?
     private var lastTitle: String?
@@ -557,10 +558,14 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         growingIDs = derived.growingIDs
         let highlights = inputs.search?.highlights ?? [:]
 
+        // SwiftUI may coalesce publications. A delta only covers its immediate predecessor.
+        let previousRevision = lastContentRevision
+        lastContentRevision = derived.contentRevision
         // O(1) incremental fast path for streaming token / in-place row updates when row order is unchanged.
         if !envChanged, hasPerformedInitialScroll,
+           let previousRevision,
            lastRowOrderRevision == derived.rowOrderRevision,
-           let baseChanged = derived.changedRowIDs,
+           let baseChanged = derived.changes(since: previousRevision),
            lastKind == inputs.store.kind, lastTitle == inputs.store.title,
            lastHighlights == highlights, lastAppBotNotices == inputs.appBotNotices,
            currentIDs.count == derived.contentRows.count, rowIndexByID.count == currentIDs.count {
@@ -1318,8 +1323,9 @@ struct TranscriptDerived: Equatable, Sendable {
     let seenSlotRowID: String?
     let botReplyRowID: String?
     let contentRows: [ChatRow]
+    var contentRevision: UInt64 = 0
     let changedRowIDs: Set<String>?
-    let rowOrderRevision: UInt64
+    var rowOrderRevision: UInt64
 
     static let empty = TranscriptDerived()
     private init() {
@@ -1367,6 +1373,12 @@ struct TranscriptDerived: Equatable, Sendable {
         } else {
             self.changedRowIDs = nil
         }
+    }
+
+    func changes(since revision: UInt64) -> Set<String>? {
+        guard let changedRowIDs else { return nil }
+        if revision == contentRevision { return [] }
+        return revision &+ 1 == contentRevision ? changedRowIDs : nil
     }
 
     func seenSlot(flat: Bool) -> String? { flat ? nil : seenSlotRowID }

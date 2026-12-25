@@ -302,7 +302,7 @@ enum StoreOutcomePresentation {
     static func date(_ timestamp: NativeTimestamp) -> Date? {
         let whole = timestamp.rawValue.replacingOccurrences(of: #"\.[0-9]+"#, with: "",
                                                             options: .regularExpression)
-        return try? Date.ISO8601FormatStyle().parse(whole)
+        return AtumISO8601.parse(whole)
     }
 }
 
