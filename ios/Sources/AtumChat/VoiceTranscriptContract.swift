@@ -476,21 +476,7 @@ public enum VoiceTranscriptPendingCopy {
             ?? key.rawValue
     }
 
-    static let tables: [String: [Key: String]] = [
-        "en": [
-            .transcriptUnavailable: "Transcript unavailable",
-        ],
-        "vi": [
-            .transcriptUnavailable: "Không có bản chép lời",
-        ],
-        "ja": [
-            .transcriptUnavailable: "文字起こしを利用できません",
-        ],
-        "zh": [
-            .transcriptUnavailable: "无法获取转写内容",
-        ],
-        "zh-Hant": [
-            .transcriptUnavailable: "無法取得逐字稿",
-        ],
-    ]
+    static let tables: [String: [Key: String]] = AtumCopyTable.load(
+        named: "VoiceTranscriptPendingCopy", bundle: AtumCopyTable.resourceBundle
+    ).byLocale()
 }

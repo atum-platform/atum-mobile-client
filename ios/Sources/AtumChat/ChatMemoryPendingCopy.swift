@@ -184,11 +184,7 @@ public enum ChatMemoryPendingCopy {
     /// Locale spellings onto the five tables (`zh_TW`, `zh-Hant-HK` → `zh-Hant`;
     /// `zh-Hans`, `zh-CN` → `zh`; `vi-VN` → `vi`).
     public static func normalized(_ locale: String) -> String {
-        let code = locale.lowercased().replacingOccurrences(of: "_", with: "-")
-        if code.hasPrefix("zh-hant") || code.hasPrefix("zh-tw") || code.hasPrefix("zh-hk") || code.hasPrefix("zh-mo") {
-            return "zh-Hant"
-        }
-        return String(code.prefix(2))
+        AtumCopyTable.normalizeLocale(locale)
     }
 
     /// One pass over `template`: `%N$@` takes argument N as text, `%N$lld`
@@ -196,48 +192,12 @@ public enum ChatMemoryPendingCopy {
     /// of the wrong kind, is left as written, so a bad call is visible rather
     /// than silently empty. Filled values are never scanned again.
     public static func format(_ template: String, arguments: [Argument]) -> String {
-        guard template.contains("%") else { return template }
-        let scalars = Array(template.unicodeScalars)
-        var output = String.UnicodeScalarView()
-        var index = 0
-        while index < scalars.count {
-            let scalar = scalars[index]
-            guard scalar == "%", index + 1 < scalars.count else {
-                output.append(scalar)
-                index += 1
-                continue
+        AtumCopyTable.formatPositional(template, arguments: arguments.map {
+            switch $0 {
+            case let .text(value): .text(value)
+            case let .number(value): .number(value)
             }
-            if scalars[index + 1] == "%" {
-                output.append("%")
-                index += 2
-                continue
-            }
-            var cursor = index + 1
-            var position = 0
-            while cursor < scalars.count, ("0"..."9").contains(scalars[cursor]), position < 1_000 {
-                position = position * 10 + Int(scalars[cursor].value - 0x30)
-                cursor += 1
-            }
-            guard cursor > index + 1, position >= 1, cursor < scalars.count, scalars[cursor] == "$" else {
-                output.append(scalar)
-                index += 1
-                continue
-            }
-            cursor += 1
-            let rest = scalars[cursor...]
-            let argument = arguments.indices.contains(position - 1) ? arguments[position - 1] : nil
-            if rest.starts(with: "@".unicodeScalars), case let .text(value)? = argument {
-                output.append(contentsOf: value.unicodeScalars)
-                index = cursor + 1
-            } else if rest.starts(with: "lld".unicodeScalars), case let .number(value)? = argument {
-                output.append(contentsOf: String(value).unicodeScalars)
-                index = cursor + 3
-            } else {
-                output.append(scalar)
-                index += 1
-            }
-        }
-        return String(output)
+        })
     }
 
     /// §12 forbidden words per locale, from the lock's audit row (§7.4).
@@ -254,19 +214,8 @@ public enum ChatMemoryPendingCopy {
 
     /// The forbidden terms `text` contains for `locale`.
     public static func forbiddenTerms(in text: String, locale: String) -> [String] {
-        let table = normalized(locale)
-        let wholeWords = table == "en" || table == "vi"
-        let folded = text.lowercased()
-        return (forbiddenTerms[table] ?? []).filter { term in
-            guard wholeWords else { return folded.contains(term) }
-            var searchRange = folded.startIndex..<folded.endIndex
-            while let found = folded.range(of: term, range: searchRange) {
-                let before = found.lowerBound == folded.startIndex ? nil : folded[folded.index(before: found.lowerBound)]
-                let after = found.upperBound == folded.endIndex ? nil : folded[found.upperBound]
-                if !(before?.isLetter ?? false) && !(after?.isLetter ?? false) { return true }
-                searchRange = found.upperBound..<folded.endIndex
-            }
-            return false
+        AtumCopyTable.matchedForbiddenTerms(in: text, locale: locale, table: forbiddenTerms) { _, code in
+            code == "en" || code == "vi"
         }
     }
 }

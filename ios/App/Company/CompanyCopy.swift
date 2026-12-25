@@ -186,14 +186,17 @@ enum CompanyPendingCopy {
         return table(locale)[name] ?? tables["en"]?[name] ?? name
     }
 
+    private static let extras = AtumCopyTable.load(
+        named: "CompanyPendingCopyExtras", bundle: AtumCopyTable.resourceBundle
+    )
+
+    private static func extra(_ key: String, locale: String, fallback: String? = nil) -> String {
+        let row = extras.entries[key]
+        return row?[locale] ?? row?["en"] ?? fallback ?? key
+    }
+
     static func openChannel(_ name: String, locale: String) -> String {
-        switch locale {
-        case "vi": return "Mở # \(name)"
-        case "ja": return "# \(name) を開く"
-        case "zh": return "打开 # \(name)"
-        case "zh-Hant": return "開啟 # \(name)"
-        default: return "Open # \(name)"
-        }
+        AtumCopyTable.formatPositional(extra("openChannel", locale: locale), arguments: [.text(name)])
     }
 
     static func memberCount(_ count: Int, locale: String) -> String {
@@ -207,38 +210,15 @@ enum CompanyPendingCopy {
     }
 
     static func channelState(_ state: String, locale: String) -> String {
-        let values: [String: [String: String]] = [
-            "en": ["ready": "Ready", "not_provisioned": "Preparing", "provisioning": "Preparing",
-                   "reconciling": "Updating", "failed": "Needs attention", "archived": "Archived"],
-            "vi": ["ready": "Sẵn sàng", "not_provisioned": "Đang chuẩn bị", "provisioning": "Đang chuẩn bị",
-                   "reconciling": "Đang cập nhật", "failed": "Cần xử lý", "archived": "Đã lưu trữ"],
-            "ja": ["ready": "準備完了", "not_provisioned": "準備中", "provisioning": "準備中",
-                   "reconciling": "更新中", "failed": "対応が必要", "archived": "アーカイブ済み"],
-            "zh": ["ready": "已就绪", "not_provisioned": "准备中", "provisioning": "准备中",
-                   "reconciling": "更新中", "failed": "需要处理", "archived": "已归档"],
-            "zh-Hant": ["ready": "已就緒", "not_provisioned": "準備中", "provisioning": "準備中",
-                        "reconciling": "更新中", "failed": "需要處理", "archived": "已封存"],
-        ]
-        return values[locale]?[state] ?? values["en"]?[state] ?? "Preparing"
+        extra("channelState." + state, locale: locale, fallback: "Preparing")
     }
 
     static func leaveTitle(company: String, locale: String) -> String {
-        switch locale {
-        case "vi": return "Rời công ty \(company)?"
-        case "ja": return "\(company) を退出しますか？"
-        case "zh": return "离开 \(company)？"
-        case "zh-Hant": return "離開 \(company)？"
-        default: return "Leave \(company)?"
-        }
+        AtumCopyTable.formatPositional(extra("leaveTitle", locale: locale), arguments: [.text(company)])
     }
 
     static func joinInvitation(inviter: String, company: String, locale: String) -> String {
-        switch locale {
-        case "vi": return "\(inviter) mời bạn vào công ty \(company)"
-        case "ja": return "\(inviter) さんが \(company) に招待しました"
-        case "zh": return "\(inviter) 邀请你加入 \(company)"
-        case "zh-Hant": return "\(inviter) 邀請你加入 \(company)"
-        default: return "\(inviter) invited you to \(company)"
-        }
+        AtumCopyTable.formatPositional(extra("joinInvitation", locale: locale),
+                                       arguments: [.text(inviter), .text(company)])
     }
 }

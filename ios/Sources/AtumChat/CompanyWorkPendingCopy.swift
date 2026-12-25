@@ -213,48 +213,24 @@ public enum CompanyWorkPendingCopy {
 
     /// en, vi, ja, zh or zh-Hant from any spelling of the app language.
     public static func normalized(_ locale: String) -> String {
-        let code = locale.lowercased().replacingOccurrences(of: "_", with: "-")
-        if code.hasPrefix("zh-hant") || code.hasPrefix("zh-tw") || code.hasPrefix("zh-hk") { return "zh-Hant" }
-        return String(code.prefix(2))
+        AtumCopyTable.normalizeLocale(locale)
     }
 
     /// Single-pass positional formatting: the template is read once, left to right.
     /// `%N$@` and `%N$lld` take argument N; an argument's own text is copied as is and
     /// never scanned again. A token without an argument, or any other `%`, stays verbatim.
     public static func format(_ template: String, arguments: [Argument]) -> String {
-        guard !arguments.isEmpty, template.contains("%") else { return template }
-        let scalars = Array(template.unicodeScalars)
-        var result = String.UnicodeScalarView()
-        var index = 0
-        while index < scalars.count {
-            if scalars[index] == "%", case let (position, length)? = token(in: scalars, at: index),
-               arguments.indices.contains(position - 1) {
-                result.append(contentsOf: arguments[position - 1].word.unicodeScalars)
-                index += length
-                continue
-            }
-            result.append(scalars[index])
-            index += 1
-        }
-        return String(result)
-    }
-
-    /// `%N$@` or `%N$lld` at `start`: the 1-based position and the token's length.
-    private static func token(in scalars: [Unicode.Scalar], at start: Int) -> (Int, Int)? {
-        var cursor = start + 1
-        var position = 0
-        while cursor < scalars.count, (48...57).contains(scalars[cursor].value), position < 100 {
-            position = position * 10 + Int(scalars[cursor].value - 48)
-            cursor += 1
-        }
-        guard position > 0, cursor < scalars.count, scalars[cursor] == "$" else { return nil }
-        cursor += 1
-        if cursor < scalars.count, scalars[cursor] == "@" { return (position, cursor + 1 - start) }
-        let lld: [Unicode.Scalar] = ["l", "l", "d"]
-        if cursor + 3 <= scalars.count, Array(scalars[cursor..<cursor + 3]) == lld {
-            return (position, cursor + 3 - start)
-        }
-        return nil
+        AtumCopyTable.formatPositional(
+            template,
+            arguments: arguments.map {
+                switch $0 {
+                case let .text(value): .text(value)
+                case let .number(value): .number(value)
+                }
+            },
+            unescapePercent: false,
+            strictKind: false
+        )
     }
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(

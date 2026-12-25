@@ -122,29 +122,9 @@ public enum AppleSourcesPendingCopy {
     /// remindersFullAccessUsage, contactsUsage}`), projected into
     /// `ios/App/InfoPlist.xcstrings` by `scripts/generate-info-plist-localization.py`
     /// and mirrored here so a test can hold the two tables together.
-    public static let purposeStrings: [String: [String: String]] = [
-        "NSCalendarsFullAccessUsageDescription": [
-            "en": "Atum lets your assistant check your calendar and add events only when you ask from this iPhone.",
-            "vi": "Atum cho phép trợ lý xem lịch và thêm sự kiện chỉ khi bạn nhờ từ iPhone này.",
-            "ja": "この iPhone から頼んだときだけ、Atum のアシスタントがカレンダーを確認し、予定を追加できるようにします。",
-            "zh": "仅当你在这台 iPhone 上提问时，Atum 才允许助手查看你的日历并添加日程。",
-            "zh-Hant": "僅當你在這台 iPhone 上提問時，Atum 才允許助理查看你的行事曆並新增活動。",
-        ],
-        "NSRemindersFullAccessUsageDescription": [
-            "en": "Atum lets your assistant check, add, and complete reminders only when you ask from this iPhone.",
-            "vi": "Atum cho phép trợ lý xem, thêm và đánh dấu xong lời nhắc chỉ khi bạn nhờ từ iPhone này.",
-            "ja": "この iPhone から頼んだときだけ、Atum のアシスタントがリマインダーを確認・追加・完了できるようにします。",
-            "zh": "仅当你在这台 iPhone 上提问时，Atum 才允许助手查看、添加和完成提醒事项。",
-            "zh-Hant": "僅當你在這台 iPhone 上提問時，Atum 才允許助理查看、新增和完成提醒事項。",
-        ],
-        "NSContactsUsageDescription": [
-            "en": "Atum lets your assistant look up a person’s phone number or email in your contacts only when you ask from this iPhone.",
-            "vi": "Atum cho phép trợ lý tìm số điện thoại hoặc email của một người trong Danh bạ chỉ khi bạn nhờ từ iPhone này.",
-            "ja": "この iPhone から頼んだときだけ、Atum のアシスタントが連絡先から相手の電話番号やメールアドレスを探せるようにします。",
-            "zh": "仅当你在这台 iPhone 上提问时，Atum 才允许助手在通讯录中查找对方的电话号码或电子邮件。",
-            "zh-Hant": "僅當你在這台 iPhone 上提問時，Atum 才允許助理在聯絡人中查找對方的電話號碼或電子郵件。",
-        ],
-    ]
+    public static let purposeStrings: [String: [String: String]] = AtumCopyTable.load(
+        named: "AppleSourcesPurposeStrings", bundle: AtumCopyTable.resourceBundle
+    ).entries
 
     /// The pending value in `locale` (any spelling; English for a locale
     /// without a table).

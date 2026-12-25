@@ -143,4 +143,106 @@ public struct AtumCopyTable: Sendable, Equatable {
         }
         return result
     }
+
+    /// Positional argument for single-pass `%N$@` / `%N$lld` template formatting.
+    public enum PositionalArgument: Equatable, Hashable, Sendable {
+        case text(String)
+        case number(Int64)
+
+        var word: String {
+            switch self {
+            case let .text(value): value
+            case let .number(value): String(value)
+            }
+        }
+    }
+
+    /// Single-pass positional formatter: `%N$@` fills text, `%N$lld` fills Int64,
+    /// and (when `unescapePercent` is true) `%%` emits `%`. Filled values are
+    /// never re-scanned as format tokens; missing or wrong-kind tokens stay intact.
+    public static func formatPositional(_ template: String,
+                                        arguments: [PositionalArgument],
+                                        unescapePercent: Bool = true,
+                                        strictKind: Bool = true) -> String {
+        guard (unescapePercent || !arguments.isEmpty), template.contains("%") else { return template }
+        let scalars = Array(template.unicodeScalars)
+        let maxPosition = strictKind ? 1_000 : 100
+        var output = String.UnicodeScalarView()
+        var index = 0
+        while index < scalars.count {
+            let scalar = scalars[index]
+            guard scalar == "%", index + 1 < scalars.count else {
+                output.append(scalar)
+                index += 1
+                continue
+            }
+            if unescapePercent, scalars[index + 1] == "%" {
+                output.append("%")
+                index += 2
+                continue
+            }
+            var cursor = index + 1
+            var position = 0
+            while cursor < scalars.count, ("0"..."9").contains(scalars[cursor]), position < maxPosition {
+                position = position * 10 + Int(scalars[cursor].value - 0x30)
+                cursor += 1
+            }
+            guard cursor > index + 1, position >= 1, cursor < scalars.count, scalars[cursor] == "$" else {
+                output.append(scalar)
+                index += 1
+                continue
+            }
+            cursor += 1
+            let rest = scalars[cursor...]
+            let argument = arguments.indices.contains(position - 1) ? arguments[position - 1] : nil
+            if rest.starts(with: "@".unicodeScalars) {
+                if case let .text(value)? = argument {
+                    output.append(contentsOf: value.unicodeScalars)
+                    index = cursor + 1
+                } else if !strictKind, let argument {
+                    output.append(contentsOf: argument.word.unicodeScalars)
+                    index = cursor + 1
+                } else {
+                    output.append(scalar)
+                    index += 1
+                }
+            } else if rest.starts(with: "lld".unicodeScalars) {
+                if case let .number(value)? = argument {
+                    output.append(contentsOf: String(value).unicodeScalars)
+                    index = cursor + 3
+                } else if !strictKind, let argument {
+                    output.append(contentsOf: argument.word.unicodeScalars)
+                    index = cursor + 3
+                } else {
+                    output.append(scalar)
+                    index += 1
+                }
+            } else {
+                output.append(scalar)
+                index += 1
+            }
+        }
+        return String(output)
+    }
+
+    /// Returns terms from `table[normalizeLocale(locale)]` present in `text`,
+    /// using letter-boundary whole-word matching whenever `wholeWord` returns true.
+    public static func matchedForbiddenTerms(in text: String,
+                                             locale: String,
+                                             table: [String: [String]],
+                                             wholeWord: (_ term: String, _ normalizedLocale: String) -> Bool) -> [String] {
+        let code = normalizeLocale(locale)
+        let folded = text.lowercased()
+        return (table[code] ?? []).filter { term in
+            guard wholeWord(term, code) else { return folded.contains(term) }
+            var searchRange = folded.startIndex..<folded.endIndex
+            while let found = folded.range(of: term, range: searchRange) {
+                let before = found.lowerBound == folded.startIndex ? nil : folded[folded.index(before: found.lowerBound)]
+                let after = found.upperBound == folded.endIndex ? nil : folded[found.upperBound]
+                if !(before?.isLetter ?? false) && !(after?.isLetter ?? false) { return true }
+                searchRange = found.upperBound..<folded.endIndex
+            }
+            return false
+        }
+    }
 }

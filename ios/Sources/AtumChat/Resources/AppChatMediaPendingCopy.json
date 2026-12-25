@@ -1,0 +1,16 @@
+{
+  "readsTextAndPhotos": {
+    "en": "This app can only read text and photos.",
+    "vi": "Ứng dụng này chỉ đọc được tin nhắn văn bản và ảnh.",
+    "ja": "このアプリはテキストと写真のみ読み取れます。",
+    "zh": "此应用仅支持阅读文字和照片。",
+    "zh-Hant": "此應用程式僅支援閱讀文字與照片。"
+  },
+  "readsTextOnly": {
+    "en": "This app can only read text messages.",
+    "vi": "Ứng dụng này chỉ đọc được tin nhắn văn bản.",
+    "ja": "このアプリはテキストメッセージのみ読み取れます。",
+    "zh": "此应用仅支持阅读文字消息。",
+    "zh-Hant": "此應用程式僅支援閱讀文字訊息。"
+  }
+}

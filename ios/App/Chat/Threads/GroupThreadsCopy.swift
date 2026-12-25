@@ -1,3 +1,4 @@
+import AtumChat
 import AtumDesign
 import AtumNativeAPI
 import Foundation
@@ -60,13 +61,7 @@ struct GroupThreadsCopy {
 // pinned design export yet; `GroupThreadsCopy` reads the export first, so the next
 // repin replaces it with no wording change. Never hand-edit a value.
 enum GroupThreadsPendingCopy {
-    static let tables: [String: [String: String]] = [
-        "src.matrix.thread-copy.copy.allThreads": [
-            "en": "All threads",
-            "vi": "Tất cả chuỗi thảo luận",
-            "ja": "すべてのスレッド",
-            "zh": "所有讨论串",
-            "zh-Hant": "所有討論串",
-        ],
-    ]
+    static let tables: [String: [String: String]] = AtumCopyTable.load(
+        named: "GroupThreadsPendingCopy", bundle: AtumCopyTable.resourceBundle
+    ).entries
 }

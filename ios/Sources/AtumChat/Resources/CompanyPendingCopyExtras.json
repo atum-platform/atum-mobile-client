@@ -1,0 +1,65 @@
+{
+  "channelState.ready": {
+    "en": "Ready",
+    "vi": "Sẵn sàng",
+    "ja": "準備完了",
+    "zh": "已就绪",
+    "zh-Hant": "已就緒"
+  },
+  "channelState.not_provisioned": {
+    "en": "Preparing",
+    "vi": "Đang chuẩn bị",
+    "ja": "準備中",
+    "zh": "准备中",
+    "zh-Hant": "準備中"
+  },
+  "channelState.provisioning": {
+    "en": "Preparing",
+    "vi": "Đang chuẩn bị",
+    "ja": "準備中",
+    "zh": "准备中",
+    "zh-Hant": "準備中"
+  },
+  "channelState.reconciling": {
+    "en": "Updating",
+    "vi": "Đang cập nhật",
+    "ja": "更新中",
+    "zh": "更新中",
+    "zh-Hant": "更新中"
+  },
+  "channelState.failed": {
+    "en": "Needs attention",
+    "vi": "Cần xử lý",
+    "ja": "対応が必要",
+    "zh": "需要处理",
+    "zh-Hant": "需要處理"
+  },
+  "channelState.archived": {
+    "en": "Archived",
+    "vi": "Đã lưu trữ",
+    "ja": "アーカイブ済み",
+    "zh": "已归档",
+    "zh-Hant": "已封存"
+  },
+  "openChannel": {
+    "en": "Open # %1$@",
+    "vi": "Mở # %1$@",
+    "ja": "# %1$@ を開く",
+    "zh": "打开 # %1$@",
+    "zh-Hant": "開啟 # %1$@"
+  },
+  "leaveTitle": {
+    "en": "Leave %1$@?",
+    "vi": "Rời công ty %1$@?",
+    "ja": "%1$@ を退出しますか？",
+    "zh": "离开 %1$@？",
+    "zh-Hant": "離開 %1$@？"
+  },
+  "joinInvitation": {
+    "en": "%1$@ invited you to %2$@",
+    "vi": "%1$@ mời bạn vào công ty %2$@",
+    "ja": "%1$@ さんが %2$@ に招待しました",
+    "zh": "%1$@ 邀请你加入 %2$@",
+    "zh-Hant": "%1$@ 邀請你加入 %2$@"
+  }
+}

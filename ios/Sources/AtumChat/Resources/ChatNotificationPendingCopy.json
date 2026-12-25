@@ -1,0 +1,72 @@
+{
+  "shared.matrix-notification-copy.copy.notifications": {
+    "en": "Notifications",
+    "vi": "Thông báo",
+    "ja": "通知",
+    "zh": "通知",
+    "zh-Hant": "通知"
+  },
+  "shared.matrix-notification-copy.copy.failed": {
+    "en": "Could not save notification settings. Try again.",
+    "vi": "Không lưu được cài đặt thông báo. Hãy thử lại.",
+    "ja": "通知設定を保存できませんでした。もう一度お試しください。",
+    "zh": "无法保存通知设置，请重试。",
+    "zh-Hant": "無法儲存通知設定，請再試一次。"
+  },
+  "shared.matrix-notification-copy.copy.encryptedMentionsHelp": {
+    "en": "Mentions may be missed in encrypted chats",
+    "vi": "Có thể bỏ sót lượt nhắc đến trong cuộc trò chuyện mã hóa",
+    "ja": "暗号化されたチャットではメンションが届かないことがあります",
+    "zh": "加密聊天中的提及可能无法通知",
+    "zh-Hant": "加密聊天室中的提及可能無法通知"
+  },
+  "shared.matrix-notification-copy.copy.roomModes.inherit": {
+    "en": "Restore default",
+    "vi": "Khôi phục mặc định",
+    "ja": "既定に戻す",
+    "zh": "恢复默认",
+    "zh-Hant": "恢復預設"
+  },
+  "shared.matrix-notification-copy.copy.roomModes.all": {
+    "en": "All",
+    "vi": "Tất cả",
+    "ja": "すべて",
+    "zh": "全部",
+    "zh-Hant": "全部"
+  },
+  "shared.matrix-notification-copy.copy.roomModes.mentions": {
+    "en": "Mentions & keywords",
+    "vi": "Nhắc đến và từ khóa",
+    "ja": "メンションとキーワード",
+    "zh": "提及和关键词",
+    "zh-Hant": "提及與關鍵字"
+  },
+  "shared.matrix-notification-copy.copy.roomModes.nothing": {
+    "en": "Off",
+    "vi": "Tắt",
+    "ja": "オフ",
+    "zh": "关闭",
+    "zh-Hant": "關閉"
+  },
+  "shared.matrix-notification-copy.copy.roomModeHelp.all": {
+    "en": "Every new message",
+    "vi": "Mọi tin nhắn mới",
+    "ja": "すべての新着メッセージ",
+    "zh": "每条新消息",
+    "zh-Hant": "每則新訊息"
+  },
+  "shared.matrix-notification-copy.copy.roomModeHelp.mentions": {
+    "en": "Mentions and your keywords",
+    "vi": "Lượt nhắc đến và từ khóa của bạn",
+    "ja": "メンションと登録済みのキーワード",
+    "zh": "提及和你设置的关键词",
+    "zh-Hant": "提及和你設定的關鍵字"
+  },
+  "shared.matrix-notification-copy.copy.roomModeHelp.nothing": {
+    "en": "Silence this chat",
+    "vi": "Tắt thông báo cuộc trò chuyện này",
+    "ja": "このチャットの通知を停止",
+    "zh": "关闭此聊天的通知",
+    "zh-Hant": "關閉此聊天室的通知"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "showMore": {
+    "en": "Show more",
+    "vi": "Xem thêm",
+    "ja": "もっと見る",
+    "zh": "展开",
+    "zh-Hant": "展開"
+  },
+  "showLess": {
+    "en": "Show less",
+    "vi": "Thu gọn",
+    "ja": "折りたたむ",
+    "zh": "收起",
+    "zh-Hant": "收合"
+  }
+}

@@ -60,9 +60,7 @@ public enum PhoneApprovalPendingCopy {
 
     /// en, vi, ja, zh or zh-Hant from any spelling of the app language.
     public static func normalized(_ locale: String) -> String {
-        let code = locale.lowercased().replacingOccurrences(of: "_", with: "-")
-        if code.hasPrefix("zh-hant") || code.hasPrefix("zh-tw") || code.hasPrefix("zh-hk") { return "zh-Hant" }
-        return String(code.prefix(2))
+        AtumCopyTable.normalizeLocale(locale)
     }
 
     /// `NSFaceIDUsageDescription` (UX §3.7), projected into
