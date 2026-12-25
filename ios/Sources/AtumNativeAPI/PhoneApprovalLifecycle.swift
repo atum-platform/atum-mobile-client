@@ -71,8 +71,7 @@ public struct SecureEnclavePhoneKeyVault: PhoneApprovalKeyVault {
         let prefix = Data(PhoneKeyNamespace.ownerPrefix(owner).utf8)
         guard let found = Self.tags(prefix: prefix) else { return false }
         for tag in found {
-            SecItemDelete([kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: tag,
-                           kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom] as CFDictionary)
+            AtumKeychainStore.delete(AtumKeychainStore.ecKeyQuery(tag: tag))
         }
         return Self.tags(prefix: prefix)?.isEmpty == true
     }
@@ -81,16 +80,7 @@ public struct SecureEnclavePhoneKeyVault: PhoneApprovalKeyVault {
     private static func tags(prefix: Data) -> [Data]? {
         let context = LAContext()
         context.interactionNotAllowed = true
-        let query: [String: Any] = [kSecClass as String: kSecClassKey,
-                                    kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-                                    kSecReturnAttributes as String: true,
-                                    kSecMatchLimit as String: kSecMatchLimitAll,
-                                    kSecUseAuthenticationContext as String: context]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return [] }
-        guard status == errSecSuccess, let items = result as? [[String: Any]] else { return nil }
-        return items.compactMap { $0[kSecAttrApplicationTag as String] as? Data }.filter { $0.starts(with: prefix) }
+        return AtumKeychainStore.listECKeyTags(prefix: prefix, authenticationContext: context)
     }
 }
 

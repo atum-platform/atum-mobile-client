@@ -1,6 +1,5 @@
 import XCTest
 import AtumDesign
-import AtumPrototype
 
 final class PrototypeCatalogTests: XCTestCase {
     func testEveryReachableStringResolvesUsingPinnedSourceInEveryLocale() throws {

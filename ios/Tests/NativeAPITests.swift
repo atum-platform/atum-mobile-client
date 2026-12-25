@@ -1,7 +1,6 @@
 import XCTest
 import Foundation
 import AtumNativeAPI
-import AtumPrototype
 
 final class NativeAPITests: XCTestCase {
     private func fixtures() throws -> NativeAPIFixtures { try NativeAPIFixtures() }

@@ -1,4 +1,5 @@
 #if DEBUG
+@testable import AtumNativeAPI
 import Foundation
 import CryptoKit
 import Security

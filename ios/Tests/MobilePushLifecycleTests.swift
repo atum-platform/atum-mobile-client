@@ -1,7 +1,6 @@
 import XCTest
 import Foundation
 import AtumNativeAPI
-import AtumPrototype
 
 /// S3 push hardening: the pusher must not outlive its session, a token
 /// rotation must set the new pusher before deleting the old one, and the APNs

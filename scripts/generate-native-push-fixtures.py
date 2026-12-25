@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 shared = runpy.run_path(str(ROOT / "scripts/generate-native-api-fixtures.py"))
 MESSAGES = frozenset({"pusher.set.request", "pusher.delete.request", "apns.payload"})
-OUTPUT = ROOT / "ios/Sources/AtumPrototype/Fixtures/provider-push-v1"
+OUTPUT = ROOT / "ios/Tests/Fixtures/provider-push-v1"
 
 
 def generate():

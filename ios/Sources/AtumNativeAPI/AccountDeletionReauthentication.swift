@@ -76,33 +76,21 @@ public struct AccountDeletionReceiptKeychain: Sendable {
     public init() {}
 
     private var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: Self.service,
-         kSecAttrAccount as String: Self.account,
-         kSecAttrSynchronizable as String: false]
+        AtumKeychainStore.genericPasswordQuery(service: Self.service, account: Self.account, synchronizable: false)
     }
 
     public func save(_ receipt: AccountDeletionReceipt) throws {
         let data = try JSONEncoder().encode(receipt)
-        let update = SecItemUpdate(query as CFDictionary,
-                                   [kSecValueData as String: data] as CFDictionary)
-        if update == errSecSuccess { return }
-        guard update == errSecItemNotFound else { throw AccountDeletionReceiptKeychainFailure(status: update) }
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(add as CFDictionary, nil)
+        let status = AtumKeychainStore.upsertGenericPassword(
+            query: query, data: data, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        )
         guard status == errSecSuccess else { throw AccountDeletionReceiptKeychainFailure(status: status) }
     }
 
     /// Nil when there is none or it can't be read (never throws: a damaged
     /// item must not stop the welcome screen).
     public func load() -> AccountDeletionReceipt? {
-        var read = query
-        read[kSecMatchLimit as String] = kSecMatchLimitOne
-        read[kSecReturnData as String] = true
-        var value: CFTypeRef?
-        guard SecItemCopyMatching(read as CFDictionary, &value) == errSecSuccess, let data = value as? Data,
+        guard let data = AtumKeychainStore.loadGenericPasswordData(query: query),
               data.count <= 4_096,
               let stored = try? JSONDecoder().decode(StoredReceipt.self, from: data) else { return nil }
         return AccountDeletionReceipt(requestID: stored.requestID, statusToken: stored.statusToken,
@@ -110,7 +98,7 @@ public struct AccountDeletionReceiptKeychain: Sendable {
     }
 
     public func remove() {
-        SecItemDelete(query as CFDictionary)
+        AtumKeychainStore.delete(query)
     }
 
     /// Re-validates on read: a tampered item is no receipt.
@@ -152,24 +140,15 @@ public struct AccountDeletionPendingKeychain: AccountDeletionPendingCustody {
     }
 
     private func query(slot: String?) -> [String: Any] {
-        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: Self.service,
-                                    kSecAttrSynchronizable as String: false]
-        if let slot { query[kSecAttrAccount as String] = slot }
-        return query
+        AtumKeychainStore.genericPasswordQuery(service: Self.service, account: slot, synchronizable: false)
     }
 
     public func save(_ request: AccountDeletionPendingRequest) throws {
         let data = try Self.encode(request)
-        let query = query(slot: Self.slot(for: request))
-        let update = SecItemUpdate(query as CFDictionary,
-                                   [kSecValueData as String: data] as CFDictionary)
-        if update == errSecSuccess { return }
-        guard update == errSecItemNotFound else { throw AccountDeletionReceiptKeychainFailure(status: update) }
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(add as CFDictionary, nil)
+        let status = AtumKeychainStore.upsertGenericPassword(
+            query: query(slot: Self.slot(for: request)), data: data,
+            accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        )
         guard status == errSecSuccess else { throw AccountDeletionReceiptKeychainFailure(status: status) }
     }
 
@@ -181,29 +160,16 @@ public struct AccountDeletionPendingKeychain: AccountDeletionPendingCustody {
     /// item written by an earlier build used a single shared slot).
     public func remove(_ request: AccountDeletionPendingRequest) {
         for slot in slots() where read(slot)?.isSameRequest(as: request) == true {
-            SecItemDelete(query(slot: slot) as CFDictionary)
+            AtumKeychainStore.delete(query(slot: slot))
         }
     }
 
     private func slots() -> [String] {
-        var list = query(slot: nil)
-        list[kSecMatchLimit as String] = kSecMatchLimitAll
-        list[kSecReturnAttributes as String] = true
-        var value: CFTypeRef?
-        guard SecItemCopyMatching(list as CFDictionary, &value) == errSecSuccess,
-              let items = value as? [[String: Any]] else { return [] }
-        return Array(items.compactMap { $0[kSecAttrAccount as String] as? String }.prefix(Self.maximumRecords))
+        AtumKeychainStore.listGenericPasswordAccounts(query: query(slot: nil), maximum: Self.maximumRecords)
     }
 
     private func read(_ slot: String) -> AccountDeletionPendingRequest? {
-        var read = query(slot: slot)
-        read[kSecMatchLimit as String] = kSecMatchLimitOne
-        read[kSecReturnData as String] = true
-        var value: CFTypeRef?
-        guard SecItemCopyMatching(read as CFDictionary, &value) == errSecSuccess, let data = value as? Data else {
-            return nil
-        }
-        return Self.decode(data)
+        AtumKeychainStore.loadGenericPasswordData(query: query(slot: slot)).flatMap(Self.decode)
     }
 
     static func newestFirst(_ requests: [AccountDeletionPendingRequest]) -> [AccountDeletionPendingRequest] {

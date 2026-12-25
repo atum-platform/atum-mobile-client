@@ -6,7 +6,7 @@ import XCTest
 final class ChatBlipRosterTests: XCTestCase {
     func testNativeListDiffTouchesOnlyTheCarriedRoom() throws {
         var ids = ["a", "b", "c"]
-        let touched = try RoomListController<String>.apply([
+        let touched = try RoomListDiff.apply([
             .set(index: 1, roomID: "b"), .remove(index: 2)
         ], to: &ids)
         XCTAssertEqual(ids, ["a", "b"])
@@ -34,7 +34,7 @@ final class ChatBlipRosterTests: XCTestCase {
         var display = nativeWindow
         var removed = Set<String>()
         for updates: [RoomListDiff] in [[.reset([])], [.append(["b"])], [.set(index: 0, roomID: "c")]] {
-            _ = try RoomListController<String>.apply(updates, to: &nativeWindow)
+            _ = try RoomListDiff.apply(updates, to: &nativeWindow)
             display = JoinedRoomRoster.merging(current: nativeWindow, previous: display, id: { $0 },
                                                removed: removed.contains)
             XCTAssertTrue(display.contains("a"))

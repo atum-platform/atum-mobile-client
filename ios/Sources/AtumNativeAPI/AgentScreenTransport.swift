@@ -160,26 +160,13 @@ struct AgentScreenWebSocketTransport: AgentScreenTransport {
     static func timeMillis() -> UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
 }
 
-private final class AgentScreenNoRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
 private struct AgentScreenSocket: AgentScreenRFBWire {
     private static let endpoint = URL(string: "wss://devices.atumplatform.com/v1/display")!
 
     let task: URLSessionWebSocketTask
-    private let session: URLSession
 
     init(maxMessageSize: Int) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        configuration.urlCredentialStorage = nil
-        session = URLSession(configuration: configuration, delegate: AgentScreenNoRedirects(), delegateQueue: nil)
-        task = session.webSocketTask(with: Self.endpoint)
+        task = AtumHTTPTransport.sharedSession().webSocketTask(with: Self.endpoint)
         task.maximumMessageSize = maxMessageSize
         task.resume()
     }
@@ -218,7 +205,6 @@ private struct AgentScreenSocket: AgentScreenRFBWire {
         let abnormal = URLSessionWebSocketTask.CloseCode(rawValue: 4001) ?? .goingAway
         let code = clean ? .normalClosure : abnormal
         task.cancel(with: code, reason: nil)
-        session.finishTasksAndInvalidate()
     }
 
     func failure(_ error: Error) -> Error {

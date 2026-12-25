@@ -1,7 +1,6 @@
 import XCTest
 import Foundation
 @testable import AtumNativeAPI
-import AtumPrototype
 
 /// REL-DEL: the live flow's tolerant readers and state machine, over the
 /// frozen `atum.account-deletion/1` fixtures the strict decoders also pin.

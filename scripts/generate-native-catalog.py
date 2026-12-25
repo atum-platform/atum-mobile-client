@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs/design/screen-catalog.json"
 VENDOR = ROOT / "ios/Vendor/AtumDesign"
-OUTPUT = ROOT / "ios/Sources/AtumPrototype/Fixtures/native-catalog.json"
+OUTPUT = ROOT / "ios/Tests/Fixtures/native-catalog.json"
 POLICY = ROOT / "scripts/design-ship-policy.json"
 
 

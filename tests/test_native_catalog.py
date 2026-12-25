@@ -143,7 +143,7 @@ class NativeCatalogShipPolicyTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(root / "scripts/generate-native-catalog.py"), "--check"],
                                 cwd=root, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("blocked-payout", (root / "ios/Sources/AtumPrototype/Fixtures/native-catalog.json").read_text())
+        self.assertNotIn("blocked-payout", (root / "ios/Tests/Fixtures/native-catalog.json").read_text())
 
 
 if __name__ == "__main__":

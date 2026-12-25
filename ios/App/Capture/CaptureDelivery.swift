@@ -642,15 +642,24 @@ final class CaptureDelivery {
                           consentRevision() == rev else {
                         throw Failure.admission
                     }
-                    let request = try matrix.captureHomeserverRequest(path: "/_matrix/media/v3/upload", timeout: 180)
-                    guard isCurrent(), consentRevision() == rev else { throw Failure.admission }
-                    let url = try await Self.uploadMedia(
-                        bytes,
-                        request: request,
-                        recordingID: recordingID,
-                        attemptID: attemptID,
-                        onProgress: onProgress
-                    )
+                    let watcher = onProgress.map { handler in
+                        CaptureUploadProgressWatcher(
+                            recordingID: recordingID,
+                            attemptID: attemptID,
+                            fallbackTotal: Int64(bytes.count),
+                            onProgress: handler
+                        )
+                    }
+                    let url: String
+                    do {
+                        url = try await matrix.runtime.client.uploadMedia(
+                            mimeType: "application/octet-stream",
+                            data: bytes,
+                            progressWatcher: watcher
+                        )
+                    } catch {
+                        throw Self.mapMediaUploadError(error)
+                    }
                     guard VoiceNoteEncryptedAttachment.isLocalMedia(url, userID: owner.account.userID) else {
                         throw Failure.invalidUpload
                     }
@@ -1798,64 +1807,54 @@ final class CaptureDelivery {
         onUploadProgressChanged?(nil, nil)
     }
 
-    // The SDK's Swift error omits a typed HTTP status for non-Matrix responses,
-    // including a reverse proxy's 413. Keep the response status at this boundary.
-    static func uploadMedia(
-        _ bytes: Data,
-        request: URLRequest,
-        transport: (@MainActor (URLRequest) async throws -> (Data, Int))? = nil
-    ) async throws -> String {
-        try await uploadMedia(
-            bytes,
-            request: request,
-            recordingID: UUID(),
-            attemptID: UUID(),
-            onProgress: nil,
-            transport: transport
-        )
-    }
-
-    static func uploadMedia(
-        _ bytes: Data,
-        request: URLRequest,
-        recordingID: UUID,
-        attemptID: UUID,
-        onProgress: (@MainActor @Sendable (UploadTransferProgress) -> Void)?,
-        transport: (@MainActor (URLRequest) async throws -> (Data, Int))? = nil
-    ) async throws -> String {
-        var request = request
-        request.httpMethod = "POST"
-        request.httpBody = bytes
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        let totalExpected = Int64(bytes.count)
-        let rawProgress: (@Sendable (Int64, Int64) -> Void)? = onProgress.map { handler in
-            { @Sendable sent, expected in
-                let progress = UploadTransferProgress(
-                    recordingID: recordingID,
-                    attemptID: attemptID,
-                    bytesSent: sent,
-                    totalBytes: expected > 0 ? expected : totalExpected
-                )
-                Task { @MainActor in handler(progress) }
+    /// Maps `MatrixRustSDK` `uploadMedia` errors into `CaptureDelivery.Failure`,
+    /// preserving `mediaTooLarge` holding for both Matrix `M_TOO_LARGE` and
+    /// reverse-proxy HTTP 413 responses when the server limit shrinks mid-upload.
+    static func mapMediaUploadError(_ error: Error) -> Error {
+        if let clientError = error as? ClientError {
+            switch clientError {
+            case .MatrixApi(kind: .tooLarge, _, _, _):
+                return Failure.mediaTooLarge
+            case let .MatrixApi(_, code, msg, _):
+                if code == "M_TOO_LARGE" || msg.contains("413") { return Failure.mediaTooLarge }
+            case let .Generic(msg, details):
+                let text = [msg, details].compactMap { $0 }.joined(separator: " ")
+                if text.contains("413") || text.contains("M_TOO_LARGE") || text.localizedCaseInsensitiveContains("Payload Too Large") {
+                    return Failure.mediaTooLarge
+                }
+            case .ContentScanner:
+                break
             }
         }
-        let (data, status): (Data, Int)
-        if let transport {
-            (data, status) = try await transport(request)
-        } else {
-            (data, status) = try await CaptureIntakeClient.perform(
-                request,
-                resourceTimeout: 300,
-                onProgress: rawProgress
-            )
-        }
-        do {
-            return try VoiceNoteEncryptedAttachment.decodeUploadResponse(data, status: status)
-        } catch VoiceNoteMediaUploadError.mediaTooLarge {
-            throw Failure.mediaTooLarge
-        } catch VoiceNoteMediaUploadError.invalidUpload {
-            throw Failure.invalidUpload
-        }
+        return error
+    }
+}
+
+private final class CaptureUploadProgressWatcher: ProgressWatcher, @unchecked Sendable {
+    private let recordingID: UUID
+    private let attemptID: UUID
+    private let fallbackTotal: Int64
+    private let onProgress: @MainActor @Sendable (UploadTransferProgress) -> Void
+
+    init(recordingID: UUID, attemptID: UUID, fallbackTotal: Int64,
+         onProgress: @escaping @MainActor @Sendable (UploadTransferProgress) -> Void) {
+        self.recordingID = recordingID
+        self.attemptID = attemptID
+        self.fallbackTotal = fallbackTotal
+        self.onProgress = onProgress
+    }
+
+    func transmissionProgress(progress: TransmissionProgress) {
+        let sent = Int64(min(progress.current, UInt64(Int64.max)))
+        let total = progress.total > 0 ? Int64(min(progress.total, UInt64(Int64.max))) : fallbackTotal
+        let update = UploadTransferProgress(
+            recordingID: recordingID,
+            attemptID: attemptID,
+            bytesSent: sent,
+            totalBytes: total
+        )
+        let onProgress = onProgress
+        Task { @MainActor in onProgress(update) }
     }
 }
 

@@ -1,7 +1,6 @@
 import XCTest
 import Foundation
 import AtumNativeAPI
-import AtumPrototype
 
 final class AgentTurnTests: XCTestCase {
     private struct Sequence: Decodable {

@@ -113,14 +113,15 @@ final class CaptureDeliveryTests: XCTestCase {
     }
 
     func testNonJSONUpload413HoldsCaptureAcrossRelaunch() async throws {
-        try await assertHeld("mediaTooLarge", failedUpload: { bytes in
-            let request = URLRequest(url: try XCTUnwrap(URL(string: "https://matrix.example/_matrix/media/v3/upload")))
-            return try await CaptureDelivery.uploadMedia(bytes, request: request) { request in
-                XCTAssertEqual(request.httpMethod, "POST")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/octet-stream")
-                XCTAssertEqual(request.httpBody, bytes)
-                return (Data("Payload Too Large".utf8), 413)
-            }
+        try await assertHeld("mediaTooLarge", failedUpload: { _ in
+            throw CaptureDelivery.mapMediaUploadError(
+                ClientError.Generic(msg: "HTTP 413 Payload Too Large", details: nil)
+            )
+        })
+        try await assertHeld("mediaTooLarge", failedUpload: { _ in
+            throw CaptureDelivery.mapMediaUploadError(
+                ClientError.MatrixApi(kind: .tooLarge, code: "M_TOO_LARGE", msg: "Too large", details: nil)
+            )
         })
     }
 

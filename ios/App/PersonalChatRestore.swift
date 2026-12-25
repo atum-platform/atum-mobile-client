@@ -90,10 +90,6 @@ struct PersonalChatRestoreSession {
 
 enum PersonalChatRestoreEntry {
     case launch
-    /// Dormant since 28 Nov 2026: the shell no longer issues it, because a
-    /// tab return keeps Chats' own stack (`Router.retainedRoomID(for:)`).
-    /// The policy and its tests stay until the engine is pruned.
-    case chatsTap
 }
 
 enum PersonalChatCompanyClaim: Equatable {
@@ -217,25 +213,7 @@ enum PersonalChatRestorePolicy {
             return primaryRow.flatMap(decide)
         }
 
-        // Only a known agent roster without an active agent permits the
-        // explicit Chats tap to pick a different conversation.
-        guard entry == .chatsTap, let agents, agents.allSatisfy({ $0.status == .retired }) else {
-            return nil
-        }
-        let first = eligibleRows.min { left, right in
-            if left.isPinned != right.isPinned { return left.isPinned }
-            if left.isPinned {
-                let leftOrder = eligibleRooms[left.id]?.favouriteOrder ?? 2
-                let rightOrder = eligibleRooms[right.id]?.favouriteOrder ?? 2
-                if leftOrder != rightOrder { return leftOrder < rightOrder }
-            } else if left.isLowPriority != right.isLowPriority {
-                return !left.isLowPriority
-            }
-            let leftTime = eligibleRooms[left.id]?.latestTimestamp ?? 0
-            let rightTime = eligibleRooms[right.id]?.latestTimestamp ?? 0
-            return leftTime == rightTime ? left.id < right.id : leftTime > rightTime
-        }
-        return first.flatMap(decide)
+        return nil
     }
 
     private static func isDirectChat(_ room: LiveMatrixRoomRow, with agent: AgentsResponse.Agent) -> Bool {

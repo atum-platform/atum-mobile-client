@@ -104,18 +104,25 @@ extension LiveMatrixSession {
 
     /// REL-B2: the account's own global account data, read from the
     /// homeserver rather than the SDK's local store, so an answer another
-    /// device gave since the last sync is seen. Nil when the account has no
-    /// such record (404 M_NOT_FOUND).
+    /// device gave since the last sync is seen. Prefers `MatrixRustSDK`'s
+    /// native `room.fetchGlobalAccountDataRaw(eventType:)`, with a safe
+    /// fallback when the account has 0 synced rooms.
     func serverGlobalAccountData(eventType: String) async throws -> String? {
+        try runtime.requireCurrent()
+        if let anchor = rooms.first, let anchorRoom = try? room(id: anchor.roomID) {
+            let raw = try await anchorRoom.fetchGlobalAccountDataRaw(eventType: eventType)
+            try runtime.requireCurrent()
+            return raw
+        }
         let userID = try runtime.client.userId()
         guard let user = Self.pathSegment(userID), let type = Self.pathSegment(eventType) else {
             throw VoiceNoteMatrixError.unavailable
         }
-        let (data, status) = try await authenticatedHomeserverRequest(
-            path: "/_matrix/client/v3/user/\(user)/account_data/\(type)"
+        let response = try await homeserverRequest(
+            path: "/_matrix/client/v3/user/\(user)/account_data/\(type)", timeout: 10
         )
-        if status == 200 { return String(data: data, encoding: .utf8) }
-        guard status == 404, VoiceNoteMatrixErrorResponse.code(in: data) == "M_NOT_FOUND" else {
+        if response.status == 200 { return String(data: response.body, encoding: .utf8) }
+        guard response.status == 404, VoiceNoteMatrixErrorResponse.code(in: response.body) == "M_NOT_FOUND" else {
             throw VoiceNoteMatrixError.unavailable
         }
         return nil
@@ -136,15 +143,11 @@ extension LiveMatrixSession {
     }
 
     func voiceNoteEncryption(_ room: Room) async throws -> Bool {
-        guard let roomID = Self.pathSegment(room.id()) else { throw VoiceNoteMatrixError.unavailable }
-        let (data, status) = try await authenticatedHomeserverRequest(
-            path: "/_matrix/client/v3/rooms/\(roomID)/state/m.room.encryption"
-        )
-        if status == 200 { return true }
-        guard status == 404, VoiceNoteMatrixErrorResponse.code(in: data) == "M_NOT_FOUND" else {
+        try runtime.requireCurrent()
+        guard let encrypted = await SDKTimelineSource.encryption(of: room) else {
             throw VoiceNoteMatrixError.unavailable
         }
-        return false
+        return encrypted
     }
 
     private func voiceNoteProvider(assistantID: String) async throws -> VoiceNoteProvider? {
@@ -157,18 +160,18 @@ extension LiveMatrixSession {
         if let cached = cachedMSC4133ProfilePrefix {
             prefix = cached
         } else {
-            let (data, status) = try await authenticatedHomeserverRequest(path: "/_matrix/client/versions")
-            guard status == 200 else { throw VoiceNoteMatrixError.unavailable }
-            let versions = try JSONDecoder().decode(Versions.self, from: data)
+            let response = try await homeserverRequest(path: "/_matrix/client/versions", timeout: 10)
+            guard response.status == 200 else { throw VoiceNoteMatrixError.unavailable }
+            let versions = try JSONDecoder().decode(Versions.self, from: response.body)
             let stable = versions.versions.contains("v1.16") || versions.unstable_features?["uk.tcpip.msc4133.stable"] == true
             guard stable || versions.unstable_features?["uk.tcpip.msc4133"] == true else { return nil }
             prefix = stable ? "/_matrix/client/v3" : "/_matrix/client/unstable/uk.tcpip.msc4133"
             cachedMSC4133ProfilePrefix = prefix
         }
-        let (profile, profileStatus) = try await authenticatedHomeserverRequest(path: prefix + "/profile/" + assistant)
-        if profileStatus == 404 { return nil }
-        guard profileStatus == 200,
-              let fields = try JSONSerialization.jsonObject(with: profile) as? [String: Any] else {
+        let profile = try await homeserverRequest(path: prefix + "/profile/" + assistant, timeout: 10)
+        if profile.status == 404 { return nil }
+        guard profile.status == 200,
+              let fields = try JSONSerialization.jsonObject(with: profile.body) as? [String: Any] else {
             throw VoiceNoteMatrixError.unavailable
         }
         return (fields[VoiceNoteFormat.providerKey] as? String).flatMap(VoiceNoteProvider.init(rawValue:))
@@ -216,11 +219,11 @@ extension LiveMatrixSession {
                 },
                 fetchJoinedRooms: {
                     struct JoinedRooms: Decodable { let joined_rooms: [String] }
-                    let (data, status) = try await self.authenticatedHomeserverRequest(
-                        path: "/_matrix/client/v3/joined_rooms"
+                    let response = try await self.homeserverRequest(
+                        path: "/_matrix/client/v3/joined_rooms", timeout: 10
                     )
-                    guard status == 200 else { throw VoiceNoteMatrixError.unavailable }
-                    return Set(try JSONDecoder().decode(JoinedRooms.self, from: data).joined_rooms)
+                    guard response.status == 200 else { throw VoiceNoteMatrixError.unavailable }
+                    return Set(try JSONDecoder().decode(JoinedRooms.self, from: response.body).joined_rooms)
                 },
                 inspectLocalRoom: { id in
                     await self.localVoiceNoteAssistantRoomHint(
@@ -267,13 +270,13 @@ extension LiveMatrixSession {
 
     private func fetchVoiceNoteRoomState(_ id: String, isTarget: Bool) async throws -> Data? {
         guard let path = Self.pathSegment(id) else { throw VoiceNoteMatrixError.unavailable }
-        let (data, status) = try await authenticatedHomeserverRequest(path: "/_matrix/client/v3/rooms/\(path)/state")
-        if !isTarget, status == 403 || status == 404,
-           ["M_FORBIDDEN", "M_NOT_FOUND"].contains(VoiceNoteMatrixErrorResponse.code(in: data) ?? "") {
+        let response = try await homeserverRequest(path: "/_matrix/client/v3/rooms/\(path)/state", timeout: 10)
+        if !isTarget, response.status == 403 || response.status == 404,
+           ["M_FORBIDDEN", "M_NOT_FOUND"].contains(VoiceNoteMatrixErrorResponse.code(in: response.body) ?? "") {
             return nil
         }
-        guard status == 200 else { throw VoiceNoteMatrixError.unavailable }
-        return data
+        guard response.status == 200 else { throw VoiceNoteMatrixError.unavailable }
+        return response.body
     }
 }
 

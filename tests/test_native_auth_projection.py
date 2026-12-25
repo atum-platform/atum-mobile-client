@@ -27,7 +27,7 @@ class NativeAuthProjectionTests(unittest.TestCase):
 
     def test_auth_and_api_consumers_share_one_accepted_pack_pin(self):
         manifest = json.loads(auth["generate"]()["manifest.json"])
-        api = json.loads((ROOT / "ios/Sources/AtumPrototype/Fixtures/provider-native-v1/manifest.json").read_bytes())
+        api = json.loads((ROOT / "ios/Tests/Fixtures/provider-native-v1/manifest.json").read_bytes())
         self.assertEqual(manifest["packSHA256"], api["packSHA256"])
         self.assertTrue(any(x.get("expect") == "reject" and x.get("message") == "binding.facts" for x in manifest["fixtures"]))
 
