@@ -137,6 +137,42 @@ final class AtumCopyTableTests: XCTestCase {
         XCTAssertEqual(extra.text("overlay.sendingTo", locale: "vi"), "Đang gửi tới {agent}…")
     }
 
+    func testWave3CopyJSONTablesLoadCompleteAndValidFromAtumChatBundle() {
+        let fullFiveLocales = Set(["en", "vi", "ja", "zh", "zh-Hant"])
+        let expectedCounts: [(name: String, keys: Int, strings: Int, locales: Set<String>)] = [
+            ("AppManagePendingCopy", 58, 116, Set(["en", "vi"])),
+            ("PhoneModelPickerPendingCopy", 17, 85, fullFiveLocales),
+            ("ChatNotificationPendingCopy", 10, 50, fullFiveLocales),
+            ("CompanyOwnerDmOnboardingCopy", 9, 45, fullFiveLocales),
+            ("CompanyPendingCopyExtras", 9, 45, fullFiveLocales),
+            ("ConversationPendingCopyExtras", 3, 15, fullFiveLocales),
+            ("AppleSourcesPurposeStrings", 3, 15, fullFiveLocales),
+            ("MediaDropPendingCopy", 2, 10, fullFiveLocales),
+            ("AppChatMediaPendingCopy", 2, 10, fullFiveLocales),
+            ("AgentScreenPhonePendingCopy", 2, 10, fullFiveLocales),
+            ("MessageFoldPendingCopy", 2, 10, fullFiveLocales),
+            ("GroupThreadsPendingCopy", 1, 5, fullFiveLocales),
+            ("DrivePendingCopy", 1, 5, fullFiveLocales),
+            ("VoiceTranscriptPendingCopy", 1, 5, fullFiveLocales),
+        ]
+        for spec in expectedCounts {
+            let table = AtumCopyTable.load(named: spec.name, bundle: AtumCopyTable.resourceBundle)
+            XCTAssertEqual(table.entries.count, spec.keys, "\(spec.name) key count")
+            let stringCount = table.entries.values.reduce(0) { $0 + $1.count }
+            XCTAssertEqual(stringCount, spec.strings, "\(spec.name) localized string count")
+            for (key, row) in table.entries {
+                XCTAssertEqual(Set(row.keys), spec.locales, "\(spec.name).\(key) locales")
+                for (locale, value) in row {
+                    XCTAssertFalse(value.isEmpty, "\(spec.name).\(key).\(locale) empty")
+                }
+            }
+        }
+        // Verify AppManagePendingCopy combines 58 JSON keys + 10 Swift-kept reviewed rows = all 68 keys.
+        for locale in AppManagePendingCopy.locales {
+            XCTAssertEqual(AppManagePendingCopy.tables[locale]?.count, AppManagePendingCopy.Key.allCases.count, locale)
+        }
+    }
+
     func testMissingOrMalformedResourceDegradesGracefully() {
         let absent = AtumCopyTable.findBundle("DoesNotExistAtAll")
         XCTAssertNil(absent)

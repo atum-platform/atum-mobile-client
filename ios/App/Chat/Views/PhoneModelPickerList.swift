@@ -476,6 +476,27 @@ struct PhoneModelPickerList: View {
         .listRowBackground(atum.color(.cell, scheme: scheme))
     }
 
+    /// Renders `leading` beside `trailing` normally, stacking vertically at accessibility text sizes.
+    @ViewBuilder
+    private func adaptiveStack<Leading: View, Trailing: View>(
+        hSpacing: CGFloat,
+        vSpacing: CGFloat,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: vSpacing) {
+                leading()
+                trailing()
+            }
+        } else {
+            HStack(spacing: hSpacing) {
+                leading()
+                trailing()
+            }
+        }
+    }
+
     /// The name with its badges: T3's one line at normal sizes. At
     /// accessibility sizes the badges go under the name and the name wraps,
     /// as the phone's picker always drew it there.
@@ -485,17 +506,11 @@ struct PhoneModelPickerList: View {
             .font(.body.weight(.medium))
             .foregroundStyle(atum.color(entry.isDisabled ? .soft : .ink, scheme: scheme))
             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: design.kit.space(.s1)) {
-                name
-                if entry.isDefault || entry.isUnavailable {
-                    HStack(spacing: design.kit.space(.s2)) { badges(entry) }
-                }
-            }
-        } else {
-            HStack(spacing: design.kit.space(.s2)) {
-                name
-                badges(entry)
+        adaptiveStack(hSpacing: design.kit.space(.s2), vSpacing: design.kit.space(.s1)) {
+            name
+        } trailing: {
+            if entry.isDefault || entry.isUnavailable {
+                HStack(spacing: design.kit.space(.s2)) { badges(entry) }
             }
         }
     }
@@ -810,14 +825,10 @@ struct PhoneModelPickerList: View {
         .accessibilityAddTraits(status.phase == .loading ? .updatesFrequently : [])
         .accessibilityIdentifier("phone.model.status." + status.source.rawValue)
         return Group {
-            if status.offersRetry, dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: design.kit.space(.s2)) {
+            if status.offersRetry {
+                adaptiveStack(hSpacing: design.kit.space(.s3), vSpacing: design.kit.space(.s2)) {
                     lead
-                    retryButton(status, title: title ?? message ?? "")
-                }
-            } else if status.offersRetry {
-                HStack(spacing: design.kit.space(.s3)) {
-                    lead
+                } trailing: {
                     retryButton(status, title: title ?? message ?? "")
                 }
             } else {
@@ -843,19 +854,13 @@ struct PhoneModelPickerList: View {
             }
         } else {
             switch status.source {
-            case .destination:
-                Image(atum.symbol(.alertCircle))
+            case .destination, .accountConnections:
+                Image(atum.symbol(status.source == .destination ? .alertCircle : .link))
                     .foregroundStyle(atum.color(.soft, scheme: scheme))
                     .accessibilityHidden(true)
-            case .chatGPT:
-                ProviderMark(design: design, art: ProviderMark.art(source: .chatGPTPlan, connectionLabel: nil), size: 20)
-                    .accessibilityHidden(true)
-            case .openCodeGo:
-                ProviderMark(design: design, art: ProviderMark.art(source: .opencodeGo, connectionLabel: nil), size: 20)
-                    .accessibilityHidden(true)
-            case .accountConnections:
-                Image(atum.symbol(.link))
-                    .foregroundStyle(atum.color(.soft, scheme: scheme))
+            case .chatGPT, .openCodeGo:
+                let source: ManagedModelDestinationSource = status.source == .chatGPT ? .chatGPTPlan : .opencodeGo
+                ProviderMark(design: design, art: ProviderMark.art(source: source, connectionLabel: nil), size: 20)
                     .accessibilityHidden(true)
             }
         }
@@ -1021,22 +1026,14 @@ struct PhoneModelPickerList: View {
                                                                  design: design))
                 .accessibilityIdentifier("phone.model.plan." + plan.pickerID + ".connect")
                 // At accessibility sizes Connect goes under the words, as in Settings.
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: design.kit.space(.s2)) {
-                            HStack(alignment: .firstTextBaseline, spacing: design.kit.space(.s3)) {
-                                AccountPlanMark(design: design, plan: plan, size: 20)
-                                label
-                            }
-                            connect
-                        }
-                    } else {
-                        HStack(spacing: design.kit.space(.s3)) {
-                            AccountPlanMark(design: design, plan: plan, size: 20)
-                            label
-                            connect
-                        }
+                adaptiveStack(hSpacing: design.kit.space(.s3), vSpacing: design.kit.space(.s2)) {
+                    HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .firstTextBaseline : .center,
+                           spacing: design.kit.space(.s3)) {
+                        AccountPlanMark(design: design, plan: plan, size: 20)
+                        label
                     }
+                } trailing: {
+                    connect
                 }
                 .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? design.kit.space(.s2) : 0)
                 .frame(minHeight: 52) // design-lint: allow: Settings' plan row height

@@ -1,0 +1,30 @@
+{
+  "openAtumOnMac": {
+    "en": "Open Atum on this Mac to set it up",
+    "vi": "Mở Atum trên máy Mac này để thiết lập",
+    "ja": "この Mac で Atum を開いて設定してください",
+    "zh": "请在这台 Mac 上打开 Atum 完成设置",
+    "zh-Hant": "請在這部 Mac 上開啟 Atum 完成設定"
+  },
+  "waitingForHome": {
+    "en": "%1$@ isn’t answering right now, so Atum waits for it. If you’d rather not wait, you can move to the cloud. You may lose any changes made since its last checkpoint.",
+    "vi": "%1$@ hiện chưa phản hồi nên Atum đang chờ máy này. Nếu không muốn chờ, bạn có thể chuyển trợ lý lên đám mây. Các thay đổi kể từ điểm lưu gần nhất có thể bị mất.",
+    "ja": "%1$@ が今応答していないため、Atum は待機しています。待ちたくない場合は、クラウドへ移動できます。その場合、最後のチェックポイント以降の変更は失われることがあります。",
+    "zh": "%1$@ 目前没有响应，Atum 正在等待。如果不想等待，可以将助手移动到云端，自上一个检查点以来的更改可能会丢失。",
+    "zh-Hant": "%1$@ 目前沒有回應，Atum 正在等待。如果不想等待，可以將助理移動到雲端，自上一個檢查點以來的變更可能會遺失。"
+  },
+  "waitingForMac": {
+    "en": "Waiting for %1$@",
+    "vi": "Đang chờ %1$@",
+    "ja": "%1$@ を待っています",
+    "zh": "正在等待 %1$@",
+    "zh-Hant": "正在等待 %1$@"
+  },
+  "macNotSetUp": {
+    "en": "That Mac isn’t set up for this assistant yet. Open Atum on it to set it up, then try again.",
+    "vi": "Máy Mac đó chưa được thiết lập cho trợ lý này. Hãy mở Atum trên máy đó để thiết lập, rồi thử lại.",
+    "ja": "その Mac は、まだこのアシスタント用に設定されていません。その Mac で Atum を開いて設定してから、もう一度お試しください。",
+    "zh": "那台 Mac 尚未为这个助手设置。请在那台 Mac 上打开 Atum 完成设置，然后重试。",
+    "zh-Hant": "那部 Mac 尚未為這個助理設定。請在那部 Mac 上開啟 Atum 完成設定，然後再試一次。"
+  }
+}

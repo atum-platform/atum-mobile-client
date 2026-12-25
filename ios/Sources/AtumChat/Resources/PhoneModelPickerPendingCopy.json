@@ -1,0 +1,121 @@
+{
+  "src.matrix.model-picker-copy.COPY.badgeDefault": {
+    "en": "Default",
+    "vi": "Mặc định",
+    "ja": "デフォルト",
+    "zh": "默认",
+    "zh-Hant": "預設"
+  },
+  "src.matrix.model-picker-copy.COPY.favoritesOnly": {
+    "en": "Favorites only",
+    "vi": "Chỉ yêu thích",
+    "ja": "お気に入りのみ",
+    "zh": "仅看收藏",
+    "zh-Hant": "僅看收藏"
+  },
+  "src.matrix.model-picker-copy.COPY.filter": {
+    "en": "Filter",
+    "vi": "Lọc",
+    "ja": "フィルター",
+    "zh": "筛选",
+    "zh-Hant": "篩選"
+  },
+  "src.matrix.model-picker-copy.COPY.filterWith": {
+    "en": "Filter: %1$@",
+    "vi": "Lọc: %1$@",
+    "ja": "フィルター: %1$@",
+    "zh": "筛选：%1$@",
+    "zh-Hant": "篩選：%1$@"
+  },
+  "src.matrix.model-picker-copy.COPY.taglineEveryday": {
+    "en": "Good for everyday tasks",
+    "vi": "Phù hợp tác vụ hàng ngày",
+    "ja": "日常のタスクに適しています",
+    "zh": "适合日常任务",
+    "zh-Hant": "適合日常任務"
+  },
+  "src.matrix.model-picker-copy.COPY.taglineHard": {
+    "en": "Good for hard tasks",
+    "vi": "Phù hợp với tác vụ khó khăn",
+    "ja": "難しいタスクに適しています",
+    "zh": "适合困难任务",
+    "zh-Hant": "適合困難任務"
+  },
+  "src.matrix.model-picker-copy.COPY.subscriptions": {
+    "en": "Subscriptions",
+    "vi": "Gói đăng ký",
+    "ja": "サブスクリプション",
+    "zh": "订阅",
+    "zh-Hant": "訂閱"
+  },
+  "src.matrix.model-picker-copy.COPY.options": {
+    "en": "Options",
+    "vi": "Tùy chọn",
+    "ja": "オプション",
+    "zh": "选项",
+    "zh-Hant": "選項"
+  },
+  "src.matrix.model-picker-copy.COPY.provider": {
+    "en": "Provider",
+    "vi": "Nhà cung cấp",
+    "ja": "プロバイダー",
+    "zh": "提供方",
+    "zh-Hant": "提供者"
+  },
+  "src.matrix.model-picker-copy.COPY.allProviders": {
+    "en": "All providers",
+    "vi": "Mọi nhà cung cấp",
+    "ja": "すべてのプロバイダー",
+    "zh": "所有提供方",
+    "zh-Hant": "所有提供者"
+  },
+  "src.matrix.model-picker-copy.COPY.unavailable": {
+    "en": "Unavailable",
+    "vi": "Không khả dụng",
+    "ja": "利用不可",
+    "zh": "不可用",
+    "zh-Hant": "無法使用"
+  },
+  "src.matrix.model-picker-copy.COPY.modelLoading": {
+    "en": "Loading model…",
+    "vi": "Đang tải mô hình…",
+    "ja": "モデルを読み込んでいます…",
+    "zh": "正在加载模型…",
+    "zh-Hant": "正在載入模型…"
+  },
+  "src.matrix.model-picker-copy.COPY.modelCount.one": {
+    "en": "%1$@ model",
+    "vi": "%1$@ mô hình",
+    "ja": "%1$@ 個のモデル",
+    "zh": "%1$@ 个模型",
+    "zh-Hant": "%1$@ 個模型"
+  },
+  "src.matrix.model-picker-copy.COPY.modelCount.other": {
+    "en": "%1$@ models",
+    "vi": "%1$@ mô hình",
+    "ja": "%1$@ 個のモデル",
+    "zh": "%1$@ 个模型",
+    "zh-Hant": "%1$@ 個模型"
+  },
+  "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.unavailable": {
+    "en": "Plan unavailable. Connect this Mac to Atum Work.",
+    "vi": "Gói chưa khả dụng. Hãy kết nối máy Mac này với Atum Work.",
+    "ja": "プランを利用できません。この Mac を Atum Work に接続してください。",
+    "zh": "方案不可用。请将此 Mac 连接到 Atum Work。",
+    "zh-Hant": "方案無法使用。請將此 Mac 連接到 Atum Work。"
+  },
+  "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.unavailable": {
+    "en": "%1$@ unavailable",
+    "vi": "%1$@ chưa khả dụng",
+    "ja": "%1$@ は利用不可",
+    "zh": "%1$@ 不可用",
+    "zh-Hant": "%1$@ 無法使用"
+  },
+  "src.matrix.mobile-copy.mobileScreensCopy.relay.fallbackWhy.mac_slow": {
+    "en": "your Mac didn’t answer in time",
+    "vi": "máy Mac của bạn chưa trả lời kịp",
+    "ja": "お使いの Mac の応答が間に合いませんでした",
+    "zh": "你的 Mac 未能及时回答",
+    "zh-Hant": "你的 Mac 未能及時回答"
+  }
+}

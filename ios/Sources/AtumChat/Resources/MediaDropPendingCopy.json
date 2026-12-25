@@ -1,0 +1,16 @@
+{
+  "dropToAttach": {
+    "en": "Drop to attach",
+    "vi": "Thả để đính kèm",
+    "ja": "ドロップして添付",
+    "zh": "松手即可添加附件",
+    "zh-Hant": "放開即可加入附件"
+  },
+  "dropToAttachHint": {
+    "en": "Photos and files are added to your message.",
+    "vi": "Ảnh và tệp sẽ được thêm vào tin nhắn của bạn.",
+    "ja": "写真とファイルがメッセージに追加されます。",
+    "zh": "照片和文件会添加到你的消息中。",
+    "zh-Hant": "照片和檔案會加入你的訊息中。"
+  }
+}

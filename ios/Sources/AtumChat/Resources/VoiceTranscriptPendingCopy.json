@@ -1,0 +1,9 @@
+{
+  "transcriptUnavailable": {
+    "en": "Transcript unavailable",
+    "vi": "Không có bản chép lời",
+    "ja": "文字起こしを利用できません",
+    "zh": "无法获取转写内容",
+    "zh-Hant": "無法取得逐字稿"
+  }
+}

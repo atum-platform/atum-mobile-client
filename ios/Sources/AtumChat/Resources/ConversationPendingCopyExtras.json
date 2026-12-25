@@ -1,0 +1,23 @@
+{
+  "peopleSelected": {
+    "en": "Selected: %1$@",
+    "vi": "Đã chọn: %1$@",
+    "ja": "選択中: %1$@",
+    "zh": "已选择：%1$@",
+    "zh-Hant": "已選擇：%1$@"
+  },
+  "conversationGroup": {
+    "en": "Group of %1$@",
+    "vi": "Nhóm %1$@ người",
+    "ja": "%1$@人のグループ",
+    "zh": "%1$@ 人群聊",
+    "zh-Hant": "%1$@ 人群組"
+  },
+  "openConversation": {
+    "en": "Open conversation with %1$@",
+    "vi": "Mở cuộc trò chuyện với %1$@",
+    "ja": "%1$@との会話を開く",
+    "zh": "打开与 %1$@ 的对话",
+    "zh-Hant": "開啟與 %1$@ 的對話"
+  }
+}

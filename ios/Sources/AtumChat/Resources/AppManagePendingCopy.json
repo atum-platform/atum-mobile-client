@@ -1,0 +1,234 @@
+{
+  "sectionAccount": {
+    "en": "Account",
+    "vi": "Tài khoản"
+  },
+  "sectionSettings": {
+    "en": "Settings",
+    "vi": "Cài đặt"
+  },
+  "unconfirmedValue": {
+    "en": "Couldn’t confirm",
+    "vi": "Chưa xác nhận được"
+  },
+  "account.row": {
+    "en": "Atum connection",
+    "vi": "Kết nối Atum"
+  },
+  "account.title": {
+    "en": "Atum connection",
+    "vi": "Kết nối Atum"
+  },
+  "account.explainAtumConnection": {
+    "en": "The Atum connection links your Atum account to your account in {0}.",
+    "vi": "Kết nối Atum liên kết tài khoản Atum với tài khoản của bạn trong {0}."
+  },
+  "account.explainAppOwnSignIn": {
+    "en": "Signing in or out of {0}, switching accounts and deleting your {0} account happen inside {0}. Atum doesn’t do these.",
+    "vi": "Việc đăng nhập, đăng xuất, đổi tài khoản và xóa tài khoản {0} được thực hiện trong {0}. Atum không làm những việc này."
+  },
+  "account.state.connected": {
+    "en": "Connected",
+    "vi": "Đã kết nối"
+  },
+  "account.state.notConnected": {
+    "en": "Not connected",
+    "vi": "Chưa kết nối"
+  },
+  "account.state.notConnectedBotApi": {
+    "en": "Not connected through Atum",
+    "vi": "Chưa kết nối qua Atum"
+  },
+  "account.state.notConnectedBotApiNote": {
+    "en": "{0} may still recognise you through its own sign-in.",
+    "vi": "{0} vẫn có thể nhận ra bạn qua đăng nhập riêng của {0}."
+  },
+  "account.state.guest": {
+    "en": "Using as guest",
+    "vi": "Đang dùng với tư cách khách"
+  },
+  "account.state.finishing": {
+    "en": "Finishing setup",
+    "vi": "Đang hoàn tất thiết lập"
+  },
+  "account.state.needsAttention": {
+    "en": "Needs attention",
+    "vi": "Cần kiểm tra"
+  },
+  "account.state.disconnected": {
+    "en": "Disconnected",
+    "vi": "Đã ngắt kết nối"
+  },
+  "account.state.cleanupPending": {
+    "en": "Atum is still letting {0} know about the disconnect.",
+    "vi": "Atum vẫn đang báo cho {0} biết về việc ngắt kết nối."
+  },
+  "account.state.cleanupUnconfirmed": {
+    "en": "Atum couldn’t confirm that {0} was told about the disconnect.",
+    "vi": "Atum chưa xác nhận được rằng {0} đã nhận thông báo ngắt kết nối."
+  },
+  "account.state.loading": {
+    "en": "Checking…",
+    "vi": "Đang kiểm tra…"
+  },
+  "account.state.cantCheck": {
+    "en": "Can’t check right now",
+    "vi": "Chưa kiểm tra được lúc này"
+  },
+  "account.staleNotice": {
+    "en": "This may be out of date.",
+    "vi": "Thông tin này có thể đã cũ."
+  },
+  "account.retry": {
+    "en": "Try again",
+    "vi": "Thử lại"
+  },
+  "account.checkAgain": {
+    "en": "Check again",
+    "vi": "Kiểm tra lại"
+  },
+  "account.disconnect.action": {
+    "en": "Disconnect",
+    "vi": "Ngắt kết nối"
+  },
+  "account.disconnect.confirmTitle": {
+    "en": "Disconnect {0}?",
+    "vi": "Ngắt kết nối {0}?"
+  },
+  "account.disconnect.confirmBody": {
+    "en": "Atum will end its connection to your {0} account and start closing the sessions Atum holds for it.",
+    "vi": "Atum sẽ kết thúc kết nối với tài khoản {0} của bạn và bắt đầu đóng các phiên Atum đang giữ cho tài khoản đó."
+  },
+  "account.disconnect.keepsAppAccount": {
+    "en": "This doesn’t sign you out of {0} or delete your {0} account.",
+    "vi": "Việc này không đăng xuất bạn khỏi {0} và không xóa tài khoản {0} của bạn."
+  },
+  "account.disconnect.botApiStillKnown": {
+    "en": "{0} may still recognise you in the chat through its own sign-in.",
+    "vi": "{0} vẫn có thể nhận ra bạn trong trò chuyện qua đăng nhập riêng của {0}."
+  },
+  "account.disconnect.confirmAction": {
+    "en": "Disconnect",
+    "vi": "Ngắt kết nối"
+  },
+  "account.disconnect.done": {
+    "en": "Atum ended its connection to {0}.",
+    "vi": "Atum đã ngắt kết nối với {0}."
+  },
+  "account.disconnect.unknown": {
+    "en": "Atum couldn’t confirm the disconnect. Check again to see where it stands.",
+    "vi": "Atum chưa xác nhận được việc ngắt kết nối. Hãy kiểm tra lại để xem tình trạng hiện tại."
+  },
+  "account.disconnect.notDone": {
+    "en": "Atum couldn’t confirm the disconnect, and {0} still shows as connected. You can try again.",
+    "vi": "Atum chưa xác nhận được việc ngắt kết nối, và {0} vẫn hiện là đã kết nối. Bạn có thể thử lại."
+  },
+  "account.disconnect.cleanupConfirmed": {
+    "en": "Atum closed its sessions for {0}.",
+    "vi": "Atum đã đóng các phiên Atum giữ cho {0}."
+  },
+  "account.disconnect.cleanupPending": {
+    "en": "Clean-up is still pending. Atum couldn’t confirm that all of its sessions for {0} are closed.",
+    "vi": "Việc dọn dẹp vẫn đang chờ. Atum chưa xác nhận được rằng mọi phiên Atum giữ cho {0} đều đã đóng."
+  },
+  "settings.permissions": {
+    "en": "Permissions",
+    "vi": "Quyền"
+  },
+  "settings.permissionsTitle": {
+    "en": "Permissions",
+    "vi": "Quyền"
+  },
+  "settings.consent.label": {
+    "en": "Chat permission",
+    "vi": "Quyền trò chuyện"
+  },
+  "settings.consent.state.allowed": {
+    "en": "Allowed",
+    "vi": "Đã cho phép"
+  },
+  "settings.consent.state.notGiven": {
+    "en": "Not given yet",
+    "vi": "Chưa cho phép"
+  },
+  "settings.consent.state.cantCheck": {
+    "en": "Can’t check right now",
+    "vi": "Chưa kiểm tra được lúc này"
+  },
+  "settings.consent.effect.chat": {
+    "en": "{0} can reply to you in your chats in Atum.",
+    "vi": "{0} có thể trả lời bạn trong các cuộc trò chuyện trên Atum."
+  },
+  "settings.consent.effect.pages": {
+    "en": "Atum can open {0}’s pages for you.",
+    "vi": "Atum có thể mở các trang của {0} cho bạn."
+  },
+  "settings.consent.effect.pagesMessagesStillSent": {
+    "en": "Messages you send in the chat reach {0} whether or not this is allowed.",
+    "vi": "Tin nhắn bạn gửi trong trò chuyện vẫn đến {0}, dù quyền này có được cho phép hay không."
+  },
+  "settings.consent.effect.guest": {
+    "en": "It also lets you use {0} as a guest.",
+    "vi": "Quyền này cũng cho phép bạn dùng {0} với tư cách khách."
+  },
+  "settings.consent.disclosureVersion": {
+    "en": "Agreement version {0}",
+    "vi": "Phiên bản thỏa thuận {0}"
+  },
+  "sectionAbout": {
+    "en": "About",
+    "vi": "Giới thiệu"
+  },
+  "about.row": {
+    "en": "About {0}",
+    "vi": "Giới thiệu về {0}"
+  },
+  "about.title": {
+    "en": "About",
+    "vi": "Giới thiệu"
+  },
+  "about.developer": {
+    "en": "Developer",
+    "vi": "Nhà phát triển"
+  },
+  "about.website": {
+    "en": "Website",
+    "vi": "Trang web"
+  },
+  "about.privacy": {
+    "en": "Privacy policy",
+    "vi": "Chính sách quyền riêng tư"
+  },
+  "about.terms": {
+    "en": "Terms",
+    "vi": "Điều khoản"
+  },
+  "about.support": {
+    "en": "Support",
+    "vi": "Hỗ trợ"
+  },
+  "about.opensInBrowser": {
+    "en": "Opens in browser",
+    "vi": "Mở trong trình duyệt"
+  },
+  "account.connect": {
+    "en": "Connect",
+    "vi": "Kết nối"
+  },
+  "account.reconnect": {
+    "en": "Reconnect",
+    "vi": "Kết nối lại"
+  },
+  "account.connectUnavailable": {
+    "en": "You can’t connect {0} from here right now.",
+    "vi": "Hiện không thể kết nối {0} từ đây."
+  },
+  "settings.consent.agreeAgain": {
+    "en": "Agree again",
+    "vi": "Đồng ý lại"
+  },
+  "settings.consent.agreeUnavailable": {
+    "en": "You can’t allow {0}’s chat permission from here right now.",
+    "vi": "Hiện không thể cho phép quyền trò chuyện của {0} từ đây."
+  }
+}

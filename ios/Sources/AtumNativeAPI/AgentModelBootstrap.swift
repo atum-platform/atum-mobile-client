@@ -18,6 +18,51 @@ public enum AgentModelBootstrapContract {
         guard (1...200).contains(value.utf16.count) else { return false }
         return value.range(of: #"\Aopencode-go/[A-Za-z0-9][A-Za-z0-9._-]*\z"#, options: .regularExpression) != nil
     }
+
+    static func parseUniqueEfforts(_ rawStrings: [String]) throws -> [WorkBootstrapEffort] {
+        guard !rawStrings.isEmpty, rawStrings.count <= WorkBootstrapEffort.allCases.count else {
+            throw ContractViolation.invalidValue
+        }
+        var seen = Set<WorkBootstrapEffort>()
+        var parsed: [WorkBootstrapEffort] = []
+        parsed.reserveCapacity(rawStrings.count)
+        for raw in rawStrings {
+            guard let level = WorkBootstrapEffort(rawValue: raw), seen.insert(level).inserted else {
+                throw ContractViolation.invalidValue
+            }
+            parsed.append(level)
+        }
+        return parsed
+    }
+
+    struct LivenessTelemetry {
+        let observedAt: Int64?
+        let lastHeartbeatAt: Int64?
+        let avgRttMs: Int64?
+
+        static func decode(from c: KeyedDecodingContainer<Field>,
+                           livenessSource: WorkLivenessSource?) throws -> Self {
+            let observedAt = c.contains(Field("observedAt")) ? try c.integer("observedAt") : nil
+            let lastHeartbeatAt = c.contains(Field("lastHeartbeatAt")) ? try c.integer("lastHeartbeatAt") : nil
+            let avgRttMs: Int64?
+            if c.contains(Field("avgRttMs")) {
+                let rtt = try c.integer("avgRttMs")
+                guard rtt <= WorkHeartbeatThresholds.maxRttMs else { throw ContractViolation.invalidValue }
+                avgRttMs = rtt
+            } else {
+                avgRttMs = nil
+            }
+            if let source = livenessSource {
+                switch source {
+                case .heartbeat:
+                    guard lastHeartbeatAt != nil else { throw ContractViolation.invariant }
+                case .legacyFact:
+                    guard lastHeartbeatAt == nil, avgRttMs == nil else { throw ContractViolation.invariant }
+                }
+            }
+            return Self(observedAt: observedAt, lastHeartbeatAt: lastHeartbeatAt, avgRttMs: avgRttMs)
+        }
+    }
 }
 
 /// All 9 frozen Platform `WORK_MODEL_EFFORTS` values (`work-relay-effort-v2.ts:13`,
@@ -189,28 +234,14 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
             try c.closed(["revision", "selection", "efforts"])
             let revision = try c.integer("revision")
             let storedSelection: WorkBootstrapStoredSelection? = try c.nullable("selection")
-            let rawStrings: [String] = try c.value("efforts")
-            guard !rawStrings.isEmpty, rawStrings.count <= WorkBootstrapEffort.allCases.count else {
-                throw ContractViolation.invalidValue
-            }
-            var seen = Set<WorkBootstrapEffort>()
-            var parsedEfforts: [WorkBootstrapEffort] = []
-            parsedEfforts.reserveCapacity(rawStrings.count)
-            for raw in rawStrings {
-                guard let level = WorkBootstrapEffort(rawValue: raw),
-                      seen.insert(level).inserted else {
-                    throw ContractViolation.invalidValue
-                }
-                parsedEfforts.append(level)
-            }
+            let parsedEfforts = try AgentModelBootstrapContract.parseUniqueEfforts(c.value("efforts"))
             let supportedSet = Set(parsedEfforts.compactMap(\.supportedPhoneEffort))
-            let projectedEfforts: [ManagedModelEffort] = [.low, .medium, .high].filter { supportedSet.contains($0) }
             rawSelection = storedSelection
             rawEfforts = parsedEfforts
             snapshot = WorkModelSelectionSnapshot(
                 revision: revision,
                 selection: storedSelection?.projectedPhoneSelection,
-                efforts: projectedEfforts
+                efforts: [.low, .medium, .high].filter { supportedSet.contains($0) }
             )
         }
     }
@@ -252,37 +283,14 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
             displayName = try primaryName ?? c.optional("name", as: String.self)
             online = try c.optional("online", as: Bool.self)
             status = try c.optional("status", as: String.self)
-            if c.contains(Field("observedAt")) {
-                observedAt = try c.integer("observedAt")
-            } else {
-                observedAt = nil
-            }
             liveness = try c.optional("liveness", as: WorkLivenessState.self)
             livenessSource = try c.optional("livenessSource", as: WorkLivenessSource.self)
-            if c.contains(Field("lastHeartbeatAt")) {
-                lastHeartbeatAt = try c.integer("lastHeartbeatAt")
-            } else {
-                lastHeartbeatAt = nil
-            }
-            if c.contains(Field("avgRttMs")) {
-                let rtt = try c.integer("avgRttMs")
-                guard rtt <= WorkHeartbeatThresholds.maxRttMs else {
-                    throw ContractViolation.invalidValue
-                }
-                avgRttMs = rtt
-            } else {
-                avgRttMs = nil
-            }
-            if let source = livenessSource {
-                switch source {
-                case .heartbeat:
-                    guard lastHeartbeatAt != nil else { throw ContractViolation.invariant }
-                case .legacyFact:
-                    guard lastHeartbeatAt == nil, avgRttMs == nil else {
-                        throw ContractViolation.invariant
-                    }
-                }
-            }
+            let telemetry = try AgentModelBootstrapContract.LivenessTelemetry.decode(
+                from: c, livenessSource: livenessSource
+            )
+            observedAt = telemetry.observedAt
+            lastHeartbeatAt = telemetry.lastHeartbeatAt
+            avgRttMs = telemetry.avgRttMs
             if c.contains(Field("models")) {
                 if let ids = try? c.value("models", as: [String].self) {
                     models = Set(ids)
@@ -320,26 +328,14 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
             } else if let online {
                 resolvedOnline = online
                 resolvedLiveness = factMachine?.liveness
-            } else if let statusRaw = status,
-                      let parsedStatus = WorkPlanMachinesSnapshot.Fact.Status(rawValue: statusRaw) {
+            } else if let resolvedStatus = status.flatMap(WorkPlanMachinesSnapshot.Fact.Status.init(rawValue:))
+                        ?? (lastHeartbeatAt != nil ? .connected : nil) {
                 let resolved = try WorkPlanMachinesSnapshot.resolveLiveness(
-                    status: parsedStatus,
+                    status: resolvedStatus,
                     observedAt: observedAt,
                     liveness: nil,
                     livenessSource: livenessSource,
                     lastHeartbeatAt: lastHeartbeatAt,
-                    avgRttMs: avgRttMs,
-                    now: now
-                )
-                resolvedOnline = resolved.online
-                resolvedLiveness = resolved.liveness
-            } else if let heartbeatAt = lastHeartbeatAt {
-                let resolved = try WorkPlanMachinesSnapshot.resolveLiveness(
-                    status: .connected,
-                    observedAt: observedAt,
-                    liveness: nil,
-                    livenessSource: livenessSource,
-                    lastHeartbeatAt: heartbeatAt,
                     avgRttMs: avgRttMs,
                     now: now
                 )
@@ -445,20 +441,7 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                                           pattern: "[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
                         displayName = try AccountConnections.label(c.value("displayName"), maximum: 200)
                         if let rawEfforts = try c.optional("efforts", as: [String].self) {
-                            guard !rawEfforts.isEmpty, rawEfforts.count <= WorkBootstrapEffort.allCases.count else {
-                                throw ContractViolation.invalidValue
-                            }
-                            var seen = Set<WorkBootstrapEffort>()
-                            var parsed: [WorkBootstrapEffort] = []
-                            parsed.reserveCapacity(rawEfforts.count)
-                            for raw in rawEfforts {
-                                guard let level = WorkBootstrapEffort(rawValue: raw),
-                                      seen.insert(level).inserted else {
-                                    throw ContractViolation.invalidValue
-                                }
-                                parsed.append(level)
-                            }
-                            efforts = parsed
+                            efforts = try AgentModelBootstrapContract.parseUniqueEfforts(rawEfforts)
                         } else {
                             efforts = nil
                         }
@@ -497,11 +480,6 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                     guard WorkPlanMachinesSnapshot.Fact.Status(rawValue: status) != nil else {
                         throw ContractViolation.invalidValue
                     }
-                    if c.contains(Field("observedAt")) {
-                        observedAt = try c.integer("observedAt")
-                    } else {
-                        observedAt = nil
-                    }
                     if let name = try c.optional("displayName", as: String.self) {
                         guard (1...64).contains(name.utf16.count) else { throw ContractViolation.invalidValue }
                         displayName = name
@@ -510,28 +488,12 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
                     }
                     liveness = try c.value("liveness")
                     livenessSource = try c.value("livenessSource")
-                    if c.contains(Field("lastHeartbeatAt")) {
-                        lastHeartbeatAt = try c.integer("lastHeartbeatAt")
-                    } else {
-                        lastHeartbeatAt = nil
-                    }
-                    if c.contains(Field("avgRttMs")) {
-                        let rtt = try c.integer("avgRttMs")
-                        guard rtt <= WorkHeartbeatThresholds.maxRttMs else {
-                            throw ContractViolation.invalidValue
-                        }
-                        avgRttMs = rtt
-                    } else {
-                        avgRttMs = nil
-                    }
-                    switch livenessSource {
-                    case .heartbeat:
-                        guard lastHeartbeatAt != nil else { throw ContractViolation.invariant }
-                    case .legacyFact:
-                        guard lastHeartbeatAt == nil, avgRttMs == nil else {
-                            throw ContractViolation.invariant
-                        }
-                    }
+                    let telemetry = try AgentModelBootstrapContract.LivenessTelemetry.decode(
+                        from: c, livenessSource: livenessSource
+                    )
+                    observedAt = telemetry.observedAt
+                    lastHeartbeatAt = telemetry.lastHeartbeatAt
+                    avgRttMs = telemetry.avgRttMs
                     if let parsedModels = try c.optional("models", as: [SnapshotModel].self) {
                         guard parsedModels.count <= AgentModelBootstrapContract.maxPlanModels,
                               Set(parsedModels.map(\.id)).count == parsedModels.count else {
@@ -665,14 +627,15 @@ public struct AgentModelBootstrapWire: Decodable, Equatable, Sendable {
             accountConsent = try c.value("accountConsent")
             let plansContainer = try c.nestedContainer(keyedBy: Field.self, forKey: Field("plans"))
             try plansContainer.closed(Set(AgentModelBootstrapContract.catalogueOrder16))
-            codex = try plansContainer.value("codex")
-            claude = try plansContainer.value("claude")
-            antigravity = try plansContainer.value("antigravity")
-            openCodeGo = try plansContainer.value("opencode-go")
-            try codex.validate(expectedPlan: "codex")
-            try claude.validate(expectedPlan: "claude")
-            try antigravity.validate(expectedPlan: "antigravity")
-            try openCodeGo.validate(expectedPlan: "opencode-go")
+            func decodePlan(_ name: String) throws -> PlanEntry {
+                let entry: PlanEntry = try plansContainer.value(name)
+                try entry.validate(expectedPlan: name)
+                return entry
+            }
+            codex = try decodePlan("codex")
+            claude = try decodePlan("claude")
+            antigravity = try decodePlan("antigravity")
+            openCodeGo = try decodePlan("opencode-go")
             let rawConnections: StrictAccountConnectionsWire = try c.value("accountConnections")
             accountConnections = rawConnections.connections
             subscriptions = try c.value("subscriptions")
