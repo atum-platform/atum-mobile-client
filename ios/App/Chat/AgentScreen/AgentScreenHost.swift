@@ -90,7 +90,7 @@ struct AgentScreenHost: ViewModifier {
 /// end of the agent's working line, there only while the Screen is available.
 struct AgentScreenWatchButton: View {
     @Environment(\.agentScreenWatch) private var watch
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
 
     var body: some View {
         if let watch, let design = theme?.design {

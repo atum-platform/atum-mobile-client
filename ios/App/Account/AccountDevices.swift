@@ -137,27 +137,12 @@ extension LiveMatrixSession {
     /// homeserver with the session's bearer (HTTPS only, no cookies, no
     /// redirects followed), as the company Activity read does.
     func ownDevicesJSON() async throws -> Data {
-        try runtime.requireCurrent()
-        let session = try runtime.client.session()
-        let response: MatrixHomeserverHTTP.Response
-        do {
-            response = try await MatrixHomeserverHTTP.send(
-                homeserver: session.homeserverUrl,
-                percentEncodedPath: "/_matrix/client/v3/devices",
-                accessToken: session.accessToken,
-                acceptedStatuses: [200]
-            )
-        } catch MatrixHomeserverHTTP.Error.invalidEndpoint,
-                MatrixHomeserverHTTP.Error.invalidPath,
-                MatrixHomeserverHTTP.Error.invalidToken {
-            throw AccountDevicesFailure.invalid
-        } catch MatrixHomeserverHTTP.Error.unexpectedStatus,
-                MatrixHomeserverHTTP.Error.redirectRefused,
-                MatrixHomeserverHTTP.Error.responseTooLarge {
-            throw AccountDevicesFailure.refused
-        }
-        try runtime.requireCurrent()
-        return response.body
+        try await homeserverRequest(
+            path: "/_matrix/client/v3/devices",
+            acceptedStatuses: [200],
+            invalid: AccountDevicesFailure.invalid,
+            refused: AccountDevicesFailure.refused
+        ).body
     }
 
     /// This session's own device ID, to leave this phone out of the list.

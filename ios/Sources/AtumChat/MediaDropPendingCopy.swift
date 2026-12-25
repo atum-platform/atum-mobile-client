@@ -26,18 +26,9 @@ public enum MediaDropPendingCopy {
 
     public static let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
 
-    static let tables: [String: [Key: String]] = [
-        "en": [.dropToAttach: "Drop to attach",
-               .dropToAttachHint: "Photos and files are added to your message."],
-        "vi": [.dropToAttach: "Thả để đính kèm",
-               .dropToAttachHint: "Ảnh và tệp sẽ được thêm vào tin nhắn của bạn."],
-        "ja": [.dropToAttach: "ドロップして添付",
-               .dropToAttachHint: "写真とファイルがメッセージに追加されます。"],
-        "zh": [.dropToAttach: "松手即可添加附件",
-               .dropToAttachHint: "照片和文件会添加到你的消息中。"],
-        "zh-Hant": [.dropToAttach: "放開即可加入附件",
-                    .dropToAttachHint: "照片和檔案會加入你的訊息中。"],
-    ]
+    static let tables: [String: [Key: String]] = AtumCopyTable.load(
+        named: "MediaDropPendingCopy", bundle: AtumCopyTable.resourceBundle
+    ).byLocale()
 
     /// The pending value in `locale` (English for a locale without a table).
     public static func text(_ key: Key, locale: String) -> String {
@@ -65,18 +56,9 @@ public enum AppChatMediaPendingCopy {
 
     public static let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
 
-    static let tables: [String: [Key: String]] = [
-        "en": [.readsTextAndPhotos: "This app can only read text and photos.",
-               .readsTextOnly: "This app can only read text messages."],
-        "vi": [.readsTextAndPhotos: "Ứng dụng này chỉ đọc được tin nhắn văn bản và ảnh.",
-               .readsTextOnly: "Ứng dụng này chỉ đọc được tin nhắn văn bản."],
-        "ja": [.readsTextAndPhotos: "このアプリはテキストと写真のみ読み取れます。",
-               .readsTextOnly: "このアプリはテキストメッセージのみ読み取れます。"],
-        "zh": [.readsTextAndPhotos: "此应用仅支持阅读文字和照片。",
-               .readsTextOnly: "此应用仅支持阅读文字消息。"],
-        "zh-Hant": [.readsTextAndPhotos: "此應用程式僅支援閱讀文字與照片。",
-                    .readsTextOnly: "此應用程式僅支援閱讀文字訊息。"],
-    ]
+    static let tables: [String: [Key: String]] = AtumCopyTable.load(
+        named: "AppChatMediaPendingCopy", bundle: AtumCopyTable.resourceBundle
+    ).byLocale()
 
     /// The pending value in `locale` (English for a locale without a table).
     public static func text(_ key: Key, locale: String) -> String {

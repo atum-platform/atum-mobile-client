@@ -2,6 +2,7 @@ import AtumChat
 import AtumNativeAPI
 @testable import AtumMobile
 import Foundation
+import enum MatrixRustSDK.ClientError
 import XCTest
 
 @MainActor
@@ -112,15 +113,43 @@ final class CaptureDeliveryTests: XCTestCase {
         try await assertHeld("mediaTooLarge", failedUpload: { _ in throw CaptureDelivery.Failure.mediaTooLarge })
     }
 
-    func testNonJSONUpload413HoldsCaptureAcrossRelaunch() async throws {
-        try await assertHeld("mediaTooLarge", failedUpload: { bytes in
-            let request = URLRequest(url: try XCTUnwrap(URL(string: "https://matrix.example/_matrix/media/v3/upload")))
-            return try await CaptureDelivery.uploadMedia(bytes, request: request) { request in
-                XCTAssertEqual(request.httpMethod, "POST")
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/octet-stream")
-                XCTAssertEqual(request.httpBody, bytes)
-                return (Data("Payload Too Large".utf8), 413)
+    func testUploadWaitRetiresOnTimeoutAndCancellationBeforeSDKReturns() async throws {
+        for cancel in [false, true] {
+            let (started, signal) = AsyncStream<Void>.makeStream()
+            var pending: CheckedContinuation<String, Never>?
+            let task = Task {
+                try await CaptureDelivery.awaitMediaUpload(timeout: cancel ? .seconds(10) : .milliseconds(50)) {
+                    await withCheckedContinuation { continuation in
+                        pending = continuation
+                        signal.yield(())
+                    }
+                }
             }
+            for await _ in started { break }
+            if cancel { task.cancel() }
+            do {
+                _ = try await task.value
+                XCTFail("A retired upload must not return a media URL")
+            } catch is CancellationError {
+                XCTAssertTrue(cancel)
+            } catch let error as URLError {
+                XCTAssertFalse(cancel)
+                XCTAssertEqual(error.code, .timedOut)
+            }
+            pending?.resume(returning: "mxc://matrix.example/late")
+        }
+    }
+
+    func testNonJSONUpload413HoldsCaptureAcrossRelaunch() async throws {
+        try await assertHeld("mediaTooLarge", failedUpload: { _ in
+            throw CaptureDelivery.mapMediaUploadError(
+                ClientError.Generic(msg: "HTTP 413 Payload Too Large", details: nil)
+            )
+        })
+        try await assertHeld("mediaTooLarge", failedUpload: { _ in
+            throw CaptureDelivery.mapMediaUploadError(
+                ClientError.MatrixApi(kind: .tooLarge, code: "M_TOO_LARGE", msg: "Too large", details: nil)
+            )
         })
     }
 

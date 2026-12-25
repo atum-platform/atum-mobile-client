@@ -35,9 +35,11 @@ struct ScriptedGroupThreadsCapture: ViewModifier {
                              ChatThreadSummaries(mode: .transcript, threads: live.summaries, open: { _ in }))
                 .environment(\.chatPinMenu, live.pinMenu.map { ChatPinMenu(context: $0) { _, _ in } })
         case .thread?:
-            ChatScreen(store: store, design: design, mediaAccess: ScriptedMediaAccess.access,
-                       thread: GroupThreadScreen.chrome(design: design, place: title, followed: false,
-                                                        pending: false, toggle: {}))
+            ChatScreen(store: store, design: design,
+                       presentation: ChatScreenPresentation(
+                           thread: GroupThreadScreen.chrome(design: design, place: title, followed: false,
+                                                            pending: false, toggle: {})),
+                       dependencies: ChatScreenDependencies(mediaAccess: ScriptedMediaAccess.access))
                 .environment(\.chatThreadSummaries,
                              ChatThreadSummaries(mode: .insideThread(rootID: live.threads?.first?.root.eventID ?? ""),
                                                  threads: live.summaries, open: { _ in }))

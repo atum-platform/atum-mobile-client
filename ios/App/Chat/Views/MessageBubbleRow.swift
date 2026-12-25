@@ -14,22 +14,24 @@ struct MessageBubbleRow: View {
     var isGrowing = false
     var isBotReplyActive = false
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.chatActions) private var actions
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.chatRoomFace) private var roomFace
-    @Environment(\.chatMembers) private var members
-    @Environment(\.chatFlatRuns) private var flat
-    @Environment(\.chatNeutralPeerFace) private var neutralPeerFace
-    @Environment(\.chatCompanyBot) private var companyBot
-    @Environment(\.chatLoadMatrixThumbnail) private var loadMatrixThumbnail
-    @Environment(\.chatSeenSlotRowID) private var seenSlotRowID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.chatRowInteractions) private var interactions
-    @Environment(\.chatBubbleLook) private var bubbleLook
-    @Environment(\.appBotPresentation) private var appBot
     @State private var foldTick = 0
     @State private var disclosure = RichTextDisclosure()
+
+    private var theme: ChatTheme? { chat.theme }
+    private var actions: ChatActions { chat.actions }
+    private var roomFace: ChatFace? { chat.roomFace }
+    private var members: [String: ChatInfoMember] { chat.members }
+    private var flat: Bool { chat.flatRuns }
+    private var neutralPeerFace: Bool { chat.neutralPeerFace }
+    private var companyBot: CompanyBotChatRows? { chat.companyBot }
+    private var loadMatrixThumbnail: ChatThumbnailLoader? { chat.loadMatrixThumbnail }
+    private var seenSlotRowID: String? { chat.seenSlotRowID }
+    private var interactions: ChatRowInteractions { chat.interactions }
+    private var bubbleLook: ChatBubbleLook? { chat.bubbleLook }
+    private var appBot: AppBotPresentation? { chat.appBot }
 
     static let avatarSize: CGFloat = 24
     static let avatarGap: CGFloat = 7
@@ -610,7 +612,7 @@ struct ImageBox: View {
     let fill: Color
     let shape: UnevenRoundedRectangle
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     static let maxSide: CGFloat = 240
@@ -644,7 +646,7 @@ struct ImageBox: View {
 struct FileCard: View {
     let name: String
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -666,7 +668,7 @@ struct SenderLine: View {
     var avatarKind: AtumAvatarKind = .person
     var appBot: AppBotPresentation? = nil
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -699,7 +701,7 @@ private extension View {
 private struct SendEntrance: ViewModifier {
     let row: ChatRow
 
-    @Environment(\.chatReducesMotion) private var reduceMotion
+    @Environment(\.chatRowEnvironment.reducesMotion) private var reduceMotion
     @State private var landed = false
 
     static let rise: CGFloat = 28

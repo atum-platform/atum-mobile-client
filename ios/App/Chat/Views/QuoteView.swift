@@ -19,8 +19,7 @@ struct QuoteView: View {
     /// The quote's strength inside your own ink bubble.
     static let ownOpacity = 0.72
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.chatRowInteractions) private var interactions
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -30,9 +29,9 @@ struct QuoteView: View {
     static let quoteID = "quote"
 
     var body: some View {
-        if let theme {
+        if let theme = chat.theme {
             Button {
-                if let eventID = row.item.replyTo { interactions.showOriginal(eventID) }
+                if let eventID = row.item.replyTo { chat.interactions.showOriginal(eventID) }
             } label: {
                 HStack(alignment: .top, spacing: 8) {
                     RoundedRectangle(cornerRadius: 1)
@@ -86,10 +85,8 @@ struct QuoteView: View {
 
     private func name(sender: String, senderName: String?, theme: ChatTheme) -> String {
         if let senderName, !senderName.isEmpty { return senderName }
-        return sender == ownSender ? theme.copy.text(.you) : roomTitle
+        return sender == chat.ownUserID ? theme.copy.text(.you) : roomTitle
     }
-
-    @Environment(\.chatOwnUserID) private var ownSender
 
     /// The original's words as its row shows them: mine literally (B6),
     /// everyone else's (answers, people) without their markdown, as the
@@ -97,7 +94,7 @@ struct QuoteView: View {
     private func text(_ preview: ReplyPreview, sender: String, theme: ChatTheme) -> String {
         switch preview {
         case let .text(body):
-            sender == ownSender
+            sender == chat.ownUserID
                 ? body.split(whereSeparator: \.isNewline).joined(separator: " ")
                 : QuotePlainText.text(body)
         case .image: theme.copy.text(.photo)

@@ -8,13 +8,8 @@ struct DeliveryLine: View {
     let row: ChatRow
     let kind: RoomKind
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.messageActions) private var presenter
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.chatOwnUserID) private var ownUserID
-    @Environment(\.chatRoomFace) private var roomFace
-    @Environment(\.chatMembers) private var members
-    @Environment(\.chatFlatRuns) private var flat
 
     static func shows(_ row: ChatRow, flat: Bool) -> Bool {
         hasMark(row, flat: flat) || (flat && row.grouping.showsEdited)
@@ -51,10 +46,10 @@ struct DeliveryLine: View {
     }
 
     var body: some View {
-        if let theme {
+        if let theme = chat.theme {
             let quiet = theme.quiet(scheme)
-            let showsEdited = flat && row.grouping.showsEdited
-            let hasMark = Self.hasMark(row, flat: flat)
+            let showsEdited = chat.flatRuns && row.grouping.showsEdited
+            let hasMark = Self.hasMark(row, flat: chat.flatRuns)
             HStack(spacing: theme.design.kit.space(.s1)) {
                 if showsEdited {
                     Text(theme.copy.text(.edited))
@@ -81,7 +76,7 @@ struct DeliveryLine: View {
         switch row.delivery {
         case .none:
             EmptyView()
-        case .sending where !flat:
+        case .sending where !chat.flatRuns:
             EmptyView()
         case .sending:
             Image(theme.design.symbol("Clock"))
@@ -90,7 +85,7 @@ struct DeliveryLine: View {
                 .accessibilityHidden(true)
         case .failed:
             Button {
-                presenter?.showFailedSend(row)
+                chat.messageActions?.showFailedSend(row)
             } label: {
                 Label {
                     Text(theme.copy.text(.notSent))
@@ -105,14 +100,14 @@ struct DeliveryLine: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier(AccessibilityID.sendFailed)
         case let .seen(readerCount):
-            ReaderAvatarMarks(readers: readers, readerCount: readerCount, kind: kind, roomFace: roomFace,
-                              members: members, scheme: scheme, theme: theme)
+            ReaderAvatarMarks(readers: readers, readerCount: readerCount, kind: kind, roomFace: chat.roomFace,
+                              members: chat.members, scheme: scheme, theme: theme)
         }
     }
 
     private var readers: [ChatReader] {
         if !row.readers.isEmpty { return row.readers }
-        return row.item.receiptUserIDs.filter { $0 != ownUserID }.map { ChatReader(userID: $0) }
+        return row.item.receiptUserIDs.filter { $0 != chat.ownUserID }.map { ChatReader(userID: $0) }
     }
 }
 
@@ -202,12 +197,11 @@ struct ServedOnMacLine: View {
     let served: ServedOnMac
     let rowID: String
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.chatOwnMacNames) private var macNames
 
     var body: some View {
-        if let theme, let name = served.name(in: macNames) {
+        if let theme = chat.theme, let name = served.name(in: chat.ownMacNames) {
             HStack(spacing: theme.design.kit.space(.s1)) {
                 Image(theme.design.symbol(AtumGlyph.laptop.rawValue))
                     .accessibilityHidden(true)
@@ -262,11 +256,4 @@ enum MultiMacText {
 
 private extension EdgeInsets {
     var negated: EdgeInsets { EdgeInsets(top: -top, leading: -leading, bottom: -bottom, trailing: -trailing) }
-}
-
-extension EnvironmentValues {
-    @Entry var chatSeenSlotRowID: String? = nil
-    /// The owner's own Macs by device ID, installed by `ChatScreen` in the
-    /// owner's private assistant chat only.
-    @Entry var chatOwnMacNames: [String: String] = [:]
 }

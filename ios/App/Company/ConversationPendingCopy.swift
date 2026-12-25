@@ -10,33 +10,25 @@ enum ConversationPendingCopy {
         named: "ConversationPendingCopy", bundle: AtumCopyTable.resourceBundle
     ).byLocale()
 
+    private static let extras = AtumCopyTable.load(
+        named: "ConversationPendingCopyExtras", bundle: AtumCopyTable.resourceBundle
+    )
+
+    private static func format(_ key: String, value: String, locale: String) -> String {
+        let row = extras.entries[key]
+        let template = row?[locale] ?? row?["en"] ?? key
+        return AtumCopyTable.formatPositional(template, arguments: [.text(value)])
+    }
+
     static func peopleSelected(_ value: Int, locale: String) -> String {
-        switch locale {
-        case "vi": return "Đã chọn: \(value)"
-        case "ja": return "選択中: \(value)"
-        case "zh": return "已选择：\(value)"
-        case "zh-Hant": return "已選擇：\(value)"
-        default: return "Selected: \(value)"
-        }
+        format("peopleSelected", value: String(value), locale: locale)
     }
 
     static func conversationGroup(_ value: Int, locale: String) -> String {
-        switch locale {
-        case "vi": return "Nhóm \(value) người"
-        case "ja": return "\(value)人のグループ"
-        case "zh": return "\(value) 人群聊"
-        case "zh-Hant": return "\(value) 人群組"
-        default: return "Group of \(value)"
-        }
+        format("conversationGroup", value: String(value), locale: locale)
     }
 
     static func openConversation(_ value: String, locale: String) -> String {
-        switch locale {
-        case "vi": return "Mở cuộc trò chuyện với \(value)"
-        case "ja": return "\(value)との会話を開く"
-        case "zh": return "打开与 \(value) 的对话"
-        case "zh-Hant": return "開啟與 \(value) 的對話"
-        default: return "Open conversation with \(value)"
-        }
+        format("openConversation", value: value, locale: locale)
     }
 }

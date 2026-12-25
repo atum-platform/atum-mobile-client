@@ -26,19 +26,6 @@ public enum NativeDomainClientFailure: Error, Equatable, Sendable, CustomStringC
     public var debugDescription: String { description }
 }
 
-/// One roster read plus the optional A38 acknowledgement. The ack echoes the
-/// zone this caller sent or is absent; it is never another owner's value.
-/// Rechecked right before a write's bytes go out, at the first send and at
-/// the resend after a 401 refresh: a token read or a forced refresh can take
-/// long enough for the caller's preconditions (open checkout, the signed-in
-/// account, the live client) to change. `false` sends nothing.
-public typealias NativeDispatchGate = @MainActor @Sendable () -> Bool
-
-/// A dispatch gate said no: nothing was sent for this attempt.
-public struct NativeDispatchBlocked: Error, Equatable, Sendable {
-    public init() {}
-}
-
 public struct AgentsRead: Sendable {
     public let response: AgentsResponse
     public let timeZoneAck: String?
@@ -487,15 +474,14 @@ public struct AgentsRead: Sendable {
         let url = URL(string: "https://api.atumplatform.com/api/matrix/v1/look-assets/" + variant.sha256)!
         var request = URLRequest(url: url)
         request.setValue(variant.mime.rawValue, forHTTPHeaderField: "Accept")
-        let operation = NativeDomainBoundedOperation(
-            request: request, protocolClasses: protocolClasses, timeout: 20,
-            maximumBodyBytes: variant.bytes, expectedMediaType: variant.mime.rawValue
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: 20, resourceTimeout: 30, maximumBodyBytes: variant.bytes,
+            expectedMediaType: variant.mime.rawValue, refuseNonServerTrustChallenge: true,
+            protocolClasses: protocolClasses
         )
-        let result = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in operation.start(continuation) }
-        } onCancel: {
-            operation.cancel()
-        }
+        let result: AtumHTTPResponse
+        do { result = try await AtumHTTPTransport.send(request, policy: policy) }
+        catch { throw mapDomainTransportError(error) }
         guard result.status == 200 else { throw NativeDomainClientFailure.invalidResponse }
         return result.body
     }
@@ -898,14 +884,15 @@ public struct AgentsRead: Sendable {
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         request.setValue(session.locale.rawValue, forHTTPHeaderField: "Accept-Language")
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        let operation = NativeDomainBoundedOperation(
-            request: request, protocolClasses: protocolClasses, timeout: 15, maximumBodyBytes: 131_072
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: 15, resourceTimeout: 30, maximumBodyBytes: 131_072,
+            expectedMediaType: "application/json", refuseNonServerTrustChallenge: true,
+            protocolClasses: protocolClasses,
+            onRedirect: { @Sendable _ in NativeDomainClientFailure.invalidResponse }
         )
-        let response = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { operation.start($0) }
-        } onCancel: {
-            operation.cancel()
-        }
+        let response: AtumHTTPResponse
+        do { response = try await AtumHTTPTransport.send(request, policy: policy) }
+        catch { throw mapDomainTransportError(error) }
         try requireActiveTask()
         guard isCurrent() else { throw NativeDispatchBlocked() }
         guard response.status == 200 || (submittedForm != nil && [400, 409].contains(response.status)) else {
@@ -2995,26 +2982,44 @@ public struct AgentsRead: Sendable {
         if let companyWire { request.setValue(companyWire.rawValue, forHTTPHeaderField: CompanyWire.headerName) }
         request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let operation = NativeDomainBoundedOperation(request: request, protocolClasses: protocolClasses,
-                                                     timeout: url.path == CloudScheduleStop.path ? 40 : 15,
-                                                     maximumBodyBytes: maximumResponseBodyBytes,
-                                                     allowNonJSONStatuses: allowNonJSONStatuses)
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
+        let timeout: TimeInterval = url.path == CloudScheduleStop.path ? 40 : 15
+        let isMarketplaceRequest = request.value(forHTTPHeaderField: CompanyStoreContract.headerName)
+            == CompanyStoreContract.headerValue
+        let isBoardRequest = request.value(forHTTPHeaderField: CompanyBoardContract.headerName)
+            == CompanyBoardContract.headerValue
+        let onResponseHeaders: (@Sendable (Int, [String: String]) throws -> Void)?
+        if isMarketplaceRequest || isBoardRequest {
+            onResponseHeaders = { @Sendable status, _ in
+                // An interrupted error body must never turn an explicit access denial
+                // into a transport outage that would keep a cached Marketplace or Board visible.
+                if status == 403 || status == 404 {
+                    if isMarketplaceRequest { throw CompanyMarketplaceRefused() }
+                    if isBoardRequest { throw CompanyBoardRefused(accessDenied: true) }
+                }
+            }
+        } else {
+            onResponseHeaders = nil
+        }
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: timeout, resourceTimeout: max(30, timeout),
+            maximumBodyBytes: maximumResponseBodyBytes, expectedMediaType: "application/json",
+            allowNonJSONStatuses: allowNonJSONStatuses, refuseNonServerTrustChallenge: true,
+            protocolClasses: protocolClasses,
+            onResponseHeaders: onResponseHeaders
+        )
+        do {
+            return try await AtumHTTPTransport.send(request, policy: policy, beforeSend: {
                 // Keep the context checks and URLSession start in one main-actor turn.
                 // Authorization may have suspended, so check on every dispatch, including a 401 replay.
-                guard canSend?() != false, isCurrent() else {
-                    continuation.resume(throwing: NativeDomainClientFailure.cancelled)
-                    return
+                guard !Task.isCancelled, canSend?() != false, isCurrent() else {
+                    throw NativeDomainClientFailure.cancelled
                 }
                 if let dispatchGate, !dispatchGate() {
-                    continuation.resume(throwing: NativeDispatchBlocked())
-                    return
+                    throw NativeDispatchBlocked()
                 }
-                operation.start(continuation)
-            }
-        } onCancel: {
-            operation.cancel()
+            })
+        } catch {
+            throw mapDomainTransportError(error)
         }
     }
 
@@ -4092,224 +4097,40 @@ public extension PhoneRegistryError {
 // Reuse the bounded, redirect-refusing transport without invoking MAS authorization.
 /// No platform bearer or shared credentials are sent to the desktop.
 extension WorkMobileSyncClient {
+    @MainActor
     static func sendTunnelRequest(
         _ request: URLRequest, protocolClasses: [URLProtocol.Type]?, maximumBodyBytes: Int,
         dispatchGate: @escaping NativeDispatchGate
     ) async throws -> (status: Int, headers: [String: String], body: Data) {
-        let operation = NativeDomainBoundedOperation(
-            request: request, protocolClasses: protocolClasses, timeout: 15,
-            maximumBodyBytes: maximumBodyBytes, allowNonJSONStatuses: Set([204]).union(400...599)
+        let policy = AtumHTTPRequestPolicy(
+            requestTimeout: 15, resourceTimeout: 30, maximumBodyBytes: maximumBodyBytes,
+            expectedMediaType: "application/json", allowNonJSONStatuses: Set([204]).union(400...599),
+            refuseNonServerTrustChallenge: true, protocolClasses: protocolClasses
         )
-        let response: NativeDomainHTTPResponse = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                guard !Task.isCancelled, dispatchGate() else {
-                    continuation.resume(throwing: NativeDomainClientFailure.cancelled)
-                    return
-                }
-                operation.start(continuation)
-            }
-        } onCancel: {
-            operation.cancel()
+        let response: AtumHTTPResponse
+        do {
+            response = try await AtumHTTPTransport.send(request, policy: policy, beforeSend: {
+                guard !Task.isCancelled, dispatchGate() else { throw NativeDomainClientFailure.cancelled }
+            })
+        } catch {
+            throw mapDomainTransportError(error)
         }
         return (response.status, response.headers, response.body)
     }
 }
 
-private struct NativeDomainHTTPResponse: Sendable {
-    let status: Int
-    let headers: [String: String]
-    let body: Data
-}
+private typealias NativeDomainHTTPResponse = AtumHTTPResponse
 
-/// One bounded ephemeral read. JSON callers may retain a non-200 body to
-/// decode the frozen error envelope.
-private final class NativeDomainBoundedOperation: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let lock = NSLock()
-    private let request: URLRequest
-    private let protocolClasses: [URLProtocol.Type]?
-    private let maximumBodyBytes: Int
-    private let timeout: TimeInterval
-    private let expectedMediaType: String
-    private let allowNonJSONStatuses: Set<Int>
-    private var session: URLSession?
-    private var task: URLSessionTask?
-    private var continuation: CheckedContinuation<NativeDomainHTTPResponse, any Error>?
-    private var status: Int?
-    private var headers: [String: String] = [:]
-    private var bytes = Data()
-    private var acceptedResponse = false
-    private var finished = false
-
-    init(request: URLRequest, protocolClasses: [URLProtocol.Type]?, timeout: TimeInterval,
-         maximumBodyBytes: Int, expectedMediaType: String = "application/json",
-         allowNonJSONStatuses: Set<Int> = []) {
-        self.request = request
-        self.protocolClasses = protocolClasses
-        self.timeout = timeout
-        self.maximumBodyBytes = maximumBodyBytes
-        self.expectedMediaType = expectedMediaType
-        self.allowNonJSONStatuses = allowNonJSONStatuses
-    }
-
-    func start(_ continuation: CheckedContinuation<NativeDomainHTTPResponse, any Error>) {
-        let task: URLSessionTask? = lock.withLock {
-            guard !finished else { return nil }
-            self.continuation = continuation
-            let config = URLSessionConfiguration.ephemeral
-            config.httpCookieStorage = nil
-            config.httpShouldSetCookies = false
-            config.urlCredentialStorage = nil
-            config.urlCache = nil
-            config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            config.timeoutIntervalForRequest = timeout
-            config.timeoutIntervalForResource = max(30, timeout)
-            config.waitsForConnectivity = false
-            if let protocolClasses { config.protocolClasses = protocolClasses }
-            let queue = OperationQueue()
-            queue.maxConcurrentOperationCount = 1
-            let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
-            self.session = session
-            var input = request
-            input.httpShouldHandleCookies = false
-            input.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            let task = session.dataTask(with: input)
-            self.task = task
-            return task
-        }
-        guard let task else {
-            continuation.resume(throwing: NativeDomainClientFailure.cancelled)
-            return
-        }
-        task.resume()
-    }
-
-    func cancel() { finish(.failure(NativeDomainClientFailure.cancelled)) }
-
-    private func finish(_ result: Result<NativeDomainHTTPResponse, any Error>) {
-        let completion: (CheckedContinuation<NativeDomainHTTPResponse, any Error>?, URLSession?)? = lock.withLock {
-            guard !finished else { return nil }
-            finished = true
-            let values = (continuation, session)
-            continuation = nil
-            session = nil
-            task = nil
-            status = nil
-            headers.removeAll(keepingCapacity: false)
-            bytes.removeAll(keepingCapacity: false)
-            return values
-        }
-        guard let completion else { return }
-        completion.1?.invalidateAndCancel()
-        completion.0?.resume(with: result)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-        finish(.failure(NativeDomainClientFailure.redirectRefused))
-    }
-
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        handle(challenge, completionHandler)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        handle(challenge, completionHandler)
-    }
-
-    private func handle(_ challenge: URLAuthenticationChallenge,
-                        _ completion: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
-            completion(.performDefaultHandling, nil)
-        } else {
-            completion(.cancelAuthenticationChallenge, nil)
-            finish(.failure(NativeDomainClientFailure.authenticationRefused))
-        }
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let response = response as? HTTPURLResponse, response.url == request.url else {
-            completionHandler(.cancel)
-            finish(.failure(NativeDomainClientFailure.invalidResponse))
-            return
-        }
-        // An interrupted error body must never turn an explicit access denial
-        // into a transport outage that would keep a cached Marketplace visible.
-        if (response.statusCode == 403 || response.statusCode == 404),
-           request.value(forHTTPHeaderField: CompanyStoreContract.headerName) == CompanyStoreContract.headerValue {
-            completionHandler(.cancel)
-            finish(.failure(CompanyMarketplaceRefused()))
-            return
-        }
-        // The Board's denials are final at the headers too: a truncated error body
-        // must not read as an outage that keeps a cached board on screen.
-        if (response.statusCode == 403 || response.statusCode == 404),
-           request.value(forHTTPHeaderField: CompanyBoardContract.headerName) == CompanyBoardContract.headerValue {
-            completionHandler(.cancel)
-            finish(.failure(CompanyBoardRefused(accessDenied: true)))
-            return
-        }
-        // RFC 9110: 304 Not Modified carries no message body and may omit Content-Type.
-        // Selected status codes (e.g. 404/501 on optional bootstrap endpoints) may also return
-        // proxy/CDN HTML or empty bodies.
-        if response.statusCode != 304 && !allowNonJSONStatuses.contains(response.statusCode) {
-            guard let contentType = response.value(forHTTPHeaderField: "Content-Type"),
-                  let mediaType = contentType.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first,
-                  mediaType.trimmingCharacters(in: .whitespacesAndNewlines)
-                      .caseInsensitiveCompare(expectedMediaType) == .orderedSame else {
-                completionHandler(.cancel)
-                finish(.failure(NativeDomainClientFailure.invalidResponse))
-                return
-            }
-        }
-        if let rawLength = response.value(forHTTPHeaderField: "Content-Length") {
-            guard !rawLength.isEmpty, rawLength.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  let length = Int64(rawLength) else {
-                completionHandler(.cancel)
-                finish(.failure(NativeDomainClientFailure.invalidResponse))
-                return
-            }
-            guard length <= maximumBodyBytes else {
-                completionHandler(.cancel)
-                finish(.failure(NativeDomainClientFailure.responseTooLarge))
-                return
-            }
-        }
-        let responseHeaders = response.allHeaderFields.reduce(into: [String: String]()) { values, pair in
-            guard let key = pair.key as? String, let value = pair.value as? String else { return }
-            values[key] = value
-        }
-        lock.withLock {
-            guard !finished else { return }
-            status = response.statusCode
-            headers = responseHeaders
-            acceptedResponse = true
-        }
-        completionHandler(.allow)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let oversized = lock.withLock {
-            guard !finished else { return false }
-            guard data.count <= maximumBodyBytes, bytes.count <= maximumBodyBytes - data.count else { return true }
-            bytes.append(data)
-            return false
-        }
-        if oversized { finish(.failure(NativeDomainClientFailure.responseTooLarge)) }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if error != nil {
-            finish(.failure(NativeDomainClientFailure.transportUnavailable))
-            return
-        }
-        let result: Result<NativeDomainHTTPResponse, any Error> = lock.withLock {
-            guard acceptedResponse, let status else { return .failure(NativeDomainClientFailure.invalidResponse) }
-            return .success(NativeDomainHTTPResponse(status: status, headers: headers, body: bytes))
-        }
-        finish(result)
+private func mapDomainTransportError(_ error: any Error) -> any Error {
+    guard let transport = error as? AtumHTTPTransportError else { return error }
+    switch transport {
+    case .invalidRequest: return NativeDomainClientFailure.invalidRequest
+    case .invalidResponse: return NativeDomainClientFailure.invalidResponse
+    case .responseTooLarge: return NativeDomainClientFailure.responseTooLarge
+    case .redirectRefused: return NativeDomainClientFailure.redirectRefused
+    case .authenticationRefused: return NativeDomainClientFailure.authenticationRefused
+    case .cancelled, .dispatchBlocked: return NativeDomainClientFailure.cancelled
+    case .offline, .timedOut, .secureConnectionFailed, .transportUnavailable:
+        return NativeDomainClientFailure.transportUnavailable
     }
 }

@@ -10,13 +10,11 @@ struct ReactionChips: View {
     let row: ChatRow
     let trailing: Bool
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.chatActions) private var actions
-    @Environment(\.chatOwnUserID) private var ownUserID
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if let theme {
+        if let theme = chat.theme {
             ChipFlow(spacing: 6, trailing: trailing) {
                 ForEach(row.item.reactions, id: \.key) { reaction in
                     chip(reaction, theme: theme)
@@ -27,10 +25,10 @@ struct ReactionChips: View {
     }
 
     private func chip(_ reaction: ChatReaction, theme: ChatTheme) -> some View {
-        let mine = reaction.includes(ownUserID)
+        let mine = reaction.includes(chat.ownUserID)
         let ink = theme.color("ink", scheme)
         return Button {
-            actions.toggleReaction(row.id, reaction.key)
+            chat.actions.toggleReaction(row.id, reaction.key)
         } label: {
             HStack(spacing: 4) {
                 Text(verbatim: reaction.key)

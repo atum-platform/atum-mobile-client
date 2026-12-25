@@ -171,17 +171,14 @@ private struct ChatRowMenu: ViewModifier {
     let roomTitle: String
     let parsedBody: AttributedString?
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.chatActions) private var actions
-    @Environment(\.chatOwnUserID) private var ownUserID
-    @Environment(\.messageActions) private var presenter
+    @Environment(\.chatRowEnvironment) private var chat
 
     func body(content: Content) -> some View {
-        if let theme, let presenter {
+        if let theme = chat.theme, let presenter = chat.messageActions {
             content.messageMenu(row: row, kind: kind, roomTitle: roomTitle,
-                                ownUserID: ownUserID.isEmpty ? nil : ownUserID,
+                                ownUserID: chat.ownUserID.isEmpty ? nil : chat.ownUserID,
                                 parsedBody: parsedBody,
-                                design: theme.design, actions: actions, presenter: presenter)
+                                design: theme.design, actions: chat.actions, presenter: presenter)
         } else {
             content
         }
@@ -215,7 +212,7 @@ extension View {
 private struct ChatMotionModifier<Value: Equatable>: ViewModifier {
     let motion: Motion
     let value: Value
-    @Environment(\.chatReducesMotion) private var reduceMotion
+    @Environment(\.chatRowEnvironment.reducesMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content.animation(ChatMotion.animation(motion, reduceMotion: reduceMotion), value: value)
@@ -224,7 +221,7 @@ private struct ChatMotionModifier<Value: Equatable>: ViewModifier {
 
 private struct ChatMotionTransitionModifier: ViewModifier {
     let base: AnyTransition
-    @Environment(\.chatReducesMotion) private var reduceMotion
+    @Environment(\.chatRowEnvironment.reducesMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content.transition(ChatMotion.transition(base, reduceMotion: reduceMotion))

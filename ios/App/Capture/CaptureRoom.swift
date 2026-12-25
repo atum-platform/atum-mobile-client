@@ -2,92 +2,9 @@ import AtumNativeAPI
 import Foundation
 import MatrixRustSDK
 
-@MainActor
-final class CaptureRoom {
+/// Constants and Matrix ID validators for retired `io.atum.capture_room` rooms.
+enum CaptureRoom {
     nonisolated static let marker = "io.atum.capture_room"
-
-    struct Operations {
-        let read: @MainActor () async throws -> String?
-        let isJoined: @MainActor (String) async throws -> Bool
-        let create: @MainActor () async throws -> String
-        let write: @MainActor (String) async throws -> Void
-        let leave: @MainActor (String) async throws -> Void
-        let register: @MainActor (String) async throws -> Void
-    }
-
-    private let operations: Operations
-    private var ensuring: Task<String, Error>?
-    private var candidate: String?
-
-    init(operations: Operations) {
-        self.operations = operations
-    }
-
-    /// Retired `io.atum.capture_room` creation path: live voice capture delivers
-    /// directly into the chosen cloud assistant's verified Matrix room and never
-    /// creates or registers dedicated capture rooms. Kept as a fail-closed stub
-    /// for session wiring until `LiveCaptureSession` drops the unused property.
-    convenience init(matrix: LiveMatrixSession, intake: CaptureIntakeClient) {
-        self.init(operations: Operations(
-            read: { nil },
-            isJoined: { _ in false },
-            create: { throw CaptureRoomFailure.unavailable },
-            write: { _ in throw CaptureRoomFailure.unavailable },
-            leave: { _ in throw CaptureRoomFailure.unavailable },
-            register: { _ in throw CaptureRoomFailure.unavailable }
-        ))
-    }
-
-    func ensure() async throws -> String {
-        if let ensuring { return try await ensuring.value }
-        let task = Task { try await resolve() }
-        ensuring = task
-        defer { ensuring = nil }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
-    }
-
-    private func resolve() async throws -> String {
-        if let existing = try await joinedPointer() {
-            try await adopt(existing)
-            return existing
-        }
-
-        let created: String
-        if let candidate {
-            created = candidate
-        } else {
-            created = try await operations.create()
-            candidate = created
-        }
-        // Check both before and after publishing to narrow the cross-device
-        // race. Matrix account data has no compare-and-swap operation.
-        if let winner = try await joinedPointer() {
-            try await adopt(winner)
-            return winner
-        }
-        try await operations.write(created)
-        guard let winner = try await joinedPointer() else { throw CaptureRoomFailure.unavailable }
-        try await adopt(winner)
-        return winner
-    }
-
-    private func joinedPointer() async throws -> String? {
-        guard let id = try await operations.read(), Self.isRoomID(id),
-              try await operations.isJoined(id) else { return nil }
-        return id
-    }
-
-    private func adopt(_ winner: String) async throws {
-        if let candidate, candidate != winner {
-            try await operations.leave(candidate)
-        }
-        candidate = nil
-        try await operations.register(winner)
-    }
 
     nonisolated static func isRoomID(_ value: String) -> Bool {
         isMatrixID(value, sigil: 33)
@@ -137,8 +54,8 @@ extension LiveMatrixSession {
                 return .captureRoom
             }
             let path = try captureRoomPath(roomID) + "/state/" + CaptureRoom.marker
-            let (data, status) = try await authenticatedHomeserverRequest(path: path, timeout: 5)
-            return RetiredCaptureRoomClassifier.classifyStateResponse(status: status, body: data)
+            let response = try await homeserverRequest(path: path, timeout: 5)
+            return RetiredCaptureRoomClassifier.classifyStateResponse(status: response.status, body: response.body)
         } catch {
             return .unavailable
         }
@@ -160,47 +77,6 @@ extension LiveMatrixSession {
         } catch {
             throw CaptureRoomFailure.unavailable
         }
-    }
-}
-
-enum CaptureRoomProof {
-    private struct StateEvent: Decodable {
-        let type: String
-        let state_key: String
-        let content: Content
-    }
-
-    private struct Content: Decodable {
-        let algorithm: String?
-        let join_rule: String?
-        let membership: String?
-        let v: Int?
-
-        private enum CodingKeys: String, CodingKey { case algorithm, join_rule, membership, v }
-
-        init(from decoder: Decoder) throws {
-            let fields = try decoder.container(keyedBy: CodingKeys.self)
-            algorithm = try? fields.decode(String.self, forKey: .algorithm)
-            join_rule = try? fields.decode(String.self, forKey: .join_rule)
-            membership = try? fields.decode(String.self, forKey: .membership)
-            v = try? fields.decode(Int.self, forKey: .v)
-        }
-    }
-
-    static func isValid(_ data: Data, owner: String) throws -> Bool {
-        let events = try JSONDecoder().decode([StateEvent].self, from: data)
-        func state(_ type: String) -> Content? {
-            events.first { $0.type == type && $0.state_key.isEmpty }?.content
-        }
-        let members = events.filter { $0.type == "m.room.member" }
-        let joined = members.filter { $0.content.membership == "join" }
-        return state(CaptureRoom.marker)?.v == 1
-            && state("m.room.encryption")?.algorithm == "m.megolm.v1.aes-sha2"
-            && state("m.room.join_rules")?.join_rule == "invite"
-            && joined.map(\.state_key) == [owner]
-            && members.allSatisfy { $0.content.membership != nil }
-            && !members.contains { ["invite", "knock"].contains($0.content.membership ?? "") }
-            && !events.contains { $0.type == "m.room.third_party_invite" }
     }
 }
 

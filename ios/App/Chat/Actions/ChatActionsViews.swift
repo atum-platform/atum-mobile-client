@@ -109,13 +109,12 @@ struct LinkPreviewAttachment: View {
     var trailing = false
 
     @Environment(\.chatLinkPreviews) private var previews
-    @Environment(\.chatActions) private var actions
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment) private var chat
 
     var body: some View {
-        if let previews, let theme, let card = previews.card(for: row.item) {
+        if let previews, let theme = chat.theme, let card = previews.card(for: row.item) {
             LinkPreviewCardView(card: card, design: theme.design,
-                                open: { actions.openLink(card.preview.url.absoluteString) },
+                                open: { chat.actions.openLink(card.preview.url.absoluteString) },
                                 hide: { previews.hide(row.item) })
                 .padding(.leading, leading)
                 .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
@@ -137,7 +136,7 @@ struct LinkPreviewCardView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.chatReducesMotion) private var reduceMotion
+    @Environment(\.chatRowEnvironment.reducesMotion) private var reduceMotion
     @State private var shown = false
 
     private var kit: AtumKit { design.kit }

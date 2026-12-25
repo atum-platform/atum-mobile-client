@@ -14,7 +14,7 @@ struct EmptyChatGreeting<Face: View>: View {
     /// then no chips are offered, as desktop shows none without a composer.
     let onPickStarter: ((String) -> Void)?
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The space the greeting may fill (the transcript's, above the composer),
@@ -176,7 +176,7 @@ private struct CenteredChipFlow: Layout {
 /// A person's or a group's empty chat: desktop's quiet "No messages yet."
 /// (`copy.ts` `empty`), never the assistant greeting.
 struct EmptyChatNote: View {
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {

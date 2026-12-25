@@ -229,20 +229,6 @@ struct ChatMediaPickers: ViewModifier {
     }
 }
 
-extension EnvironmentValues {
-    @Entry var chatMediaAccess = ChatMediaAccess()
-    /// What this chat's composer may stage, and why it greys out Photos or Files
-    /// (REQ-BOT-API-PHOTOS-ONLY-01). A company DM or group DM has no protected-file
-    /// audience yet; a Bot API app reads text and photos; a legacy-turn app, or an app
-    /// chat whose app has not resolved yet, reads text only. The `+` shows the reason
-    /// over its greyed choices; the drop target and the paste handler follow the scope.
-    @Entry var chatAttachmentCapability: ChatAttachmentCapability = .all
-    @Entry var chatMediaPresenter: ChatMediaPresenter?
-    @Entry var chatLocalMediaFiles: [String: URL] = [:]
-    @Entry var chatMediaRetryGeneration: UInt64 = 0
-    @Entry var chatMediaNamespace: Namespace.ID?
-}
-
 /// The words over a chat's greyed `+` choices (REQ-BOT-API-PHOTOS-ONLY-01):
 /// a conversation's own reason, else the app chat's pending reason (the
 /// pinned export first, once it carries the keys).

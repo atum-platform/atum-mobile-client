@@ -103,17 +103,14 @@ struct BotAPIRichKeyboard: View {
     let rows: [[BotAPIRichMessage.VisibleButton]]
     var isReplyActive = false
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.chatActions) private var actions
-    @Environment(\.appBotPresentation) private var app
-    @Environment(\.appBotPresenter) private var presenter
 
     var body: some View {
-        if let theme {
+        if let theme = chat.theme {
             let kit = theme.design.kit
-            let taps = BotAPIRichTaps(row: row, kind: kind, app: app, isReplyActive: isReplyActive,
-                                      actions: actions, presenter: presenter)
+            let taps = BotAPIRichTaps(row: row, kind: kind, app: chat.appBot, isReplyActive: isReplyActive,
+                                      actions: chat.actions, presenter: chat.appBotPresenter)
             let context = taps.context
             VStack(spacing: kit.space(.s2)) {
                 ForEach(BotAPIRichStableID.keyboardRows(rows, rowID: row.id)) { rowEntry in
@@ -165,19 +162,16 @@ struct BotAPIRichCardsAttachment: View {
     var isReplyActive = false
     var leading: CGFloat = 0
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.chatActions) private var actions
-    @Environment(\.appBotPresentation) private var app
-    @Environment(\.appBotPresenter) private var presenter
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     static let cardWidth: CGFloat = 264
     static let stackWidth: CGFloat = 340
 
     var body: some View {
-        if let theme, let rich = row.item.botAPI?.rich, !rich.cards.isEmpty, !row.item.isOwn, !row.item.isRedacted {
-            let taps = BotAPIRichTaps(row: row, kind: kind, app: app, isReplyActive: isReplyActive,
-                                      actions: actions, presenter: presenter)
+        if let theme = chat.theme, let rich = row.item.botAPI?.rich, !rich.cards.isEmpty, !row.item.isOwn, !row.item.isRedacted {
+            let taps = BotAPIRichTaps(row: row, kind: kind, app: chat.appBot, isReplyActive: isReplyActive,
+                                      actions: chat.actions, presenter: chat.appBotPresenter)
             let accent = taps.senderApp?.brandAccentColor
             let identifiedCards = BotAPIRichStableID.cards(rich.cards, rowID: row.id)
             Group {

@@ -257,6 +257,14 @@ struct ScriptedChatHost: View {
         return Date(timeIntervalSince1970: seconds)
     }()
 
+    private var scriptedConsentAction: (@MainActor () -> Void)? {
+        guard !scriptedAIConsentAllowed, scriptedRoomReachesAssistant else { return nil }
+        return {
+            scriptedAIConsentAllowed = true
+            UITestProbe.append("allowed", to: "ai-consent.txt")
+        }
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             design.color("ground", scheme: scheme)
@@ -271,10 +279,12 @@ struct ScriptedChatHost: View {
                         )
                     } else {
                         ChatScreen(
-                            store: store, design: design, avatar: Self.avatar(for: script),
-                            info: scriptedInfoResolved ? chatInfo : nil,
-                            teamSpaceChat: Self.isTeamChannel,
-                            infoActions: ChatInfoActions(
+                            store: store, design: design,
+                            presentation: ChatScreenPresentation(
+                                avatar: Self.avatar(for: script),
+                                info: scriptedInfoResolved ? chatInfo : nil,
+                                teamSpaceChat: Self.isTeamChannel,
+                                infoActions: ChatInfoActions(
                                 setPinned: { _, value in infoPinned = value },
                                 setMuted: { _, value in infoMuted = value },
                                 deleteAppRoom: { _ in path = [] },
@@ -486,22 +496,22 @@ struct ScriptedChatHost: View {
                                 notifications: scriptedNotifications.actions,
                                 handles: ScriptedHandles.lookup
                             ),
-                            appBot: scriptedAppBot,
-                            appBotCatalog: scriptedAppBotCatalog,
-                            mediaAccess: ScriptedMediaAccess.access,
-                            voiceNotes: Self.voiceNotes,
-                            loadMatrixThumbnail: Self.photoLoader,
-                            lookActions: ScriptedLook.actions(roomKind: script.context.kind),
-                            // W4-AG2 captures (`-AtumScriptedAgentScreen <mode>`).
-                            agentScreen: ScriptedAgentScreen.entry(scenario: script.name),
-                            headerSeed: headerSeed,
-                            // REL-B2 (`-AtumScriptedAIConsentDeclined`): Allow is logged to `ai-consent.txt`.
-                            // REL-B4/B2 finalize: the same room rule as the live app
-                            // (`-AtumScriptedAssistantMember` puts an assistant in a group).
-                            aiConsentAllow: scriptedAIConsentAllowed || !scriptedRoomReachesAssistant ? nil : {
-                                scriptedAIConsentAllowed = true
-                                UITestProbe.append("allowed", to: "ai-consent.txt")
-                            }
+                                appBot: scriptedAppBot,
+                                appBotCatalog: scriptedAppBotCatalog,
+                                lookActions: ScriptedLook.actions(roomKind: script.context.kind),
+                                // W4-AG2 captures (`-AtumScriptedAgentScreen <mode>`).
+                                agentScreen: ScriptedAgentScreen.entry(scenario: script.name),
+                                headerSeed: headerSeed,
+                                // REL-B2 (`-AtumScriptedAIConsentDeclined`): Allow is logged to `ai-consent.txt`.
+                                // REL-B4/B2 finalize: the same room rule as the live app
+                                // (`-AtumScriptedAssistantMember` puts an assistant in a group).
+                                aiConsentAllow: scriptedConsentAction
+                            ),
+                            dependencies: ChatScreenDependencies(
+                                mediaAccess: ScriptedMediaAccess.access,
+                                voiceNotes: Self.voiceNotes,
+                                loadMatrixThumbnail: Self.photoLoader
+                            )
                         )
                         // Chat parity S4/S5 captures (`-AtumScriptedGroupThreads`).
                         .modifier(ScriptedGroupThreadsCapture(store: store, design: design,

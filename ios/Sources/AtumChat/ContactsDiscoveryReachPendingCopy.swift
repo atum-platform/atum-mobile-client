@@ -326,11 +326,7 @@ public enum ContactsDiscoveryReachPendingCopy {
     /// Maps locale spellings onto the five tables (`zh_TW`, `zh-Hant-HK` → `zh-Hant`;
     /// `zh-Hans`, `zh-CN` → `zh`; `vi-VN` → `vi`).
     public static func normalized(_ locale: String) -> String {
-        let code = locale.lowercased().replacingOccurrences(of: "_", with: "-")
-        if code.hasPrefix("zh-hant") || code.hasPrefix("zh-tw") || code.hasPrefix("zh-hk") || code.hasPrefix("zh-mo") {
-            return "zh-Hant"
-        }
-        return String(code.prefix(2))
+        AtumCopyTable.normalizeLocale(locale)
     }
 
     /// Single-pass positional formatter: `%N$@` fills text, `%N$lld` fills an
@@ -338,47 +334,11 @@ public enum ContactsDiscoveryReachPendingCopy {
     /// their token intact rather than silently disappearing. Filled values are
     /// never re-scanned.
     public static func format(_ template: String, arguments: [Argument]) -> String {
-        guard template.contains("%") else { return template }
-        let scalars = Array(template.unicodeScalars)
-        var output = String.UnicodeScalarView()
-        var index = 0
-        while index < scalars.count {
-            let scalar = scalars[index]
-            guard scalar == "%", index + 1 < scalars.count else {
-                output.append(scalar)
-                index += 1
-                continue
+        AtumCopyTable.formatPositional(template, arguments: arguments.map {
+            switch $0 {
+            case let .text(value): .text(value)
+            case let .number(value): .number(value)
             }
-            if scalars[index + 1] == "%" {
-                output.append("%")
-                index += 2
-                continue
-            }
-            var cursor = index + 1
-            var position = 0
-            while cursor < scalars.count, ("0"..."9").contains(scalars[cursor]), position < 1_000 {
-                position = position * 10 + Int(scalars[cursor].value - 0x30)
-                cursor += 1
-            }
-            guard cursor > index + 1, position >= 1, cursor < scalars.count, scalars[cursor] == "$" else {
-                output.append(scalar)
-                index += 1
-                continue
-            }
-            cursor += 1
-            let rest = scalars[cursor...]
-            let argument = arguments.indices.contains(position - 1) ? arguments[position - 1] : nil
-            if rest.starts(with: "@".unicodeScalars), case let .text(value)? = argument {
-                output.append(contentsOf: value.unicodeScalars)
-                index = cursor + 1
-            } else if rest.starts(with: "lld".unicodeScalars), case let .number(value)? = argument {
-                output.append(contentsOf: String(value).unicodeScalars)
-                index = cursor + 3
-            } else {
-                output.append(scalar)
-                index += 1
-            }
-        }
-        return String(output)
+        })
     }
 }

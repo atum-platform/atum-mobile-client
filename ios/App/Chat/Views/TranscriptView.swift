@@ -15,12 +15,10 @@ struct TranscriptView: View {
     var appBotCatalog = AppBotCatalogPresentation.empty
 
     @Environment(\.self) private var environment
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.chatFlatRuns) private var flatRuns
-    @Environment(\.chatActions) private var actions
 
     @State private var rowRelay = ChatRowInteractionsRelay()
     @State private var appBotNoticeCache = AppBotNoticeProjectionCache()
@@ -69,9 +67,10 @@ struct TranscriptView: View {
         let inputs = TranscriptCollectionInputs(
             store: store, chrome: chrome, derived: derived, appBotNotices: notices,
             search: search, routedHighlightRowID: routedHighlightRowID,
-            seenSlotRowID: derived.seenSlot(flat: flatRuns), covered: covered,
+            seenSlotRowID: derived.seenSlot(flat: chat.flatRuns), covered: covered,
             scenePhase: scenePhase, dynamicTypeSize: dynamicTypeSize,
-            environment: environment, rowRelay: rowRelay, openLink: actions.openLink,
+            hostEnvironment: TranscriptRowHostEnvironment(environment), rowRelay: rowRelay,
+            openLink: chat.actions.openLink,
             onFollowStateChanged: { state in DispatchQueue.main.async { if followState != state { followState = state } } },
             onFocusReleased: { DispatchQueue.main.async { routedHighlightRowID = nil } },
             onNearTopChanged: { near in DispatchQueue.main.async { if nearTop != near { nearTop = near } } }
@@ -184,7 +183,7 @@ struct TranscriptView: View {
         #endif
         let latestID = new.rows.last(where: \.isLatest)?.id
         defer { bridge.announcedLatestID = latestID }
-        guard voiceOver, store.follow.isFollowing, let theme, let previous = bridge.announcedLatestID,
+        guard voiceOver, store.follow.isFollowing, let theme = chat.theme, let previous = bridge.announcedLatestID,
               latestID != previous, Self.appendsAtEnd(new.change),
               let start = new.rows.firstIndex(where: { $0.id == previous }) else { return }
         for row in new.rows[(start + 1)...] where row.item.countsAsNewMessage {
@@ -238,80 +237,77 @@ private struct TranscriptRowModel: Equatable {
     let seenSlotRowID: String?
 }
 
-private struct TranscriptEnvironmentStamp: Equatable {
-    let direction: LayoutDirection
-    let scale: CGFloat
-    let designID: ObjectIdentifier?
-    let atumID: ObjectIdentifier?
-    let avatarSurface: AvatarSurface
-    let thumbnailID: ObjectIdentifier?
-    let actionsID: ObjectIdentifier?
-    let canOpenThread: Bool
-    let replyOpensThread: Bool
-    let mediaPresenterID: ObjectIdentifier?
-    let mediaNamespace: Namespace.ID?
-    let botPresenterID: ObjectIdentifier?
-    let look: ResolvedConversationLook?
-    let colorScheme: ColorScheme
-    let dynamicTypeSize: DynamicTypeSize
-    let flatRuns: Bool
-    let neutralPeerFace: Bool
-    let reducesMotion: Bool
-    let ownUserID: String
-    let today: Date
-    let locale: String
-    let members: [String: ChatInfoMember]
-    let roomFace: ChatFace?
-    let pinContext: PinMenuContext?
-    let forwardContext: ForwardMenuContext?
-    let bubbleLook: ChatBubbleLook?
-    let localMediaFiles: [String: URL]
-    let mediaRetryGeneration: UInt64
-    let appBot: AppBotPresentation?
-    let companyBot: CompanyBotChatRows?
-    let linkPreviewsID: ObjectIdentifier?
-    let threads: [String: CompanyThread]?
-    let threadRoot: String?
-    let hasAgentScreenWatch: Bool
-    let hasWorkConsentActions: Bool
+/// Single equatable bridge from `TranscriptView`'s SwiftUI environment into
+/// recycled `UIHostingConfiguration` cells: carries `ChatRowEnvironment` plus
+/// the non-chat system/design/sibling keys rows read.
+private struct TranscriptRowHostEnvironment: Equatable {
+    let chat: ChatRowEnvironment
+    let canOpenThread: Bool; let replyOpensThread: Bool
+    let colorScheme: ColorScheme; let dynamicTypeSize: DynamicTypeSize; let layoutDirection: LayoutDirection
+    let displayScale: CGFloat; let colorSchemeContrast: ColorSchemeContrast
+    let accessibilityReduceMotion: Bool; let accessibilityVoiceOverEnabled: Bool
+    let atum: AtumVisualSystem?; let atumKit: AtumKit?
+    let atumAvatarSurface: AvatarSurface; let atumAvatarBrandInset: Bool
     let companyWorkspaceTheme: CompanyWorkspaceThemeTokens?
-    let colorSchemeContrast: ColorSchemeContrast
-    let accessibilityReduceMotion: Bool
-    let accessibilityVoiceOverEnabled: Bool
-    let ownMacNames: [String: String]
+    let pinMenu: ChatPinMenu?; let forwardMenu: ChatForwardMenu?
+    let linkPreviews: ChatLinkPreviewCards?; let threadSummaries: ChatThreadSummaries?
+    let agentScreenWatch: (@MainActor () -> Void)?
 
     @MainActor init(_ env: EnvironmentValues) {
-        direction = env.layoutDirection; scale = env.displayScale
-        designID = env.chatTheme.map { ObjectIdentifier($0.design) }
-        atumID = env.atum.map { ObjectIdentifier($0.design) }
-        avatarSurface = env.atumAvatarSurface
-        thumbnailID = env.chatLoadMatrixThumbnail.map(ObjectIdentifier.init)
-        actionsID = env.messageActions.map(ObjectIdentifier.init)
-        canOpenThread = env.messageActions?.openThread != nil
-        replyOpensThread = env.messageActions?.replyOpensThread == true
-        mediaPresenterID = env.chatMediaPresenter.map(ObjectIdentifier.init)
-        mediaNamespace = env.chatMediaNamespace
-        botPresenterID = env.appBotPresenter.map(ObjectIdentifier.init)
-        look = env.chatLook
+        chat = env.chatRowEnvironment
+        canOpenThread = chat.messageActions?.openThread != nil
+        replyOpensThread = chat.messageActions?.replyOpensThread == true
         colorScheme = env.colorScheme; dynamicTypeSize = env.dynamicTypeSize
-        flatRuns = env.chatFlatRuns; neutralPeerFace = env.chatNeutralPeerFace
-        reducesMotion = env.chatReducesMotion; ownUserID = env.chatOwnUserID
-        today = env.chatToday; locale = env.chatTheme?.design.locale ?? ""
-        members = env.chatMembers; roomFace = env.chatRoomFace
-        pinContext = env.chatPinMenu?.context; forwardContext = env.chatForwardMenu?.context
-        bubbleLook = env.chatBubbleLook; localMediaFiles = env.chatLocalMediaFiles
-        mediaRetryGeneration = env.chatMediaRetryGeneration; appBot = env.appBotPresentation
-        companyBot = env.chatCompanyBot; linkPreviewsID = env.chatLinkPreviews.map(ObjectIdentifier.init)
-        threads = env.chatThreadSummaries?.threads
-        if case let .insideThread(rootID)? = env.chatThreadSummaries?.mode { threadRoot = rootID }
-        else { threadRoot = nil }
-        hasAgentScreenWatch = env.agentScreenWatch != nil
-        hasWorkConsentActions = env.workConsentActions != nil
-        companyWorkspaceTheme = env.companyWorkspaceTheme
+        layoutDirection = env.layoutDirection; displayScale = env.displayScale
         colorSchemeContrast = env.colorSchemeContrast
         accessibilityReduceMotion = env.accessibilityReduceMotion
         accessibilityVoiceOverEnabled = env.accessibilityVoiceOverEnabled
-        ownMacNames = env.chatOwnMacNames
+        atum = env.atum; atumKit = env.atumKit
+        atumAvatarSurface = env.atumAvatarSurface; atumAvatarBrandInset = env.atumAvatarBrandInset
+        companyWorkspaceTheme = env.companyWorkspaceTheme
+        pinMenu = env.chatPinMenu; forwardMenu = env.chatForwardMenu
+        linkPreviews = env.chatLinkPreviews; threadSummaries = env.chatThreadSummaries
+        agentScreenWatch = env.agentScreenWatch
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.chat == rhs.chat && lhs.canOpenThread == rhs.canOpenThread && lhs.replyOpensThread == rhs.replyOpensThread
+            && lhs.colorScheme == rhs.colorScheme && lhs.dynamicTypeSize == rhs.dynamicTypeSize
+            && lhs.layoutDirection == rhs.layoutDirection && lhs.displayScale == rhs.displayScale
+            && lhs.colorSchemeContrast == rhs.colorSchemeContrast
+            && lhs.accessibilityReduceMotion == rhs.accessibilityReduceMotion
+            && lhs.accessibilityVoiceOverEnabled == rhs.accessibilityVoiceOverEnabled
+            && lhs.atum?.design === rhs.atum?.design && lhs.atumAvatarSurface == rhs.atumAvatarSurface
+            && lhs.atumAvatarBrandInset == rhs.atumAvatarBrandInset
+            && lhs.companyWorkspaceTheme == rhs.companyWorkspaceTheme
+            && lhs.pinMenu?.context == rhs.pinMenu?.context && lhs.forwardMenu?.context == rhs.forwardMenu?.context
+            && lhs.linkPreviews === rhs.linkPreviews && lhs.threadSummaries?.threads == rhs.threadSummaries?.threads
+            && lhs.insideThreadRoot == rhs.insideThreadRoot && (lhs.agentScreenWatch != nil) == (rhs.agentScreenWatch != nil)
+    }
+
+    nonisolated private var insideThreadRoot: String? {
+        if case let .insideThread(rootID)? = threadSummaries?.mode { return rootID }
+        return nil
+    }
+
+    /// Forward only app-owned keys and explicit look overrides; never overwrite
+    /// `UIHostingConfiguration`'s private SwiftUI hosting/accessibility keys.
+    @MainActor func apply(to target: inout EnvironmentValues, seenSlot: String?, relay: ChatRowInteractionsRelay?) {
+        var rowEnv = chat
+        rowEnv.seenSlotRowID = seenSlot
+        rowEnv.interactionsRelay = relay
+        if let relay {
+            rowEnv.interactions = relay.interactions; rowEnv.openURL = relay.openURL
+            target.openURL = relay.openURL
+        }
+        target.chatRowEnvironment = rowEnv
+        target.colorScheme = colorScheme; target.dynamicTypeSize = dynamicTypeSize; target.layoutDirection = layoutDirection
+        target.atum = atum; target.atumKit = atumKit
+        target.atumAvatarSurface = atumAvatarSurface; target.atumAvatarBrandInset = atumAvatarBrandInset
+        target.companyWorkspaceTheme = companyWorkspaceTheme
+        target.chatPinMenu = pinMenu; target.chatForwardMenu = forwardMenu
+        target.chatLinkPreviews = linkPreviews; target.chatThreadSummaries = threadSummaries
+        target.agentScreenWatch = agentScreenWatch
     }
 }
 
@@ -326,7 +322,7 @@ private struct TranscriptEnvironmentStamp: Equatable {
     let covered: Bool
     let scenePhase: ScenePhase
     let dynamicTypeSize: DynamicTypeSize
-    let environment: EnvironmentValues
+    let hostEnvironment: TranscriptRowHostEnvironment
     let rowRelay: ChatRowInteractionsRelay
     let openLink: @MainActor (String) -> Void
     let onFollowStateChanged: @MainActor (FollowState) -> Void
@@ -399,8 +395,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
     private weak var store: LiveConversationStore?
     private weak var chrome: ChatChrome?
     private weak var rowRelay: ChatRowInteractionsRelay?
-    private var latestEnvironment = EnvironmentValues()
-    private var lastEnvStamp: TranscriptEnvironmentStamp?
+    private var hostEnvironment: TranscriptRowHostEnvironment?
     private var currentIDs: [String] = []
     private var modelsByID: [String: TranscriptRowModel] = [:]
     private var growingIDs: Set<String> = []
@@ -520,7 +515,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         noteReading()
         collectionView.delegate = nil
         cancelHold(); pendingInputs = nil; pendingSearchFocus = nil
-        modelsByID.removeAll(); latestEnvironment = EnvironmentValues()
+        modelsByID.removeAll(); hostEnvironment = nil
         store = nil; chrome = nil; rowRelay = nil
         onFollowStateChanged = nil; onNearTopChanged = nil; onFocusReleased = nil
     }
@@ -544,10 +539,8 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
 
     private func commit(_ inputs: TranscriptCollectionInputs) {
         loadViewIfNeeded()
-        latestEnvironment = inputs.environment
-        let envStamp = TranscriptEnvironmentStamp(inputs.environment)
-        let envChanged = lastEnvStamp != nil && lastEnvStamp != envStamp
-        lastEnvStamp = envStamp
+        let envChanged = hostEnvironment != nil && hostEnvironment != inputs.hostEnvironment
+        hostEnvironment = inputs.hostEnvironment
 
         let derived = inputs.derived
         growingIDs = derived.growingIDs
@@ -611,10 +604,9 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
     }
 
     private func configure(_ cell: TranscriptRowCell, rowID: String) {
-        guard let model = modelsByID[rowID] else { return }
-        let env = latestEnvironment
+        guard let model = modelsByID[rowID], let env = hostEnvironment else { return }
         let highlight: Color = model.isRoutedHighlight
-            ? (env.chatTheme?.color("ink", env.colorScheme).opacity(0.12) ?? .clear) : .clear
+            ? (env.chat.theme?.color("ink", env.colorScheme).opacity(0.12) ?? .clear) : .clear
         let seenSlot = model.seenSlotRowID
         let relay = rowRelay
         cell.contentConfiguration = UIHostingConfiguration {
@@ -625,72 +617,20 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
                 .id(rowID)
                 .background(RoundedRectangle(cornerRadius: 8).fill(highlight))
                 .transformEnvironment(\.self) { target in
-                    // Forward only app-owned keys and explicit look overrides; never assign
-                    // `target = env`, which overwrites UIHostingConfiguration's private
-                    // SwiftUI hosting and accessibility bridge keys.
-                    target.colorScheme = env.colorScheme
-                    target.dynamicTypeSize = env.dynamicTypeSize
-                    target.layoutDirection = env.layoutDirection
-                    target.atum = env.atum
-                    target.atumKit = env.atumKit
-                    target.atumAvatarSurface = env.atumAvatarSurface
-                    target.atumAvatarBrandInset = env.atumAvatarBrandInset
-                    target.companyWorkspaceTheme = env.companyWorkspaceTheme
-                    target.chatTheme = env.chatTheme
-                    target.chatActions = env.chatActions
-                    target.messageActions = env.messageActions
-                    target.chatOwnUserID = env.chatOwnUserID
-                    target.chatRoomAvatar = env.chatRoomAvatar
-                    target.chatRoomFace = env.chatRoomFace
-                    target.chatMembers = env.chatMembers
-                    target.chatLoadMatrixThumbnail = env.chatLoadMatrixThumbnail
-                    target.appBotPresentation = env.appBotPresentation
-                    target.appBotPresenter = env.appBotPresenter
-                    target.chatMediaAccess = env.chatMediaAccess
-                    target.chatAttachmentCapability = env.chatAttachmentCapability
-                    target.chatMediaPresenter = env.chatMediaPresenter
-                    target.chatLocalMediaFiles = env.chatLocalMediaFiles
-                    target.chatMediaRetryGeneration = env.chatMediaRetryGeneration
-                    target.chatMediaNamespace = env.chatMediaNamespace
-                    target.chatToday = env.chatToday
-                    target.chatReducesMotion = env.chatReducesMotion
-                    target.chatFlatRuns = env.chatFlatRuns
-                    target.chatNeutralPeerFace = env.chatNeutralPeerFace
-                    target.chatCompanyBot = env.chatCompanyBot
-                    target.companyBotChatContext = env.companyBotChatContext
-                    target.chatLook = env.chatLook
-                    target.chatBubbleLook = env.chatBubbleLook
-                    target.chatSendAccent = env.chatSendAccent
-                    target.chatPinMenu = env.chatPinMenu
-                    target.chatForwardMenu = env.chatForwardMenu
-                    target.chatLinkPreviews = env.chatLinkPreviews
-                    target.chatThreadSummaries = env.chatThreadSummaries
-                    target.agentScreenWatch = env.agentScreenWatch
-                    target.workConsentActions = env.workConsentActions
-                    target.assistantPlaces = env.assistantPlaces
-                    target.atumGoogleProposals = env.atumGoogleProposals
-                    target.atumAppleSources = env.atumAppleSources
-                    target.appPageSurfaces = env.appPageSurfaces
-                    target.chatOwnMacNames = env.chatOwnMacNames
-                    target.chatSeenSlotRowID = seenSlot
-                    if let relay {
-                        target.chatRowInteractions = relay.interactions
-                        target.chatOpenURL = relay.openURL
-                        target.openURL = relay.openURL
-                    }
+                    env.apply(to: &target, seenSlot: seenSlot, relay: relay)
                 }
         }.margins(.all, 0)
 
-        let swipeEnabled = env.messageActions.map { presenter in
+        let swipeEnabled = env.chat.messageActions.map { presenter in
             SwipeToReply.isAvailable(menuItems: MessageMenuInteraction.items(
                 for: model.row, kind: model.kind, presenter: presenter,
-                pins: env.chatPinMenu, forward: env.chatForwardMenu
+                pins: env.pinMenu, forward: env.forwardMenu
             ))
         } ?? false
-        let iconName = env.chatTheme?.design.symbol(MessageMenuActions.glyph(.reply).rawValue)
-        let tintColor = env.chatTheme.map { UIColor($0.design.kit.color(.ink, scheme: env.colorScheme)) } ?? .label
-        let actions = env.chatActions
-        cell.configureSwipe(rowID: rowID, enabled: swipeEnabled, reduceMotion: env.chatReducesMotion,
+        let iconName = env.chat.theme?.design.symbol(MessageMenuActions.glyph(.reply).rawValue)
+        let tintColor = env.chat.theme.map { UIColor($0.design.kit.color(.ink, scheme: env.colorScheme)) } ?? .label
+        let actions = env.chat.actions
+        cell.configureSwipe(rowID: rowID, enabled: swipeEnabled, reduceMotion: env.chat.reducesMotion,
                             iconName: iconName, tintColor: tintColor) { actions.reply(rowID) }
     }
 
@@ -757,7 +697,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         let target = bottomOffsetY
         guard target.isFinite else { return }
         if animated, abs(target - collectionView.contentOffset.y) > 0.5,
-           !ChatMotion.disabledForUITests, !latestEnvironment.chatReducesMotion {
+           !ChatMotion.disabledForUITests, hostEnvironment?.chat.reducesMotion != true {
             collectionView.setContentOffset(CGPoint(x: 0, y: target), animated: true)
         } else {
             scrollToBottomImmediately()
@@ -819,7 +759,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
         let top = collectionView.adjustedContentInset.top
         let target = min(bottomOffsetY, max(-top, attrs.frame.minY - top - CGFloat(viewportHeight) * 0.3))
         guard target.isFinite, abs(target - collectionView.contentOffset.y) > 0.5 else { return }
-        let animate = pendingSearchFocus?.animated == true && !ChatMotion.disabledForUITests && !latestEnvironment.chatReducesMotion
+        let animate = pendingSearchFocus?.animated == true && !ChatMotion.disabledForUITests && hostEnvironment?.chat.reducesMotion != true
         pendingSearchFocus?.animated = false
         isAdjustingOffset = true
         collectionView.setContentOffset(CGPoint(x: 0, y: target), animated: animate)
@@ -1020,12 +960,12 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
                   let path = collectionView.indexPathForItem(at: recognizer.location(in: collectionView)),
                   let rowID = dataSource.itemIdentifier(for: path), let model = modelsByID[rowID],
                   let cell = collectionView.cellForItem(at: path) as? TranscriptRowCell, cell.rowID == rowID,
-                  let theme = latestEnvironment.chatTheme, let presenter = latestEnvironment.messageActions,
+                  let env = hostEnvironment,
+                  let theme = env.chat.theme, let presenter = env.chat.messageActions,
                   !MessageMenuInteraction.items(for: model.row, kind: model.kind, presenter: presenter,
-                                                pins: latestEnvironment.chatPinMenu,
-                                                forward: latestEnvironment.chatForwardMenu).isEmpty else { return }
+                                                pins: env.pinMenu, forward: env.forwardMenu).isEmpty else { return }
             liftedCell = cell
-            cell.setLifted(true, reduceMotion: latestEnvironment.chatReducesMotion)
+            cell.setLifted(true, reduceMotion: env.chat.reducesMotion)
             holdOpenTask?.cancel()
             holdOpenTask = Task { @MainActor [weak self, weak cell] in
                 try? await Task.sleep(for: MessageMenuInteraction.openDelay)
@@ -1033,14 +973,13 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
                       let cell, cell === self.liftedCell, cell.rowID == rowID,
                       let path = self.collectionView.indexPath(for: cell),
                       self.dataSource.itemIdentifier(for: path) == rowID,
-                      let cur = self.modelsByID[rowID] else { return }
-                let env = self.latestEnvironment
+                      let cur = self.modelsByID[rowID], let env = self.hostEnvironment else { return }
                 MessageMenuInteraction.openOverlay(
                     row: cur.row, kind: cur.kind, roomTitle: cur.roomTitle,
-                    ownUserID: env.chatOwnUserID.isEmpty ? nil : env.chatOwnUserID,
+                    ownUserID: env.chat.ownUserID.isEmpty ? nil : env.chat.ownUserID,
                     parsedBody: cur.parsed?.attributed, design: theme.design, presenter: presenter,
-                    pins: env.chatPinMenu, forward: env.chatForwardMenu, roomFace: env.chatRoomFace,
-                    members: env.chatMembers, loadMatrixThumbnail: env.chatLoadMatrixThumbnail
+                    pins: env.pinMenu, forward: env.forwardMenu, roomFace: env.chat.roomFace,
+                    members: env.chat.members, loadMatrixThumbnail: env.chat.loadMatrixThumbnail
                 )
             }
         case .ended, .cancelled, .failed: cancelHold()
@@ -1050,7 +989,7 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
 
     private func cancelHold() {
         holdOpenTask?.cancel(); holdOpenTask = nil
-        liftedCell?.setLifted(false, reduceMotion: latestEnvironment.chatReducesMotion)
+        liftedCell?.setLifted(false, reduceMotion: hostEnvironment?.chat.reducesMotion == true)
         liftedCell = nil
     }
 
@@ -1061,15 +1000,14 @@ private final class TranscriptCollectionController: UIViewController, UICollecti
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard g === holdRecognizer else { return true }
-        guard !covered, !isUserScrolling,
+        guard !covered, !isUserScrolling, let env = hostEnvironment,
               let path = collectionView.indexPathForItem(at: touch.location(in: collectionView)),
               let cell = collectionView.cellForItem(at: path) as? TranscriptRowCell,
               let id = dataSource.itemIdentifier(for: path), cell.rowID == id,
-              let model = modelsByID[id], let presenter = latestEnvironment.messageActions,
+              let model = modelsByID[id], let presenter = env.chat.messageActions,
               cell.acceptsMessageGesture(touch) else { return false }
         return !MessageMenuInteraction.items(for: model.row, kind: model.kind, presenter: presenter,
-                                             pins: latestEnvironment.chatPinMenu,
-                                             forward: latestEnvironment.chatForwardMenu).isEmpty
+                                             pins: env.pinMenu, forward: env.forwardMenu).isEmpty
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -1320,7 +1258,7 @@ enum TranscriptColdOpen {
 }
 
 struct TranscriptColdLoadingMark: View {
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
     @State private var shows = false
     static let identifier = "chat.transcript.loading"

@@ -29,8 +29,7 @@ final class ChatViewsOptimizationTests: XCTestCase {
             let slot = DeliveryLine.seenSlotRowID(in: [row], kind: .assistant, flat: false)
             let hosted = UIHostingConfiguration {
                 ChatRowView(row: row, kind: .assistant, roomTitle: "Atum", parsed: nil)
-                    .environment(\.chatTheme, theme)
-                    .environment(\.chatSeenSlotRowID, slot)
+                    .environment(\.chatRowEnvironment, ChatRowEnvironment(theme: theme, seenSlotRowID: slot))
             }.margins(.all, 0).makeContentView()
             return hosted.systemLayoutSizeFitting(CGSize(width: 320, height: 0),
                                                   withHorizontalFittingPriority: .required,
@@ -65,6 +64,22 @@ final class ChatViewsOptimizationTests: XCTestCase {
         XCTAssertTrue(TranscriptRows.canAnchor("msg-1"))
         XCTAssertFalse(TranscriptRows.canAnchor(DisplayIdentityTable.readMarkerID))
         XCTAssertFalse(TranscriptRows.canAnchor(Projection.loadingEarlierRowID))
+    }
+
+    func testChatRowEnvironmentEqualityTracksInteractionsRelayIdentity() {
+        let base = ChatRowEnvironment()
+        let relay = ChatRowInteractionsRelay()
+        var withRelay = base
+        withRelay.interactionsRelay = relay
+        withRelay.interactions = relay.interactions
+        withRelay.openURL = relay.openURL
+        XCTAssertNotEqual(base, withRelay, "installing a transcript relay must not compare equal to ChatScreen's nil-relay environment")
+
+        var sameRelayAgain = base
+        sameRelayAgain.interactionsRelay = relay
+        sameRelayAgain.interactions = relay.interactions
+        sameRelayAgain.openURL = relay.openURL
+        XCTAssertEqual(withRelay, sameRelayAgain, "unchanged renders with the same relay instance must stay equal")
     }
 
     func testCollectionContextMenuOpensOverlayOnceAndAppliesRules() throws {

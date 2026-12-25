@@ -207,6 +207,14 @@ PENDING_TABLE_READERS = {
         ROOT / "ios/App/Company/TeamSpaceCopy.swift",
         "TeamSpaceWave3PendingCopy.tables[",
     ),
+    ROOT / "ios/Sources/AtumChat/Resources/PhoneModelPickerPendingCopy.json": (
+        ROOT / "ios/App/Chat/Views/PhoneModelPickerCopy.swift",
+        "PhoneModelPickerPendingCopy.text(",
+    ),
+    ROOT / "ios/Sources/AtumChat/Resources/GroupThreadsPendingCopy.json": (
+        ROOT / "ios/App/Chat/Threads/GroupThreadsCopy.swift",
+        "GroupThreadsPendingCopy.tables[",
+    ),
 }
 
 
@@ -227,7 +235,8 @@ APP_COPY_TABLES = [
     *PENDING_TABLE_READERS,
     *(ROOT / "ios/Sources/AtumChat/Resources" / f"{name}.json" for name in (
         "CapturePendingCopy", "CaptureOverlayExtraCopy", "CompanyPendingCopy",
-        "ConversationPendingCopy", "TeamSpaceWave1Round2Copy",
+        "CompanyPendingCopyExtras", "ConversationPendingCopy", "ConversationPendingCopyExtras",
+        "DrivePendingCopy", "TeamSpaceWave1Round2Copy",
     )),
 ]
 
@@ -272,7 +281,6 @@ class CopyKeysInPinTests(unittest.TestCase):
         retired = re.compile(r"\b(?:nguyet thuc|nhat thuc|binh minh|thai cuc)\b", re.IGNORECASE)
         paths = list(copy_sources(SOURCES))
         paths += list((ROOT / "ios/Tests/Fixtures").rglob("*.json"))
-        paths += list((ROOT / "ios/Sources/AtumPrototype/Fixtures").rglob("*.json"))
         paths += [VENDOR / "Localizable.xcstrings"]
         for path in paths:
             decomposed = unicodedata.normalize("NFD", source_text(path))

@@ -2,7 +2,6 @@ import XCTest
 import Foundation
 import CryptoKit
 import Security
-import AtumPrototype
 @testable import AtumNativeAPI
 
 final class OIDCTests: XCTestCase {

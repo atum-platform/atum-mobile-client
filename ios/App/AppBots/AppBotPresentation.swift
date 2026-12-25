@@ -208,8 +208,3 @@ struct AppBotCanonicalRoomCache: Equatable, Sendable {
         roomIDByKey.removeAll()
     }
 }
-
-extension EnvironmentValues {
-    @Entry var appBotPresentation: AppBotPresentation?
-    @Entry var appBotPresenter: AppBotPresenter?
-}

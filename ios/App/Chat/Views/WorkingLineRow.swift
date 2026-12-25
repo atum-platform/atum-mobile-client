@@ -5,7 +5,7 @@ import SwiftUI
 struct WorkingLineSteps: View {
     let text: WorkingLineText
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     static func text(for row: ChatRow, design: LiveDesign) -> WorkingLineText? {

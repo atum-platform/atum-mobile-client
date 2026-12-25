@@ -1204,62 +1204,83 @@ final class LiveMatrixSession {
         guard isReady, try room(id: roomID).membership() == .joined else {
             throw LiveMatrixAdapterFailure.unavailable
         }
-        let (data, status) = try await roomAccountData(roomID: roomID, eventType: RoomLookSelection.eventType,
-                                                       method: "GET", body: nil, timeout: timeout)
-        switch status {
-        case 200: return RoomLookSelection.read(eventJSON: String(data: data, encoding: .utf8))
+        let response = try await roomAccountData(roomID: roomID, eventType: RoomLookSelection.eventType,
+                                                 method: "GET", body: nil, timeout: timeout)
+        switch response.status {
+        case 200: return RoomLookSelection.read(eventJSON: String(data: response.body, encoding: .utf8))
         case 404: return .default
         default: throw LiveMatrixAdapterFailure.unavailable
         }
     }
 
     private func putRoomAccountData(roomID: String, eventType: String, body: Data) async throws {
-        let (_, status) = try await roomAccountData(roomID: roomID, eventType: eventType, method: "PUT",
-                                                    body: body, timeout: 30)
-        guard status == 200 else { throw LiveMatrixAdapterFailure.unavailable }
+        let response = try await roomAccountData(roomID: roomID, eventType: eventType, method: "PUT",
+                                                 body: body, timeout: 30)
+        guard response.status == 200 else { throw LiveMatrixAdapterFailure.unavailable }
     }
 
     private func roomAccountData(roomID: String, eventType: String, method: String, body: Data?,
-                                 timeout: TimeInterval) async throws -> (Data, Int) {
+                                 timeout: TimeInterval) async throws -> MatrixHomeserverHTTP.Response {
         try runtime.requireCurrent()
         let userID = try runtime.client.userId()
         guard let user = Self.pathSegment(userID), let room = Self.pathSegment(roomID),
               let type = Self.pathSegment(eventType) else { throw LiveMatrixAdapterFailure.unavailable }
-        return try await authenticatedHomeserverRequest(
+        return try await homeserverRequest(
             path: "/_matrix/client/v3/user/\(user)/rooms/\(room)/account_data/\(type)",
             method: method, body: body, timeout: timeout
         )
     }
 
-    /// Authenticated HTTPS homeserver call over `AtumHTTPTransport` (pooled ephemeral,
-    /// no cookies, strict redirect refusal). Supports `/_matrix/client/...` paths.
-    func authenticatedHomeserverRequest(path: String, method: String = "GET", body: Data? = nil,
-                                        timeout: TimeInterval = 10) async throws -> (Data, Int) {
+    /// Authenticated HTTPS homeserver call backed directly by `MatrixHomeserverHTTP.send`
+    /// (pooled ephemeral `AtumHTTPTransport`, no cookies, strict redirect refusal,
+    /// session-currency dispatch gate).
+    func homeserverRequest(
+        path: String, method: String = "GET", queryItems: [URLQueryItem] = [],
+        body: Data? = nil, timeout: TimeInterval = MatrixHomeserverHTTP.defaultTimeout,
+        acceptedStatuses: Set<Int>? = nil
+    ) async throws -> MatrixHomeserverHTTP.Response {
         try Task.checkCancellation()
         try runtime.requireCurrent()
         let session = try runtime.client.session()
-        guard var components = URLComponents(string: session.homeserverUrl), components.scheme == "https",
-              components.host?.isEmpty == false, components.user == nil, components.password == nil,
-              components.query == nil, components.fragment == nil,
-              path.hasPrefix("/_matrix/client/") else { throw LiveMatrixAdapterFailure.unavailable }
-        let base = components.percentEncodedPath.hasSuffix("/")
-            ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
-        components.percentEncodedPath = base + path
-        guard let url = components.url else { throw LiveMatrixAdapterFailure.unavailable }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
-        request.httpMethod = method
-        request.httpShouldHandleCookies = false
-        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
-        if let body {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = body
-        }
-        let response = try await AtumHTTPTransport.send(
-            request, policy: AtumHTTPRequestPolicy(requestTimeout: timeout, resourceTimeout: timeout),
-            dispatchGate: { (try? self.runtime.requireCurrent()) != nil })
+        let response = try await MatrixHomeserverHTTP.send(
+            homeserver: session.homeserverUrl,
+            percentEncodedPath: path,
+            method: method,
+            accessToken: session.accessToken,
+            queryItems: queryItems,
+            body: body,
+            contentType: body == nil ? nil : "application/json",
+            timeout: timeout,
+            acceptedStatuses: acceptedStatuses,
+            dispatchGate: { (try? self.runtime.requireCurrent()) != nil }
+        )
         try Task.checkCancellation()
         try runtime.requireCurrent()
-        return (response.body, response.status)
+        return response
+    }
+
+    /// Convenience wrapper mapping `MatrixHomeserverHTTP` validation and refusal
+    /// errors onto a caller-specific `(invalid, refused)` failure pair.
+    func homeserverRequest<Failure: Error>(
+        path: String, method: String = "GET", queryItems: [URLQueryItem] = [],
+        body: Data? = nil, timeout: TimeInterval = MatrixHomeserverHTTP.defaultTimeout,
+        acceptedStatuses: Set<Int>? = nil,
+        invalid: Failure, refused: Failure
+    ) async throws -> MatrixHomeserverHTTP.Response {
+        do {
+            return try await homeserverRequest(
+                path: path, method: method, queryItems: queryItems,
+                body: body, timeout: timeout, acceptedStatuses: acceptedStatuses
+            )
+        } catch MatrixHomeserverHTTP.Error.invalidEndpoint,
+                MatrixHomeserverHTTP.Error.invalidPath,
+                MatrixHomeserverHTTP.Error.invalidToken {
+            throw invalid
+        } catch MatrixHomeserverHTTP.Error.unexpectedStatus,
+                MatrixHomeserverHTTP.Error.redirectRefused,
+                MatrixHomeserverHTTP.Error.responseTooLarge {
+            throw refused
+        }
     }
 
     // MARK: Private assistant screen
@@ -1425,11 +1446,11 @@ final class LiveMatrixSession {
     private func readPersonalChatCompanyClaim(_ roomID: String) async -> PersonalChatCompanyClaim {
         guard let room = Self.pathSegment(roomID) else { return .unavailable }
         do {
-            let (body, status) = try await authenticatedHomeserverRequest(
+            let response = try await homeserverRequest(
                 path: "/_matrix/client/v3/rooms/\(room)/state/" + PersonalChatCompanyClaim.eventType,
                 timeout: 5
             )
-            return PersonalChatCompanyClaim.read(status: status, body: body)
+            return PersonalChatCompanyClaim.read(status: response.status, body: response.body)
         } catch { return .unavailable }
     }
 
@@ -2338,7 +2359,7 @@ private final class LiveMatrixRoomListListener: RoomListEntriesListener, @unchec
             guard let self, self.active else { return }
             do {
                 let diffs = roomEntriesUpdate.map(self.roomListDiff)
-                let touched = try RoomListController<LiveMatrixRoomRow>.apply(diffs, to: &self.roomIDs)
+                let touched = try RoomListDiff.apply(diffs, to: &self.roomIDs)
                 let live = Set(self.roomIDs)
                 self.pushedRoomIDs.subtract(live)
                 let retained = self.displaySuspended ? live : live.union(self.rooms.compactMap { id, room in
@@ -3054,8 +3075,7 @@ extension LiveMatrixSession {
             await self.hasCachedAppBotMarker(roomID: roomID)
         }, request: {
             let path = try self.captureRoomPath(roomID) + "/state/" + MobileAppBotRoomPolicy.markerEventType
-            let (_, status) = try await self.authenticatedHomeserverRequest(path: path, timeout: 5)
-            return status
+            return try await self.homeserverRequest(path: path, timeout: 5).status
         })
     }
 

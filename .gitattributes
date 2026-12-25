@@ -1,5 +1,5 @@
 ios/Vendor/AtumDesign/** linguist-generated=true
-ios/Sources/AtumPrototype/Fixtures/native-catalog.json linguist-generated=true
+ios/Tests/Fixtures/native-catalog.json linguist-generated=true
 # Preserve the exact upstream license bytes and their recorded source hashes.
 ios/Vendor/AtumDesign/fonts/CormorantGaramond-native-OFL.txt whitespace=-trailing-space
 docs/research/licenses/matrix-rust-components-swift-26.10.02-LICENSE.txt whitespace=-blank-at-eof

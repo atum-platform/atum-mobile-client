@@ -200,7 +200,7 @@ struct MessageFoldToggle: View {
     let folded: Bool
     let action: () -> Void
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
 
     static let reach: CGFloat = 12
 

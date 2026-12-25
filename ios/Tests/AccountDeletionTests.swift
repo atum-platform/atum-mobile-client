@@ -1,7 +1,6 @@
 import XCTest
 import Foundation
 import AtumNativeAPI
-import AtumPrototype
 
 final class AccountDeletionTests: XCTestCase {
     private func edited(_ name: String, _ edit: (inout [String: Any]) -> Void) throws -> Data {

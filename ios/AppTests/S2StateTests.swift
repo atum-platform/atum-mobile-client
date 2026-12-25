@@ -102,7 +102,7 @@ final class S2StateTests: XCTestCase {
         let roomID = room.roomID
         var checks = PersonalChatClaimChecks()
         checks.begin(intentID: UUID())
-        XCTAssertEqual(restoreDecision(for: .chatsTap, remembered: roomID, rooms: [room],
+        XCTAssertEqual(restoreDecision(for: .launch, remembered: roomID, rooms: [room],
                                        companyClaim: checks.claim), .checkCompanyClaim(roomID))
         let superseded = checks.start(roomID)
         XCTAssertFalse(checks.finish(roomID, claim: .absent, scopeID: superseded, stillCurrent: false))
@@ -110,13 +110,13 @@ final class S2StateTests: XCTestCase {
 
         // The directory still sees a personal room, but the Matrix marker has appeared.
         checks.begin(intentID: UUID())
-        XCTAssertEqual(restoreDecision(for: .chatsTap, remembered: roomID, rooms: [room],
+        XCTAssertEqual(restoreDecision(for: .launch, remembered: roomID, rooms: [room],
                                        companyClaim: checks.claim), .checkCompanyClaim(roomID))
         let current = checks.start(roomID)
         XCTAssertFalse(checks.finish(roomID, claim: .absent, scopeID: superseded, stillCurrent: true))
         XCTAssertEqual(checks.claim(roomID), .checking)
         XCTAssertTrue(checks.finish(roomID, claim: .claimed, scopeID: current, stillCurrent: true))
-        XCTAssertNil(restoreDestination(entry: .chatsTap, remembered: roomID, rooms: [room],
+        XCTAssertNil(restoreDestination(entry: .launch, remembered: roomID, rooms: [room],
                                         companyClaim: checks.claim))
     }
 
@@ -130,15 +130,15 @@ final class S2StateTests: XCTestCase {
         let timeout = PersonalChatCompanyClaim.read(status: nil, body: Data())
         XCTAssertTrue(checks.finish(roomID, claim: timeout, scopeID: firstScope, stillCurrent: true))
         checks.begin(intentID: firstIntent)
-        XCTAssertNil(restoreDecision(for: .chatsTap, remembered: roomID, rooms: [room],
+        XCTAssertNil(restoreDecision(for: .launch, remembered: roomID, rooms: [room],
                                      companyClaim: checks.claim))
 
         checks.begin(intentID: UUID())
-        XCTAssertEqual(restoreDecision(for: .chatsTap, remembered: roomID, rooms: [room],
+        XCTAssertEqual(restoreDecision(for: .launch, remembered: roomID, rooms: [room],
                                        companyClaim: checks.claim), .checkCompanyClaim(roomID))
         let nextScope = checks.start(roomID)
         XCTAssertTrue(checks.finish(roomID, claim: .absent, scopeID: nextScope, stillCurrent: true))
-        XCTAssertEqual(restoreDestination(entry: .chatsTap, remembered: roomID, rooms: [room],
+        XCTAssertEqual(restoreDestination(entry: .launch, remembered: roomID, rooms: [room],
                                           companyClaim: checks.claim), roomID)
     }
 
@@ -227,7 +227,7 @@ final class S2StateTests: XCTestCase {
 
         let person = rosterRoom("!person:atum.test", userID: "@person:atum.test", latest: 2)
         store.beginExit(person.roomID)
-        XCTAssertNil(restoreDestination(entry: .chatsTap, rooms: [person], exitedRoomIDs: store.exitedRoomIDs()))
+        XCTAssertNil(restoreDestination(remembered: person.roomID, rooms: [person], exitedRoomIDs: store.exitedRoomIDs()))
     }
 
     func testPersonalChatRestorePersistsExitFenceAcrossRelaunch() throws {
@@ -240,9 +240,9 @@ final class S2StateTests: XCTestCase {
 
         let relaunched = try XCTUnwrap(UserDefaults(suiteName: name))
         let restoredStore = LastPersonalChatStore(matrixUserID: owner, defaults: relaunched)
-        XCTAssertNil(restoreDestination(entry: .chatsTap, rooms: [room], exitedRoomIDs: restoredStore.exitedRoomIDs()))
+        XCTAssertNil(restoreDestination(remembered: room.roomID, rooms: [room], exitedRoomIDs: restoredStore.exitedRoomIDs()))
         let other = LastPersonalChatStore(matrixUserID: "@another:atum.test", defaults: relaunched)
-        XCTAssertEqual(restoreDestination(entry: .chatsTap, rooms: [room], exitedRoomIDs: other.exitedRoomIDs()),
+        XCTAssertEqual(restoreDestination(remembered: room.roomID, rooms: [room], exitedRoomIDs: other.exitedRoomIDs()),
                        room.roomID)
     }
 
@@ -265,7 +265,7 @@ final class S2StateTests: XCTestCase {
         XCTAssertEqual(store.exitedRoomIDs(), [opened.roomID])
         store.clearExit(opened.roomID)
         XCTAssertTrue(store.exitedRoomIDs().isEmpty)
-        XCTAssertEqual(restoreDestination(entry: .chatsTap, rooms: [opened], exitedRoomIDs: store.exitedRoomIDs()),
+        XCTAssertEqual(restoreDestination(remembered: opened.roomID, rooms: [opened], exitedRoomIDs: store.exitedRoomIDs()),
                        opened.roomID)
     }
 
@@ -315,14 +315,12 @@ final class S2StateTests: XCTestCase {
         XCTAssertEqual(formerRow.kind, .people)
         XCTAssertEqual(restoreDestination(remembered: old.roomID, rooms: [old, main], agents: [primary]),
                        main.roomID)
-        XCTAssertEqual(restoreDestination(entry: .chatsTap, remembered: old.roomID, rooms: [old, people]),
-                       people.roomID)
+        XCTAssertNil(restoreDestination(remembered: old.roomID, rooms: [old, people]))
 
         let inactive = try decodeAgents([agentJSON(id: "00000000-0000-4000-8000-d09f929fabe6",
             name: "Former", matrixUser: "@former:atum.test", status: "retired")])
         let legacy = rosterRoom("!legacy:atum.test", userID: "@former:atum.test", latest: 99)
-        XCTAssertEqual(restoreDestination(entry: .chatsTap, remembered: legacy.roomID,
-                                          rooms: [legacy, people], agents: inactive), people.roomID)
+        XCTAssertNil(restoreDestination(remembered: legacy.roomID, rooms: [legacy, people], agents: inactive))
     }
 
     func testPersonalChatRestoreFindsCloudOnlyPrimaryAndLeavesUnavailablePrimaryAlone() throws {
@@ -332,35 +330,15 @@ final class S2StateTests: XCTestCase {
         let person = rosterRoom("!person:atum.test", userID: "@person:atum.test", latest: 2)
         XCTAssertEqual(primary.answering, .cloud)
         XCTAssertEqual(restoreDestination(rooms: [person, main], agents: [primary]), main.roomID)
-        XCTAssertNil(restoreDestination(entry: .chatsTap, rooms: [person], agents: [primary]))
-    }
-
-    func testPersonalChatRestoreUsesDesktopOrderOnlyForChatsTapWithoutAgent() {
-        var low = rosterRoom("!low:atum.test", userID: "@person:atum.test", latest: 100)
-        low.isLowPriority = true
-        let older = rosterRoom("!older:atum.test", userID: "@person:atum.test", latest: 20)
-        let newer = rosterRoom("!newer:atum.test", userID: "@person:atum.test", latest: 30)
-        var firstPin = rosterRoom("!first-pin:atum.test", userID: "@person:atum.test", latest: 1, favourite: true)
-        firstPin.favouriteOrder = 0.1
-        var secondPin = rosterRoom("!second-pin:atum.test", userID: "@person:atum.test", latest: 2, favourite: true)
-        secondPin.favouriteOrder = 0.9
-        let unrankedPin = rosterRoom("!unranked-pin:atum.test", userID: "@person:atum.test",
-                                     latest: 3, favourite: true)
-        let rooms = [low, older, newer, secondPin, unrankedPin, firstPin]
-        XCTAssertNil(restoreDestination(rooms: rooms))
-        XCTAssertNil(restoreDestination(entry: .chatsTap, rooms: rooms, agents: nil))
-        XCTAssertEqual(restoreDestination(entry: .chatsTap, rooms: rooms), firstPin.roomID)
-        XCTAssertEqual(restoreDestination(entry: .chatsTap, rooms: [low, older, newer]), newer.roomID)
+        XCTAssertNil(restoreDestination(rooms: [person], agents: [primary]))
     }
 
     func testPersonalChatRestoreYieldsToNotificationAndNewerNavigation() {
         let last = rosterRoom("!last:atum.test", userID: "@person:atum.test", latest: 1)
-        for entry in [PersonalChatRestoreEntry.launch, .chatsTap] {
-            XCTAssertEqual(restoreDestination(entry: entry, remembered: last.roomID, rooms: [last]), last.roomID)
-            XCTAssertNil(restoreDestination(entry: entry, remembered: last.roomID, rooms: [last],
-                                            hasExplicitRoute: true))
-            XCTAssertNil(restoreDestination(entry: entry, remembered: last.roomID, rooms: [last], isCurrent: false))
-        }
+        XCTAssertEqual(restoreDestination(entry: .launch, remembered: last.roomID, rooms: [last]), last.roomID)
+        XCTAssertNil(restoreDestination(entry: .launch, remembered: last.roomID, rooms: [last],
+                                        hasExplicitRoute: true))
+        XCTAssertNil(restoreDestination(entry: .launch, remembered: last.roomID, rooms: [last], isCurrent: false))
     }
 
     func testPersonalChatRestoreReadsOnlyValidNumericPinOrder() {
@@ -1477,147 +1455,31 @@ final class S2StateTests: XCTestCase {
         XCTAssertNil(router.homeRoomID)
     }
 
-    func testRoomListControllerReadsOnlyTouchedRooms() async throws {
-        let recorder = RoomReadRecorder()
-        let controller = RoomListController<String> { roomID in
-            await recorder.read(roomID)
-            return roomID.uppercased()
-        }
-
-        let initial = try await controller.apply([.reset(["a", "b"])])
-        XCTAssertEqual(initial?.entries.map(\.roomID), ["a", "b"])
-        XCTAssertEqual(initial?.entries.map(\.value), ["A", "B"])
-        // M-C4: one batch reads its rooms side by side, so only the set of
-        // reads is fixed; the publication's order is asserted above.
-        let initialReads = await recorder.values()
-        XCTAssertEqual(initialReads.sorted(), ["a", "b"])
-
-        let changed = try await controller.apply([.set(index: 1, roomID: "c")])
-        XCTAssertEqual(changed?.entries.map(\.roomID), ["a", "c"])
-        let changedReads = await recorder.values()
-        XCTAssertEqual(changedReads.sorted(), ["a", "b", "c"])
-
-        let removed = try await controller.apply([.remove(index: 0)])
-        XCTAssertEqual(removed?.entries.map(\.roomID), ["c"])
-        let removedReads = await recorder.values()
-        XCTAssertEqual(removedReads.sorted(), ["a", "b", "c"])
-    }
-
-    /// M-C4: rooms read side by side still publish in the list's order, with
-    /// each value in its own room's slot, whichever read finishes first.
-    func testRoomListControllerKeepsListOrderWhenLaterRoomsFinishFirst() async throws {
-        let ids = (0..<20).map { "room-\($0)" }
-        let controller = RoomListController<String> { roomID in
-            // The first rooms take longest.
-            let index = ids.firstIndex(of: roomID) ?? 0
-            try? await Task.sleep(for: .milliseconds(UInt64(ids.count - index)))
-            return index.isMultiple(of: 7) ? nil : roomID.uppercased()
-        }
-
-        let publication = try await controller.apply([.reset(ids)])
-        let expected = ids.enumerated().filter { !$0.offset.isMultiple(of: 7) }.map(\.element)
-        XCTAssertEqual(publication?.entries.map(\.roomID), expected)
-        XCTAssertEqual(publication?.entries.map(\.value), expected.map { $0.uppercased() })
-    }
-
-    /// M-C4: a batch never reads more rooms at once than the controller's limit.
-    func testRoomListControllerReadsAtMostItsLimitAtOnce() async throws {
-        let meter = RoomReadMeter()
-        let controller = RoomListController<String> { roomID in
-            await meter.enter()
-            try? await Task.sleep(for: .milliseconds(5))
-            await meter.leave()
-            return roomID
-        }
-        let ids = (0..<40).map { "room-\($0)" }
-
-        let publication = try await controller.apply([.reset(ids)])
-        XCTAssertEqual(publication?.entries.map(\.roomID), ids)
-        let peak = await meter.peak
-        XCTAssertLessThanOrEqual(peak, RoomListController<String>.readConcurrency)
-        XCTAssertGreaterThan(peak, 1, "the batch was read one room at a time")
-    }
-
-    /// M-C4: the generation guard still holds with several reads in flight. A
-    /// newer batch owns the publication; the overtaken batch publishes nothing
-    /// and its late values never replace the newer ones.
-    func testNewerBatchOwnsThePublicationWhileSeveralReadsAreInFlight() async throws {
-        let reader = HeldRoomReader()
-        let controller = RoomListController<String> { roomID in
-            await reader.read(roomID)
-        }
-        let staleTask = Task { try await controller.apply([.reset(["a", "b", "c"])]) }
-        await reader.waitUntilHeld(3)
-
-        await reader.stopHolding(answering: "new")
-        let current = try await controller.apply([.reset(["c", "a"])])
-        XCTAssertEqual(current?.entries.map(\.roomID), ["c", "a"])
-        XCTAssertEqual(current?.entries.map(\.value), ["new:c", "new:a"])
-
-        await reader.releaseHeld(answering: "old")
-        let stale = try await staleTask.value
-        XCTAssertNil(stale)
-
-        // The next publication still carries the newer batch's values.
-        let next = try await controller.apply([.pushBack("d")])
-        XCTAssertEqual(next?.entries.map(\.roomID), ["c", "a", "d"])
-        XCTAssertEqual(next?.entries.map(\.value), ["new:c", "new:a", "new:d"])
-    }
-
-    func testRoomListControllerDropsAStaleSuspendedRead() async throws {
-        let reader = SuspendedRoomReader()
-        let controller = RoomListController<String> { roomID in
-            await reader.read(roomID)
-        }
-        let staleTask = Task { try await controller.apply([.reset(["slow"])]) }
-        await reader.waitUntilSlowReadStarts()
-
-        let current = try await controller.apply([.reset(["current"])])
-        XCTAssertEqual(current?.entries.map(\.roomID), ["current"])
-
-        await reader.releaseSlowRead()
-        let stale = try await staleTask.value
-        XCTAssertNil(stale)
-    }
-
-    func testRemovalOvertakingFirstReadStillPublishesRemainingRoom() async throws {
-        let reader = SuspendedRoomReader()
-        let controller = RoomListController<String> { roomID in
-            await reader.read(roomID)
-        }
-        let staleTask = Task { try await controller.apply([.reset(["slow", "removed"])]) }
-        await reader.waitUntilSlowReadStarts()
-
-        let current = try await controller.apply([.remove(index: 1)])
-        XCTAssertEqual(current?.entries.map(\.roomID), ["slow"])
-        XCTAssertEqual(current?.entries.map(\.value), ["slow"])
-
-        await reader.releaseSlowRead()
-        let stale = try await staleTask.value
-        XCTAssertNil(stale)
-    }
-
-    func testRoomListControllerRejectsMalformedDiffWithoutPublishing() async throws {
-        let controller = RoomListController<String> { $0 }
+    func testRoomListDiffRejectsMalformedDiffWithoutPublishing() {
+        var ids = [String]()
         do {
-            _ = try await controller.apply([.remove(index: 0)])
+            _ = try RoomListDiff.apply([.remove(index: 0)], to: &ids)
             XCTFail("Expected invalidDiff")
         } catch let error as RoomListControllerError {
             XCTAssertEqual(error, .invalidDiff)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
         }
     }
 
-    func testRoomListControllerRejectsEmptyAndDuplicateRoomIDs() async throws {
-        let controller = RoomListController<String> { $0 }
+    func testRoomListDiffRejectsEmptyAndDuplicateRoomIDs() {
         for updates: [RoomListDiff] in [
             [.reset(["valid", ""])],
             [.reset(["duplicate", "duplicate"])],
         ] {
+            var ids = [String]()
             do {
-                _ = try await controller.apply(updates)
+                _ = try RoomListDiff.apply(updates, to: &ids)
                 XCTFail("Expected invalidDiff for \(updates)")
             } catch let error as RoomListControllerError {
                 XCTAssertEqual(error, .invalidDiff)
+            } catch {
+                XCTFail("Unexpected error: \(error)")
             }
         }
     }
@@ -2556,75 +2418,6 @@ extension S2StateTests {
     }
 }
 
-private actor RoomReadRecorder {
-    private var roomIDs = [String]()
-
-    func read(_ roomID: String) { roomIDs.append(roomID) }
-    func values() -> [String] { roomIDs }
-}
-
-/// How many room reads are in flight, and the most there ever were.
-private actor RoomReadMeter {
-    private var inFlight = 0
-    private(set) var peak = 0
-
-    func enter() {
-        inFlight += 1
-        peak = max(peak, inFlight)
-    }
-
-    func leave() { inFlight -= 1 }
-}
-
-/// Holds every read until the test releases it, then answers at once.
-private actor HeldRoomReader {
-    private var held = [(roomID: String, continuation: CheckedContinuation<String, Never>)]()
-    private var answer: String?
-
-    func read(_ roomID: String) async -> String? {
-        if let answer { return answer + ":" + roomID }
-        let prefix = await withCheckedContinuation { held.append((roomID, $0)) }
-        return prefix + ":" + roomID
-    }
-
-    func waitUntilHeld(_ count: Int) async {
-        while held.count < count { await Task.yield() }
-    }
-
-    /// Later reads answer at once; the held ones stay held.
-    func stopHolding(answering answer: String) { self.answer = answer }
-
-    func releaseHeld(answering answer: String) {
-        let waiting = held
-        held = []
-        for read in waiting { read.continuation.resume(returning: answer) }
-    }
-}
-
-private actor SuspendedRoomReader {
-    private var slowStarted = false
-    private var slowReadCount = 0
-    private var continuation: CheckedContinuation<Void, Never>?
-
-    func read(_ roomID: String) async -> String? {
-        guard roomID == "slow" else { return roomID }
-        slowReadCount += 1
-        guard slowReadCount == 1 else { return roomID }
-        slowStarted = true
-        await withCheckedContinuation { continuation = $0 }
-        return roomID
-    }
-
-    func waitUntilSlowReadStarts() async {
-        while !slowStarted { await Task.yield() }
-    }
-
-    func releaseSlowRead() {
-        continuation?.resume()
-        continuation = nil
-    }
-}
-
 private actor ShortcutStateReadGate {
     private var continuation: CheckedContinuation<MobileAppShortcutState, Never>?
     private var pending: MobileAppShortcutState?
@@ -3307,7 +3100,7 @@ extension S2StateTests {
     func testChatRestorePassesHeldNotificationAsExplicitRoute() {
         let router = Router()
         router.holdDeepLink(roomID: "!push:atum.test")
-        let intent = router.beginChatRestore(.chatsTap)
+        let intent = router.beginChatRestore(.launch)
         XCTAssertTrue(router.hasExplicitRoute)
         XCTAssertFalse(router.chatRestoreIsCurrent(intent))
         XCTAssertNil(router.attemptChatRestore { _, _, _, _ in
@@ -3322,10 +3115,10 @@ extension S2StateTests {
         let router = Router()
         router.select(tab: .store)
         router.select(tab: .home)
-        router.beginChatRestore(.chatsTap)
+        router.beginChatRestore(.launch)
         var stillCurrent: (@MainActor () -> Bool)?
         XCTAssertNil(router.attemptChatRestore { entry, _, _, current in
-            XCTAssertEqual(entry, .chatsTap)
+            XCTAssertEqual(entry, .launch)
             stillCurrent = current
             return nil
         })
@@ -3342,7 +3135,7 @@ extension S2StateTests {
 
         // A restore whose model reply lands after a tab change is discarded.
         router.popHomeToRoot()
-        router.beginChatRestore(.chatsTap)
+        router.beginChatRestore(.launch)
         XCTAssertNil(router.attemptChatRestore { _, _, _, _ in
             router.select(tab: .drive)
             return "!restored:atum.test"
@@ -3377,8 +3170,8 @@ extension S2StateTests {
         XCTAssertNil(router.homeRoomID)
         XCTAssertEqual(router.pushScreen, .homeRoot)
 
-        // A new Chats tap is a new intent with a new ID.
-        let next = router.beginChatRestore(.chatsTap)
+        // A new restore is a new intent with a new ID.
+        let next = router.beginChatRestore(.launch)
         XCTAssertNotEqual(next.id, intent.id)
         router.endChatRestore(intent.id)
         XCTAssertEqual(router.chatRestoreIntent, next)

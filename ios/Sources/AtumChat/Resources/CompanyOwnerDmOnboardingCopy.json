@@ -1,0 +1,65 @@
+{
+  "preparingTitle": {
+    "en": "Setting up {bot}",
+    "vi": "Đang chuẩn bị {bot}",
+    "ja": "{bot}を準備中",
+    "zh": "正在准备 {bot}",
+    "zh-Hant": "正在準備 {bot}"
+  },
+  "preparingBody": {
+    "en": "Opening your private chat as soon as it’s ready. You can send messages once setup finishes.",
+    "vi": "Cuộc trò chuyện riêng sẽ tự động mở khi sẵn sàng. Bạn có thể gửi tin nhắn ngay sau khi hoàn tất.",
+    "ja": "準備ができ次第、プライベートチャットを開きます。完了後にメッセージを送信できます。",
+    "zh": "准备就绪后将自动打开你的私聊。设置完成后即可发送消息。",
+    "zh-Hant": "準備就緒後將自動開啟你的私聊。設定完成後即可傳送訊息。"
+  },
+  "preparingSendGated": {
+    "en": "Messaging unlocks when chat is ready",
+    "vi": "Nhắn tin sẽ mở khóa khi cuộc trò chuyện sẵn sàng",
+    "ja": "チャットの準備が完了すると送信できます",
+    "zh": "聊天就绪后即可发送消息",
+    "zh-Hant": "聊天就緒後即可傳送訊息"
+  },
+  "retryTitle": {
+    "en": "Couldn’t open {bot}",
+    "vi": "Chưa thể mở {bot}",
+    "ja": "{bot}を開けませんでした",
+    "zh": "暂时无法打开 {bot}",
+    "zh-Hant": "暫時無法開啟 {bot}"
+  },
+  "retryBody": {
+    "en": "Your company is ready, but setting up your chat didn’t finish. Try again to continue.",
+    "vi": "Công ty của bạn đã sẵn sàng, nhưng việc thiết lập cuộc trò chuyện chưa hoàn tất. Hãy thử lại để tiếp tục.",
+    "ja": "会社の作成は完了しましたが、チャットの準備が完了しませんでした。再試行してください。",
+    "zh": "公司已创建完成，但聊天设置尚未完成。请重试以继续。",
+    "zh-Hant": "公司已建立完成，但聊天設定尚未完成。請重試以繼續。"
+  },
+  "retryAction": {
+    "en": "Retry setup",
+    "vi": "Thử thiết lập lại",
+    "ja": "設定を再試行",
+    "zh": "重试设置",
+    "zh-Hant": "重試設定"
+  },
+  "unfundedHint": {
+    "en": "Company balance is empty. Connect a Base Mac or add balance later for full replies.",
+    "vi": "Số dư công ty hiện bằng 0. Bạn có thể kết nối Base Mac hoặc nạp thêm sau để nhận đầy đủ phản hồi.",
+    "ja": "会社の残高がありません。Base Mac を接続するか、後で残高を追加すると返信を利用できます。",
+    "zh": "公司余额为空。你可以连接 Base Mac 或稍后补充余额以获得完整回复。",
+    "zh-Hant": "公司餘額為空。你可以連接 Base Mac 或稍後補充餘額以獲得完整回覆。"
+  },
+  "botStatusPaused": {
+    "en": "Paused",
+    "vi": "Đã tạm dừng",
+    "ja": "一時停止中",
+    "zh": "已暂停",
+    "zh-Hant": "已暫停"
+  },
+  "botStatusNotAvailable": {
+    "en": "Not available yet",
+    "vi": "Chưa sẵn sàng",
+    "ja": "まだ利用できません",
+    "zh": "暂不可用",
+    "zh-Hant": "暫不可用"
+  }
+}

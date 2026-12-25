@@ -62,28 +62,9 @@ public enum AgentScreenPhonePendingCopy {
 
     public static let locales = ["en", "ja", "vi", "zh", "zh-Hant"]
 
-    private static let tables: [String: [Key: String]] = [
-        "en": [
-            .keyboard: "Keyboard",
-            .continueInChat: "Hand back, then reply in the chat so %1$@ carries on.",
-        ],
-        "vi": [
-            .keyboard: "Bàn phím",
-            .continueInChat: "Trả lại, rồi nhắn trong cuộc trò chuyện để %1$@ làm tiếp.",
-        ],
-        "ja": [
-            .keyboard: "キーボード",
-            .continueInChat: "戻したあと、チャットで返信すると%1$@が続けます。",
-        ],
-        "zh": [
-            .keyboard: "键盘",
-            .continueInChat: "交还后，在聊天中回复，%1$@就会继续。",
-        ],
-        "zh-Hant": [
-            .keyboard: "鍵盤",
-            .continueInChat: "交還後，在聊天中回覆，%1$@就會繼續。",
-        ],
-    ]
+    private static let tables: [String: [Key: String]] = AtumCopyTable.load(
+        named: "AgentScreenPhonePendingCopy", bundle: AtumCopyTable.resourceBundle
+    ).byLocale()
 
     /// The pending value in `locale` (English for a locale without a table),
     /// with `name` in place of `%1$@`.

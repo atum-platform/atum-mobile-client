@@ -19,36 +19,58 @@ struct FounderIntroPresentation: Equatable, Sendable {
     }
 }
 
-/// Main chat screen pushed from Home in a `NavigationStack`.
-struct ChatScreen: View {
-    let store: LiveConversationStore
-    let design: LiveDesign
+/// Reference-stable dependency container for `ChatScreen`, cached per
+/// `(accountGeneration, sessionEpoch, roomID)` by `LiveChatHost` so parent
+/// shell re-renders never reallocate 25+ action closures.
+@MainActor
+final class ChatScreenDependencies {
+    var mediaAccess = ChatMediaAccess()
+    var voiceNotes: ChatVoiceNotes?
+    var thumbnailLoader: ChatThumbnailLoader?
+    var loadAppBotComposerActions: (@MainActor @Sendable () async -> Void)?
+    var onOpenAppBot: @MainActor @Sendable (String) -> Void = { _ in }
+    var onOpenCompanyBoard: @MainActor (CompanyBoardLinkTarget) -> Void = { _ in }
+    var onBeginAppBotSetup: @MainActor @Sendable (AppBotPresentation, AppBotSetupNotice?) -> Bool = { _, _ in false }
+    var onOpenAppBotPage: @MainActor (AppBotPresentation, String, String?) -> AppBotPageRequest? = { _, _, _ in nil }
+    var onOpenAppBotTerms: @MainActor @Sendable (URL) -> Void = { _ in }
+    var conversationActions = ConversationChatActions()
+    var onPresentationChanged: @MainActor (Bool) -> Void = { _ in }
+    var baseInfoActions = ChatInfoActions()
+    var personalExitRoom: (@MainActor (String, ChatExitAction) -> Void)?
+    var personalSetIgnored: (@MainActor (String, Bool) async -> Bool)?
+    var personalRename: ChatRenameActions?
+    var openCompanyThread: (@MainActor (String?) -> Void)?
+    var openGroupThread: (@MainActor (String?) -> Void)?
+    var allowAIConsent: (@MainActor () -> Void)?
+
+    init(mediaAccess: ChatMediaAccess = ChatMediaAccess(), voiceNotes: ChatVoiceNotes? = nil,
+         thumbnailLoader: ChatThumbnailLoader? = nil,
+         loadMatrixThumbnail: ((String, Int) async -> Data?)? = nil,
+         onPresentationChanged: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        self.mediaAccess = mediaAccess
+        self.voiceNotes = voiceNotes
+        self.thumbnailLoader = thumbnailLoader ?? loadMatrixThumbnail.map(ChatThumbnailLoader.init)
+        self.onPresentationChanged = onPresentationChanged
+    }
+}
+
+/// Dynamic per-render presentation inputs for `ChatScreen`.
+struct ChatScreenPresentation {
     var avatar: LiveProductAvatar? = nil
     var info: ChatInfoPresentation? = nil
     var teamSpaceChat = false
     var neutralRoomFace = false
     var infoActions = ChatInfoActions()
     var appBot: AppBotPresentation? = nil
-    var loadAppBotComposerActions: (@MainActor @Sendable () async -> Void)? = nil
     var appBotComposerReadKey: AppComposerReadKey? = nil
     var appBotCatalog = AppBotCatalogPresentation.empty
     var appBotChatChips: AppBotChatChipsContext? = nil
-    var onOpenAppBot: @MainActor @Sendable (String) -> Void = { _ in }
-    var onOpenCompanyBoard: @MainActor (CompanyBoardLinkTarget) -> Void = { _ in }
-    var onBeginAppBotSetup: @MainActor @Sendable (AppBotPresentation, AppBotSetupNotice?) -> Bool = { _, _ in false }
-    var onOpenAppBotPage: @MainActor (AppBotPresentation, String, String?) -> AppBotPageRequest? = { _, _, _ in nil }
-    var onOpenAppBotTerms: @MainActor @Sendable (URL) -> Void = { _ in }
     var appOnboardingPresented = false
-    var mediaAccess = ChatMediaAccess()
-    var voiceNotes: ChatVoiceNotes? = nil
-    var loadMatrixThumbnail: ((String, Int) async -> Data?)? = nil
     var firstRunContext: FirstRunContext? = nil
     var founderIntro: FounderIntroPresentation? = nil
     var companyNotice: String? = nil
     var conversationChat: ConversationChatPresentation? = nil
-    var conversationActions = ConversationChatActions()
     var dismissPresentationRequest: UInt64 = 0
-    var onPresentationChanged: (Bool) -> Void = { _ in }
     var thread: ChatThreadChrome? = nil
     var openThreads: ((String?) -> Void)? = nil
     var threadPanelPresented = false
@@ -60,7 +82,14 @@ struct ChatScreen: View {
     var macPairingPresence: MacPairingPresence = .unknown
     var chatMemory: ChatMemoryScreenContext? = nil
     var companyBot: CompanyBotChatContext? = nil
-    var thumbnailLoader: ChatThumbnailLoader? = nil
+}
+
+/// Main chat screen pushed from Home in a `NavigationStack`.
+struct ChatScreen: View {
+    let store: LiveConversationStore
+    let design: LiveDesign
+    var presentation = ChatScreenPresentation()
+    var dependencies = ChatScreenDependencies()
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
@@ -75,7 +104,6 @@ struct ChatScreen: View {
     @State private var presenter = MessageActionsPresenter()
     @State private var appBotPresenter = AppBotPresenter()
     @State private var mediaPresenter = ChatMediaPresenter()
-    @State private var fallbackThumbnailLoader = ChatThumbnailLoader { _, _ in nil }
     @State private var companyBotOpenAction = CompanyBotOpenAction()
     @Namespace private var mediaNamespace
     @State private var infoPresented = false
@@ -102,35 +130,35 @@ struct ChatScreen: View {
         let covered = isCovered
         let members = sanitizedMembers
         let header = headerIdentity
-        let roomFace = ChatFace.room(neutralRoomFace ? nil : (header == nil ? avatar : header?.avatar),
-                                     matrixURI: neutralRoomFace ? nil : header?.matrixAvatarURI,
-                                     sha256: neutralRoomFace ? nil : header?.avatarSHA256,
-                                     candidates: neutralRoomFace ? [] : (header?.avatarCandidates ?? []),
+        let roomFace = ChatFace.room(presentation.neutralRoomFace ? nil : (header == nil ? presentation.avatar : header?.avatar),
+                                     matrixURI: presentation.neutralRoomFace ? nil : header?.matrixAvatarURI,
+                                     sha256: presentation.neutralRoomFace ? nil : header?.avatarSHA256,
+                                     candidates: presentation.neutralRoomFace ? [] : (header?.avatarCandidates ?? []),
                                      name: header?.title ?? store.title,
                                      kind: Self.avatarKind(store.kind), roomID: store.roomID)
         let look = lookContext?.shown(LookAppearance(scheme))
         let columnScheme = look?.ground.map { $0.tone.colorScheme } ?? scheme
-        let resolvedThumbnailLoader = resolveThumbnailLoader()
+        let thumbnailLoader = dependencies.thumbnailLoader
         let _ = syncCompanyBotOpenAction()
         let canvas = chatCanvas(theme: theme, actions: actions, covered: covered, members: members,
                                 header: header, roomFace: roomFace, look: look, columnScheme: columnScheme,
-                                thumbnailLoader: resolvedThumbnailLoader)
-        let withSheets = chatSheets(canvas, actions: actions, thumbnailLoad: resolvedThumbnailLoader?.load)
+                                thumbnailLoader: thumbnailLoader)
+        let withSheets = chatSheets(canvas, actions: actions, thumbnailLoad: thumbnailLoader?.load)
         let withWatchers = chatEventWatchers(withSheets, covered: covered)
         chatFeatureOverlays(withWatchers, theme: theme)
     }
 
     private var isCovered: Bool {
         links.presented != nil || links.showsHeld || presenter.covers || infoPresented
-            || composerModelPresented || appBotPresenter.covers || appOnboardingPresented
-            || mediaPresenter.covers || threadPanelPresented || agentScreenPresented
+            || composerModelPresented || appBotPresenter.covers || presentation.appOnboardingPresented
+            || mediaPresenter.covers || presentation.threadPanelPresented || agentScreenPresented
             || macCompanionSharePresented || appleSheetCovers || chatMemorySheetPresented
             || chatMemoryConfirmation != nil || botProfilePresented
     }
 
     private var sanitizedMembers: [String: ChatInfoMember] {
-        Dictionary(uniqueKeysWithValues: (info?.members ?? []).map { member in
-            let sanitized = neutralRoomFace && !member.isCurrentUser
+        Dictionary(uniqueKeysWithValues: (presentation.info?.members ?? []).map { member in
+            let sanitized = presentation.neutralRoomFace && !member.isCurrentUser
                 ? ChatInfoMember(userID: member.userID, name: member.name, matrixAvatarURI: nil,
                                  isAssistant: member.isAssistant, isCurrentUser: member.isCurrentUser,
                                  isApp: member.isApp)
@@ -139,15 +167,8 @@ struct ChatScreen: View {
         })
     }
 
-    private func resolveThumbnailLoader() -> ChatThumbnailLoader? {
-        if let thumbnailLoader { return thumbnailLoader }
-        guard let loadMatrixThumbnail else { return nil }
-        fallbackThumbnailLoader.load = loadMatrixThumbnail
-        return fallbackThumbnailLoader
-    }
-
     private func syncCompanyBotOpenAction() {
-        let hasBot = botContext != nil, isBotDM = botDM != nil, hasInfo = info != nil
+        let hasBot = botContext != nil, isBotDM = botDM != nil, hasInfo = presentation.info != nil
         let presentInfo = $infoPresented, presentProfile = $botProfilePresented
         companyBotOpenAction.handler = {
             guard hasBot else { return }
@@ -161,18 +182,31 @@ struct ChatScreen: View {
                             roomFace: ChatFace, look: ResolvedConversationLook?,
                             columnScheme: ColorScheme,
                             thumbnailLoader: ChatThumbnailLoader?) -> some View {
-        let isTeamSpace = info?.company != nil || conversationChat != nil || teamSpaceChat
+        let isTeamSpace = presentation.info?.company != nil || presentation.conversationChat != nil || presentation.teamSpaceChat
+        let rowEnvironment = ChatRowEnvironment(
+            theme: theme, actions: actions, messageActions: presenter, ownUserID: store.ownUserID,
+            roomFace: roomFace, members: members, loadMatrixThumbnail: thumbnailLoader,
+            appBot: presentation.appBot, appBotPresenter: appBotPresenter,
+            mediaAccess: dependencies.mediaAccess, attachmentCapability: attachmentCapability,
+            mediaPresenter: mediaPresenter, localMediaFiles: store.localMediaFiles,
+            mediaRetryGeneration: store.mediaRetryGeneration, mediaNamespace: mediaNamespace,
+            today: today, reducesMotion: reduceMotion || ChatMotion.disabledForUITests,
+            flatRuns: isTeamSpace || presentation.thread?.flatRuns == true,
+            neutralPeerFace: presentation.neutralRoomFace,
+            companyBot: botContext.map { CompanyBotChatRows(context: $0, openAction: companyBotOpenAction) },
+            ownMacNames: ownMacs?.macNames ?? [:], workConsent: workConsent
+        )
         return TranscriptView(store: store, chrome: chrome, covered: covered, search: search,
-                              availability: transcriptAvailability, appBotCatalog: appBotCatalog)
+                              availability: presentation.transcriptAvailability, appBotCatalog: presentation.appBotCatalog)
             .modifier(ChatLookScope(look: look))
             .overlay { emptyOverlay(roomFace: roomFace, thumbnailLoad: thumbnailLoader?.load).modifier(ChatLookScope(look: look)) }
             .safeAreaBar(edge: .bottom) {
                 GlassEffectContainer(spacing: 12) {
                     VStack(spacing: 4) {
-                        if let companyNotice {
+                        if let companyNotice = presentation.companyNotice {
                             footerNotice(companyNotice, color: theme.quiet(columnScheme), id: "chat.company.notice")
                         }
-                        if let note = conversationChat?.note {
+                        if let note = presentation.conversationChat?.note {
                             footerNotice(note, color: theme.quiet(columnScheme), id: "chat.conversation.note")
                         }
                         JumpPillHost(store: store, chrome: chrome)
@@ -186,53 +220,34 @@ struct ChatScreen: View {
                 .modifier(ChatLookScope(look: look))
             }
             .background {
-                ChatLookBackdrop(design: design, look: look, materialize: lookActions?.materialize, warm: lookActions?.warm)
+                ChatLookBackdrop(design: design, look: look,
+                                 materialize: presentation.lookActions?.materialize, warm: presentation.lookActions?.warm)
             }
             .modifier(mediaDropTarget(covered: covered, scheme: columnScheme))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { chatToolbar(header: header, thumbnailLoad: thumbnailLoader?.load) }
             .toolbarVisibility(.hidden, for: .tabBar)
-            .environment(\.atumAvatarSurface, isTeamSpace ? .teamSpace : .personal)
-            .environment(\.chatTheme, theme)
             .atumDesign(design)
-            .environment(\.chatActions, actions)
-            .environment(\.messageActions, presenter)
-            .environment(\.chatOwnUserID, store.ownUserID)
-            .environment(\.chatRoomAvatar, avatar)
-            .environment(\.chatRoomFace, roomFace)
-            .environment(\.chatMembers, members)
-            .environment(\.chatLoadMatrixThumbnail, thumbnailLoader)
-            .environment(\.appBotPresentation, appBot)
-            .environment(\.appBotPresenter, appBotPresenter)
-            .environment(\.appBotChatChips, appBotChatChips)
-            .environment(\.chatMediaAccess, mediaAccess)
-            .environment(\.chatAttachmentCapability, attachmentCapability)
-            .environment(\.chatMediaPresenter, mediaPresenter)
-            .environment(\.chatLocalMediaFiles, store.localMediaFiles)
-            .environment(\.chatMediaRetryGeneration, store.mediaRetryGeneration)
-            .environment(\.chatMediaNamespace, mediaNamespace)
-            .environment(\.chatToday, today)
-            .environment(\.chatReducesMotion, reduceMotion || ChatMotion.disabledForUITests)
-            .environment(\.chatFlatRuns, isTeamSpace || thread?.flatRuns == true)
-            .environment(\.chatNeutralPeerFace, neutralRoomFace)
-            .environment(\.chatCompanyBot, botContext.map { CompanyBotChatRows(context: $0, openAction: companyBotOpenAction) })
+            .environment(\.atumAvatarSurface, isTeamSpace ? .teamSpace : .personal)
+            .environment(\.appBotChatChips, presentation.appBotChatChips)
+            .environment(\.chatRowEnvironment, rowEnvironment)
     }
 
     @ViewBuilder private func emptyOverlay(roomFace: ChatFace,
                                            thumbnailLoad: ((String, Int) async -> Data?)?) -> some View {
         if store.isEmptyChat {
-            if let founderIntro {
+            if let founderIntro = presentation.founderIntro {
                 FounderIntroCard(presentation: founderIntro, design: design)
-            } else if let firstRunContext {
+            } else if let firstRunContext = presentation.firstRunContext {
                 FirstRunGreetingHost(design: design, context: firstRunContext, store: store)
-            } else if let appBot {
+            } else if let appBot = presentation.appBot {
                 AppBotHero(app: appBot, design: design)
-            } else if let company = info?.company {
+            } else if let company = presentation.info?.company {
                 CompanyChannelIntro(design: design, roomID: store.roomID, company: company,
-                                    actions: infoActions.companyChannel)
+                                    actions: presentation.infoActions.companyChannel)
             } else if EmptyChatPolicy.content(for: store.kind) == .assistantGreeting {
                 EmptyChatGreeting(face: greetingFace(roomFace, thumbnailLoad: thumbnailLoad),
-                                  onPickStarter: conversationChat?.banner == nil && aiConsentAllow == nil
+                                  onPickStarter: presentation.conversationChat?.banner == nil && presentation.aiConsentAllow == nil
                                       ? { store.pickStarter($0) } : nil)
             } else {
                 EmptyChatNote()
@@ -253,13 +268,13 @@ struct ChatScreen: View {
     @ToolbarContentBuilder private func chatToolbar(header: ChatHeaderIdentity?,
                                                     thumbnailLoad: ((String, Int) async -> Data?)?) -> some ToolbarContent {
         ToolbarItem(placement: .principal) {
-            if let thread {
+            if let thread = presentation.thread {
                 ChatThreadTitle(design: design, chrome: thread)
-            } else if let info, let company = info.company {
+            } else if let info = presentation.info, let company = info.company {
                 CompanyChannelTitle(design: design, title: company.channelName, topic: info.topic) { openPanel() }
             } else if let header {
                 ChatTitleCapsule(header: header, design: design, loadMatrixThumbnail: thumbnailLoad,
-                                 onOpen: info == nil ? nil : { openPanel() }, companyBot: botDM)
+                                 onOpen: presentation.info == nil ? nil : { openPanel() }, companyBot: botDM)
             } else {
                 Text(verbatim: store.title).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
             }
@@ -269,7 +284,7 @@ struct ChatScreen: View {
                 .sharedBackgroundVisibility(.hidden)
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
         }
-        if let thread {
+        if let thread = presentation.thread {
             ToolbarItem(placement: .topBarTrailing) { ChatThreadFollowButton(design: design, chrome: thread) }
         }
         if let memory = eligibleChatMemory, memory.controller.showsBadge {
@@ -278,7 +293,7 @@ struct ChatScreen: View {
             }
             .sharedBackgroundVisibility(.hidden)
         }
-        if thread == nil, Self.offersSearch(info: info, conversation: conversationChat), !search.isOpen {
+        if presentation.thread == nil, Self.offersSearch(info: presentation.info, conversation: presentation.conversationChat), !search.isOpen {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { presenter.actionsOverlay = nil; search.open() } label: {
                     AtumVisualSystem(design: design).barIcon(.search)
@@ -287,22 +302,22 @@ struct ChatScreen: View {
                 .accessibilityIdentifier("chat.search.open")
             }
         }
-        if info != nil, info?.company == nil, conversationChat == nil {
+        if presentation.info != nil, presentation.info?.company == nil, presentation.conversationChat == nil {
             ToolbarItem(placement: .topBarTrailing) { moreToolbarControl }
         }
-        if let conversation = conversationChat, conversation.canAddPeople || conversation.canHide {
+        if let conversation = presentation.conversationChat, conversation.canAddPeople || conversation.canHide {
             ToolbarItem(placement: .topBarTrailing) { conversationMenu(conversation) }
         }
-        if let info, let company = info.company {
+        if let info = presentation.info, let company = info.company {
             ToolbarItem(placement: .topBarTrailing) {
                 CompanyChannelMembersCapsule(design: design, company: company,
                                              loadMatrixThumbnail: thumbnailLoad) { openPanel() }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 CompanyChannelMenu(design: design, info: info,
-                                   setPinned: infoActions.setPinned, setMuted: infoActions.setMuted,
-                                   openThreads: openThreads.map { open in { () -> Void in open(nil) } },
-                                   admission: infoActions.companyChannel?.admission,
+                                   setPinned: presentation.infoActions.setPinned, setMuted: presentation.infoActions.setMuted,
+                                   openThreads: presentation.openThreads.map { open in { () -> Void in open(nil) } },
+                                   admission: presentation.infoActions.companyChannel?.admission,
                                    loadMatrixThumbnail: thumbnailLoad) { openPanel() }
             }
         }
@@ -336,19 +351,21 @@ struct ChatScreen: View {
 
     private func chatSheets<Content: View>(_ content: Content, actions: ChatActions,
                                            thumbnailLoad: ((String, Int) async -> Data?)?) -> some View {
-        content
-            .modifier(AgentScreenHost(entry: agentScreen, design: design, name: info?.title ?? store.title,
+        let conversationActions = dependencies.conversationActions
+        return content
+            .modifier(AgentScreenHost(entry: presentation.agentScreen, design: design,
+                                      name: presentation.info?.title ?? store.title,
                                       working: store.agentWorking, presented: $agentScreenPresented))
             .messageActionSheets(presenter, design: design, actions: actions)
             .atumSheet(isPresented: $addPeoplePresented) {
-                if let conversation = conversationChat, conversation.addPeopleMode == .convert {
+                if let conversation = presentation.conversationChat, conversation.addPeopleMode == .convert {
                     ConversationConvertSheet(
                         design: design, kept: conversation.kept,
                         people: conversationActions.people(conversation.companyID, Set(conversation.kept.refs)),
                         convert: { await conversationActions.convert(conversation.companyID, conversation.conversationID, $0, $1) },
                         routeToRoom: { conversationActions.routeToRoom(conversation.companyID, $0) })
                         .atumDesign(design)
-                } else if let conversation = conversationChat {
+                } else if let conversation = presentation.conversationChat {
                     let kept = conversation.kept
                     ConversationPickerSheet(
                         design: design, mode: .add(kept, sourceID: conversation.conversationID),
@@ -361,10 +378,10 @@ struct ChatScreen: View {
             .atumSheet(isPresented: $infoPresented, onDismiss: {
                 let start = pendingPanelOnboarding; pendingPanelOnboarding = nil; start?()
             }) {
-                if let info {
-                    ChatPanelHost(design: design, info: neutralRoomFace ? info.withNeutralFace : info,
+                if let info = presentation.info {
+                    ChatPanelHost(design: design, info: presentation.neutralRoomFace ? info.withNeutralFace : info,
                                   actions: panelActions, loadMatrixThumbnail: thumbnailLoad,
-                                  deskChat: panelActions.agentDesk == nil ? nil : AgentDeskChat(rows: store.snapshot.rows, media: mediaAccess),
+                                  deskChat: panelActions.agentDesk == nil ? nil : AgentDeskChat(rows: store.snapshot.rows, media: dependencies.mediaAccess),
                                   companyBot: botDM) { infoPresented = false }
                     .environment(\.appManageOnboard, { session, action in
                         guard infoPresented, let start = session.onboardingHandoff(for: action) else { return }
@@ -406,13 +423,15 @@ struct ChatScreen: View {
                 ContinueOnMacSheet(request: request, design: design) { appBotPresenter.continueRequest = nil }
                     .atumDesign(design)
             }
-            .task(id: appBotComposerReadKey) {
-                guard appBotComposerReadKey?.startsRead == true else { return }
-                await loadAppBotComposerActions?()
+            .task(id: presentation.appBotComposerReadKey) {
+                guard presentation.appBotComposerReadKey?.startsRead == true else { return }
+                await dependencies.loadAppBotComposerActions?()
             }
             .background {
                 ZStack {
-                    if let appBotChatChips { AppBotChatChipsLifecycleHost(context: appBotChatChips, store: store) }
+                    if let appBotChatChips = presentation.appBotChatChips {
+                        AppBotChatChipsLifecycleHost(context: appBotChatChips, store: store)
+                    }
                     ChatSearchRowsWatcher(store: store, search: search)
                 }
                 .allowsHitTesting(false)
@@ -426,11 +445,11 @@ struct ChatScreen: View {
                 refreshToday()
             }
             .onAppear {
-                appBotPresenter.openApp = onOpenAppBot
-                appBotPresenter.beginSetup = onBeginAppBotSetup
-                appBotPresenter.routePage = onOpenAppBotPage
-                appBotPresenter.openTerms = onOpenAppBotTerms
-                links.openCompanyBoard = onOpenCompanyBoard
+                appBotPresenter.openApp = dependencies.onOpenAppBot
+                appBotPresenter.beginSetup = dependencies.onBeginAppBotSetup
+                appBotPresenter.routePage = dependencies.onOpenAppBotPage
+                appBotPresenter.openTerms = dependencies.onOpenAppBotTerms
+                links.openCompanyBoard = dependencies.onOpenCompanyBoard
                 updateThreadAction()
                 let design = design
                 store.setTurnStopAnnouncement { [weak store = store] announcement in
@@ -444,18 +463,16 @@ struct ChatScreen: View {
                 }
             }
             .onDisappear {
-                onPresentationChanged(false)
+                dependencies.onPresentationChanged(false)
                 store.setTurnStopAnnouncement(nil)
             }
-            .onChange(of: openThreads != nil) { _, _ in updateThreadAction() }
-            .onChange(of: info?.company != nil || conversationChat != nil) { _, _ in updateThreadAction() }
+            .onChange(of: presentation.openThreads != nil) { _, _ in updateThreadAction() }
+            .onChange(of: presentation.info?.company != nil || presentation.conversationChat != nil) { _, _ in updateThreadAction() }
             .onChange(of: scenePhase) { _, phase in if phase == .active { refreshToday() } }
-            .onChange(of: covered, initial: true) { _, isCovered in onPresentationChanged(isCovered) }
-            .onChange(of: dismissPresentationRequest) { _, _ in dismissPresentations() }
+            .onChange(of: covered, initial: true) { _, isCovered in dependencies.onPresentationChanged(isCovered) }
+            .onChange(of: presentation.dismissPresentationRequest) { _, _ in dismissPresentations() }
             .modifier(ChatLookSync(context: lookContext, model: lookModel,
                                    scope: store.ownUserID + "\u{1F}" + store.roomID))
-            .environment(\.workConsentActions, workConsent)
-            .environment(\.chatOwnMacNames, ownMacs?.macNames ?? [:])
             .background { if let ownMacs { ServedMacNames(chat: store, macs: ownMacs) } }
     }
 
@@ -469,7 +486,7 @@ struct ChatScreen: View {
                 }
             }
             .atumFullScreenCover(item: $mediaPresenter.viewer) { request in
-                MediaViewer(request: request, design: design, access: mediaAccess,
+                MediaViewer(request: request, design: design, access: dependencies.mediaAccess,
                             namespace: mediaNamespace) { mediaPresenter.viewer = nil }
             }
             .quickLookPreview(Binding(get: { mediaPresenter.quickLookFile?.url },
@@ -482,17 +499,17 @@ struct ChatScreen: View {
             .alert(theme.copy.text(.linkHeld), isPresented: $links.showsHeld) {
                 Button(theme.copy.text(.dismiss), role: .cancel) {}
             }
-            .onChange(of: macPairingPresence, initial: true) { _, presence in
+            .onChange(of: presentation.macPairingPresence, initial: true) { _, presence in
                 guard presence == .paired else { return }
                 let key = MacCompanionBridgeLatch.firstWinKey(accountID: store.ownUserID)
                 if !isBridgeRetired(key) { retireBridge(key) }
             }
             .atumSheet(isPresented: $macCompanionSharePresented) {
-                MacCompanionShareSheet(
-                    subject: CompanionBridgeText.text(design, .shareSubject),
-                    message: CompanionBridgeText.text(design, .shareMessage),
-                    url: CompanionBridgePendingCopy.downloadURL
-                ) { completed in
+                AtumActivityShareSheet(items: [
+                    AtumShareMessage(url: CompanionBridgePendingCopy.downloadURL,
+                                     subject: CompanionBridgeText.text(design, .shareSubject),
+                                     message: CompanionBridgeText.text(design, .shareMessage))
+                ]) { completed in
                     macCompanionSharePresented = false
                     if completed { retireBridge(MacCompanionBridgeLatch.firstWinKey(accountID: store.ownUserID)) }
                 }
@@ -501,7 +518,7 @@ struct ChatScreen: View {
     }
 
     private var showsProtonTopUpNotice: Bool {
-        guard store.kind == .assistant, conversationChat?.banner == nil,
+        guard store.kind == .assistant, presentation.conversationChat?.banner == nil,
               let protonTopUp, let balance = protonTopUp.balance() else { return false }
         return ProtonTopUpPresentation.isOut(balance)
     }
@@ -522,20 +539,20 @@ struct ChatScreen: View {
     }
 
     @ViewBuilder private func composerArea(covered: Bool) -> some View {
-        if let allowAI = aiConsentAllow {
+        if let allowAI = presentation.aiConsentAllow {
             AIProviderConsentCard(design: design, placement: .chat, allow: allowAI)
         } else {
             ChatFeatureComposerCards(
-                store: store, design: design, isReadOnly: conversationChat?.banner != nil,
+                store: store, design: design, isReadOnly: presentation.conversationChat?.banner != nil,
                 workConsent: workConsent, showsProtonTopUpNotice: showsProtonTopUpNotice,
                 workConsentOccupiesSlot: workConsentOccupiesComposerSlot,
-                macPairingPresence: macPairingPresence,
-                isCompanyOrThread: info?.company != nil || conversationChat != nil || thread != nil,
+                macPairingPresence: presentation.macPairingPresence,
+                isCompanyOrThread: presentation.info?.company != nil || presentation.conversationChat != nil || presentation.thread != nil,
                 appleEngine: appleEngine, applePresenter: applePresenter, googleProposals: googleProposals,
                 isBridgeRetired: { isBridgeRetired($0) }, retireBridge: { retireBridge($0) },
                 onWorkConsentGone: { workConsentGoneEventID = $0 }, onShareMac: { macCompanionSharePresented = true }
             )
-            if let banner = conversationChat?.banner {
+            if let banner = presentation.conversationChat?.banner {
                 ConversationReadOnlyBanner(text: banner, design: design)
             } else {
                 if let memory = eligibleChatMemory {
@@ -551,16 +568,16 @@ struct ChatScreen: View {
 
     private var attachmentCapability: ChatAttachmentCapability {
         ChatAttachmentCapability.resolve(
-            kind: store.kind, isConversation: conversationChat != nil,
-            appTransport: appBot.map { $0.transportMode == .botAPI ? AppChatTransport.botAPI : .legacyTurn })
+            kind: store.kind, isConversation: presentation.conversationChat != nil,
+            appTransport: presentation.appBot.map { $0.transportMode == .botAPI ? AppChatTransport.botAPI : .legacyTurn })
     }
 
     private func mediaDropTarget(covered: Bool, scheme: ColorScheme) -> ChatMediaDropTarget {
         let accepts = MediaAttachmentIntakePolicy.canAcceptDroppedOrPastedMedia(
             attachmentsClosed: MediaAttachmentIntakePolicy.attachmentsClosed(
                 kind: store.kind, scope: attachmentCapability.scope,
-                isReadOnly: conversationChat?.banner != nil, isComposerHidden: search.isOpen),
-            isEditing: store.editTarget != nil, aiConsentBlocked: aiConsentAllow != nil,
+                isReadOnly: presentation.conversationChat?.banner != nil, isComposerHidden: search.isOpen),
+            isEditing: store.editTarget != nil, aiConsentBlocked: presentation.aiConsentAllow != nil,
             isCovered: covered, isVoiceNoteLedgeShown: mediaPresenter.voiceNoteLedgeShown)
         let scope = attachmentCapability.scope, store = store
         return ChatMediaDropTarget(accepts: accepts, scope: scope, design: design, scheme: scheme) { providers in
@@ -569,14 +586,16 @@ struct ChatScreen: View {
     }
 
     private var workConsent: WorkConsentActions? {
-        guard store.admitsWorkConsent, info?.company == nil, conversationChat == nil, thread == nil else { return nil }
-        return infoActions.assistantModels?.workConsent
+        guard store.admitsWorkConsent, presentation.info?.company == nil,
+              presentation.conversationChat == nil, presentation.thread == nil else { return nil }
+        return presentation.infoActions.assistantModels?.workConsent
     }
 
     /// The owner's Macs, for "Answered on" in their private assistant chat.
     private var ownMacs: WorkRelayPriorityStore? {
-        guard store.admitsWorkConsent, info?.company == nil, conversationChat == nil, thread == nil else { return nil }
-        return infoActions.assistantModels?.ownMacs?.store
+        guard store.admitsWorkConsent, presentation.info?.company == nil,
+              presentation.conversationChat == nil, presentation.thread == nil else { return nil }
+        return presentation.infoActions.assistantModels?.ownMacs?.store
     }
 
     private func isBridgeRetired(_ key: String) -> Bool {
@@ -591,18 +610,19 @@ struct ChatScreen: View {
     private func composer(modelVisible: Bool) -> some View {
         let memory = eligibleChatMemory
         return ChatComposer(store: store, design: design, haptics: haptics,
-                            modelActions: infoActions.assistantModels,
-                            modelDestinations: infoActions.assistantModelDestinations,
+                            modelActions: presentation.infoActions.assistantModels,
+                            modelDestinations: presentation.infoActions.assistantModelDestinations,
                             modelVisible: modelVisible, modelPickerPresented: $composerModelPresented,
-                            turnStopActions: store.kind == .assistant ? infoActions.assistantTurnStop : nil,
-                            placeholder: thread?.composerPlaceholder,
-                            voiceNotes: thread == nil ? voiceNotes : nil,
+                            turnStopActions: store.kind == .assistant ? presentation.infoActions.assistantTurnStop : nil,
+                            placeholder: presentation.thread?.composerPlaceholder,
+                            voiceNotes: presentation.thread == nil ? dependencies.voiceNotes : nil,
                             interceptSend: { memory.map { interceptChatMemorySend(memory: $0) } ?? false })
     }
 
     private func conversationMenu(_ conversation: ConversationChatPresentation) -> some View {
         let copy = ConversationCopy(design: design)
         let visual = AtumVisualSystem(design: design)
+        let conversationActions = dependencies.conversationActions
         return Menu {
             if conversation.canAddPeople {
                 Button { addPeoplePresented = true } label: {
@@ -624,7 +644,7 @@ struct ChatScreen: View {
     }
 
     private var panelActions: ChatInfoActions {
-        var actions = infoActions
+        var actions = presentation.infoActions
         actions.look = lookContext
         actions.chatMemory = showsChatMemoryControls ? eligibleChatMemory : nil
         if actions.reportPerson == nil {
@@ -638,7 +658,7 @@ struct ChatScreen: View {
                                            thumbnailLoad: ((String, Int) async -> Data?)?) -> some View {
         if let botDM {
             CompanyBotLiveFace(context: botDM, store: botDM.store, size: 64, loadMatrixThumbnail: thumbnailLoad)
-        } else if let info, !neutralRoomFace {
+        } else if let info = presentation.info, !presentation.neutralRoomFace {
             ChatInfoAvatar(info: info, size: 64, loadMatrixThumbnail: thumbnailLoad)
         } else {
             ChatFaceView(face: roomFace, size: 64)
@@ -656,22 +676,22 @@ struct ChatScreen: View {
 
     private var headerIdentity: ChatHeaderIdentity? {
         let base: ChatHeaderIdentity?
-        if let info {
+        if let info = presentation.info {
             base = ChatHeaderIdentity(info: info, privateBot: store.privateBot)
-        } else if store.privateBot == nil, conversationChat == nil, thread == nil,
-                  let headerSeed, headerSeed.roomID == store.roomID {
+        } else if store.privateBot == nil, presentation.conversationChat == nil, presentation.thread == nil,
+                  let headerSeed = presentation.headerSeed, headerSeed.roomID == store.roomID {
             base = ChatHeaderIdentity(seed: headerSeed, kind: store.kind)
         } else {
             base = nil
         }
-        return neutralRoomFace ? base?.withNeutralFace : base
+        return presentation.neutralRoomFace ? base?.withNeutralFace : base
     }
 
-    private var lookContext: ChatLookContext? { lookActions.map { ChatLookContext(actions: $0, model: lookModel) } }
-    private var panelScope: ChatPanelPolicy.Scope? { info.map { ChatPanelPolicy.Scope(accountID: store.ownUserID, roomID: $0.roomID) } }
-    private var botContext: CompanyBotChatContext? { neutralRoomFace ? nil : companyBot }
+    private var lookContext: ChatLookContext? { presentation.lookActions.map { ChatLookContext(actions: $0, model: lookModel) } }
+    private var panelScope: ChatPanelPolicy.Scope? { presentation.info.map { ChatPanelPolicy.Scope(accountID: store.ownUserID, roomID: $0.roomID) } }
+    private var botContext: CompanyBotChatContext? { presentation.neutralRoomFace ? nil : presentation.companyBot }
     private var botDM: CompanyBotChatContext? {
-        guard let botContext, botContext.isPrivateBotDM, thread == nil else { return nil }
+        guard let botContext, botContext.isPrivateBotDM, presentation.thread == nil else { return nil }
         return botContext
     }
 
@@ -686,8 +706,8 @@ struct ChatScreen: View {
     }
 
     private func updateThreadAction() {
-        presenter.openThread = thread == nil ? openThreads.map { open in { (rootID: String) -> Void in open(rootID) } } : nil
-        presenter.replyOpensThread = thread == nil && (info?.company != nil || conversationChat != nil)
+        presenter.openThread = presentation.thread == nil ? presentation.openThreads.map { open in { (rootID: String) -> Void in open(rootID) } } : nil
+        presenter.replyOpensThread = presentation.thread == nil && (presentation.info?.company != nil || presentation.conversationChat != nil)
     }
 
     private func refreshToday() {
@@ -727,11 +747,11 @@ struct ChatScreen: View {
     // MARK: Chat memory
 
     private var eligibleChatMemory: ChatMemoryScreenContext? {
-        guard let chatMemory, !store.isClosed, chatMemory.isCurrent(),
+        guard let chatMemory = presentation.chatMemory, !store.isClosed, chatMemory.isCurrent(),
               ChatMemoryShellPolicy.isPersonalAssistantRoom(
                   kind: store.kind, admitsWorkConsent: store.admitsWorkConsent,
-                  isCompanyRoom: info?.company != nil, isConversationRoom: conversationChat != nil,
-                  isTeamSpaceChat: teamSpaceChat, isThread: thread != nil,
+                  isCompanyRoom: presentation.info?.company != nil, isConversationRoom: presentation.conversationChat != nil,
+                  isTeamSpaceChat: presentation.teamSpaceChat, isThread: presentation.thread != nil,
                   accountID: store.ownUserID, roomID: store.roomID),
               chatMemory.controller.accountID == store.ownUserID,
               chatMemory.controller.roomID == store.roomID,

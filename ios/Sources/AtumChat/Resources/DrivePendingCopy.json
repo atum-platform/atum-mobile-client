@@ -1,0 +1,9 @@
+{
+  "searchFolderOnly": {
+    "en": "Searches this folder, not its subfolders.",
+    "vi": "Chỉ tìm trong thư mục này, không tìm trong thư mục con.",
+    "ja": "このフォルダ内のみを検索します。サブフォルダは含まれません。",
+    "zh": "仅搜索此文件夹，不包括子文件夹。",
+    "zh-Hant": "僅搜尋此資料夾，不包括子資料夾。"
+  }
+}

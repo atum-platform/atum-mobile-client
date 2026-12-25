@@ -335,6 +335,72 @@ final class AtumHTTPTransportTests: XCTestCase {
             percentEncodedPath: "/_matrix/media/v3/upload"
         )
         XCTAssertEqual(mediaURL.absoluteString, "https://matrix.atum.test/_matrix/media/v3/upload")
+
+        let versionsURL = try MatrixHomeserverHTTP.url(
+            homeserver: "https://matrix.atum.test",
+            percentEncodedPath: "/_matrix/client/versions"
+        )
+        XCTAssertEqual(versionsURL.absoluteString, "https://matrix.atum.test/_matrix/client/versions")
+
+        let unstableURL = try MatrixHomeserverHTTP.url(
+            homeserver: "https://matrix.atum.test",
+            percentEncodedPath: "/_matrix/client/unstable/uk.tcpip.msc4133/profile/%40agent%3Aatum.test"
+        )
+        XCTAssertEqual(
+            unstableURL.absoluteString,
+            "https://matrix.atum.test/_matrix/client/unstable/uk.tcpip.msc4133/profile/%40agent%3Aatum.test"
+        )
+    }
+
+    func testPolicySupports304WithoutContentTypeAllowNonJSONStatusesAndHeaderFastFail() async throws {
+        struct FastFailMarker: Error, Equatable {}
+        let url = URL(string: "https://api.atum.test/v1/bootstrap")!
+        let request = URLRequest(url: url)
+
+        // RFC 9110: 304 Not Modified without Content-Type succeeds even when JSON is expected.
+        TransportTestProtocol.state.handler = { _ in
+            .init(status: 304, headers: ["ETag": "\"v1\""], chunks: [])
+        }
+        let notModified = try await AtumHTTPTransport.send(
+            request,
+            policy: AtumHTTPRequestPolicy(expectedMediaType: "application/json", protocolClasses: [TransportTestProtocol.self])
+        )
+        XCTAssertEqual(notModified.status, 304)
+        XCTAssertEqual(notModified.header("ETag"), "\"v1\"")
+
+        // allowNonJSONStatuses permits HTML 404 when declared.
+        TransportTestProtocol.state.handler = { _ in
+            .init(status: 404, headers: ["Content-Type": "text/html"], chunks: [Data("not found".utf8)])
+        }
+        let allowed404 = try await AtumHTTPTransport.send(
+            request,
+            policy: AtumHTTPRequestPolicy(
+                expectedMediaType: "application/json",
+                allowNonJSONStatuses: [404],
+                protocolClasses: [TransportTestProtocol.self]
+            )
+        )
+        XCTAssertEqual(allowed404.status, 404)
+
+        // onResponseHeaders fast-fails at header time before body/media-type checks.
+        TransportTestProtocol.state.handler = { _ in
+            .init(status: 403, headers: ["Content-Type": "text/html"], chunks: [Data("denied".utf8)])
+        }
+        do {
+            _ = try await AtumHTTPTransport.send(
+                request,
+                policy: AtumHTTPRequestPolicy(
+                    expectedMediaType: "application/json",
+                    protocolClasses: [TransportTestProtocol.self],
+                    onResponseHeaders: { status, _ in
+                        if status == 403 { throw FastFailMarker() }
+                    }
+                )
+            )
+            XCTFail("Expected FastFailMarker")
+        } catch let error as FastFailMarker {
+            XCTAssertEqual(error, FastFailMarker())
+        }
     }
 
     func testMatrixHomeserverHTTPRejectsUnsafeOriginsPathsAndTokensWithoutEchoingSecrets() async {

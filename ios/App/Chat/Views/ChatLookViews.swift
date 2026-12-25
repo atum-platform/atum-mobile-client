@@ -289,14 +289,6 @@ enum ChatBubbleLook: Equatable {
 }
 
 extension EnvironmentValues {
-    /// The open chat's bubble look; nil keeps the phone's own bubbles.
-    @Entry var chatBubbleLook: ChatBubbleLook? = nil
-    /// The look's send accent (desktop `--look-accent` on the composer's send),
-    /// with the ink that reads on it (`LookAccentFill`, review r1).
-    @Entry var chatSendAccent: LookAccentFill? = nil
-    /// The open chat's resolved look, for the composer chips' colours
-    /// (`LookChipColors`); nil keeps the Kit chips.
-    @Entry var chatLook: ResolvedConversationLook? = nil
     /// An app panel's ground tone: its bars and controls take the ground's ink.
     @Entry var lookPanelTone: LookAppearance? = nil
     /// The tone of Atum's controls on the app panel (its bar, ×, Back): the
@@ -347,9 +339,11 @@ struct ChatLookScope: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.colorScheme, look?.ground.map { $0.tone.colorScheme } ?? scheme)
-            .environment(\.chatBubbleLook, ChatBubbleLook(look?.bubbles))
-            .environment(\.chatSendAccent, LookAccentFill(accentHex: look?.accent))
-            .environment(\.chatLook, look)
+            .transformEnvironment(\.chatRowEnvironment) { env in
+                env.bubbleLook = ChatBubbleLook(look?.bubbles)
+                env.sendAccent = LookAccentFill(accentHex: look?.accent)
+                env.look = look
+            }
     }
 }
 

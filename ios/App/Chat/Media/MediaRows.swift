@@ -14,19 +14,21 @@ struct MediaImageContent: View {
     let roomTitle: String
     let kind: RoomKind
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.chatMediaAccess) private var access
-    @Environment(\.chatMediaPresenter) private var presenter
-    @Environment(\.chatActions) private var actions
-    @Environment(\.chatLocalMediaFiles) private var localMediaFiles
-    @Environment(\.chatMediaRetryGeneration) private var reconnectGeneration
-    @Environment(\.chatMediaNamespace) private var namespace
-    @Environment(\.chatReducesMotion) private var reduceMotion
-    @Environment(\.chatOwnUserID) private var ownUserID
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
     @State private var phase = MediaImagePhase.loading
     @State private var retryGeneration = 0
     @State private var activeLoadID: LoadID?
+
+    private var theme: ChatTheme? { chat.theme }
+    private var access: ChatMediaAccess { chat.mediaAccess }
+    private var presenter: ChatMediaPresenter? { chat.mediaPresenter }
+    private var actions: ChatActions { chat.actions }
+    private var localMediaFiles: [String: URL] { chat.localMediaFiles }
+    private var reconnectGeneration: UInt64 { chat.mediaRetryGeneration }
+    private var namespace: Namespace.ID? { chat.mediaNamespace }
+    private var reduceMotion: Bool { chat.reducesMotion }
+    private var ownUserID: String { chat.ownUserID }
 
     private var loadID: LoadID {
         var identity = LoadID(rowID: row.id, media: row.item.media, localFileURL: localMediaFiles[row.id],
@@ -329,17 +331,19 @@ struct MediaFileContent: View {
     /// second line, as desktop's `MatrixFileCard` puts it on the size line.
     var meta: AnyView? = nil
 
-    @Environment(\.chatTheme) private var theme
-    @Environment(\.chatMediaAccess) private var access
-    @Environment(\.chatMediaPresenter) private var presenter
-    @Environment(\.chatActions) private var actions
-    @Environment(\.chatLocalMediaFiles) private var localMediaFiles
-    @Environment(\.chatMediaRetryGeneration) private var reconnectGeneration
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
     @State private var state = FileDownloadState.idle
     @State private var activeFileID: FileLoadID?
     @State private var activeDownloadID: UUID?
     @State private var downloadTask: Task<Void, Never>?
+
+    private var theme: ChatTheme? { chat.theme }
+    private var access: ChatMediaAccess { chat.mediaAccess }
+    private var presenter: ChatMediaPresenter? { chat.mediaPresenter }
+    private var actions: ChatActions { chat.actions }
+    private var localMediaFiles: [String: URL] { chat.localMediaFiles }
+    private var reconnectGeneration: UInt64 { chat.mediaRetryGeneration }
 
     private var fileLoadID: FileLoadID {
         FileLoadID(rowID: row.id, media: row.item.media, localFileURL: localMediaFiles[row.id])
@@ -498,9 +502,11 @@ struct MediaUploadRing: View {
     let delivery: ChatDelivery
     var style: Style = .photo
     let cancel: () -> Void
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.chatReducesMotion) private var reduceMotion
+
+    private var theme: ChatTheme? { chat.theme }
+    private var reduceMotion: Bool { chat.reducesMotion }
 
     var body: some View {
         Button(action: cancel) {

@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 shared = runpy.run_path(str(ROOT / "scripts/generate-native-api-fixtures.py"))
 MESSAGES = frozenset({"deletion.status.response", "deletion.request", "deletion.accepted.response",
                       "deletion.progress.response", "deletion.error.response"})
-OUTPUT = ROOT / "ios/Sources/AtumPrototype/Fixtures/provider-deletion-v1"
+OUTPUT = ROOT / "ios/Tests/Fixtures/provider-deletion-v1"
 
 
 def generate():

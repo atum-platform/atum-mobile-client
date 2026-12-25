@@ -8,7 +8,7 @@ struct BubbleMeta: View {
     var onMedia = false
     var ink: Color? = nil
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment.theme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     static func shows(_ row: ChatRow) -> Bool {

@@ -15,16 +15,14 @@ struct NoticeRow: View {
     let parsedBody: AttributedString?
     var appBotNotice: AppBotNoticeDisplay? = nil
 
-    @Environment(\.chatTheme) private var theme
+    @Environment(\.chatRowEnvironment) private var chat
     @Environment(\.colorScheme) private var scheme
     @Environment(\.atum) private var atum
-    @Environment(\.appBotPresenter) private var appBotPresenter
-    @Environment(\.chatReducesMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var actionTapGeneration = 0
 
     var body: some View {
-        if let theme {
+        if let theme = chat.theme {
             VStack(spacing: 8) {
                 if let display = appBotNotice {
                     Text(authenticatedLine(display, theme: theme))
@@ -39,7 +37,7 @@ struct NoticeRow: View {
                        let termsURL = display.app.onboardingCopy?.termsURL {
                         Button(ChatCopy.text(theme.design,
                                              "src.matrix.sign-in-copy.copies.terms")) {
-                            appBotPresenter?.openTerms(termsURL)
+                            chat.appBotPresenter?.openTerms(termsURL)
                         }
                         .buttonStyle(.plain)
                         .font(.footnote.weight(.medium))
@@ -84,7 +82,7 @@ struct NoticeRow: View {
                 }
             }
             .padding(.horizontal, 24)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
+            .animation(chat.reducesMotion ? nil : .easeInOut(duration: 0.2),
                        value: appBotNotice?.action)
             .sensoryFeedback(.impact(weight: .light), trigger: actionTapGeneration)
         }
@@ -120,15 +118,15 @@ struct NoticeRow: View {
     private func perform(_ action: AppBotMessage.Action, display: AppBotNoticeDisplay) {
         switch action {
         case .openSetup:
-            if appBotPresenter?.beginSetup(display.app, display.setupNotice) != true {
-                appBotPresenter?.continueRequest = AppBotContinueRequest(app: display.app, kind: .setup)
+            if chat.appBotPresenter?.beginSetup(display.app, display.setupNotice) != true {
+                chat.appBotPresenter?.continueRequest = AppBotContinueRequest(app: display.app, kind: .setup)
             }
         case let .openAppRoute(_, routeID):
-            if appBotPresenter?.openRoute(display.app, routeID) != true {
-                appBotPresenter?.continueRequest = AppBotContinueRequest(app: display.app, kind: .route)
+            if chat.appBotPresenter?.openRoute(display.app, routeID) != true {
+                chat.appBotPresenter?.continueRequest = AppBotContinueRequest(app: display.app, kind: .route)
             }
         case let .openBotDM(app):
-            appBotPresenter?.openApp(app)
+            chat.appBotPresenter?.openApp(app)
         }
     }
 }
