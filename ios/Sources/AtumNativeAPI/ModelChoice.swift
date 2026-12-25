@@ -517,10 +517,6 @@ public struct ManagedModelWrite: Encodable, Equatable, Sendable {
 
 // MARK: - Per-destination defaults (`atum.model-choice/1.3`)
 
-public enum ManagedProductEffort: String, Codable, CaseIterable, Sendable {
-    case low, medium, high, max
-}
-
 public struct ManagedModelDestinationID: Codable, Equatable, Hashable, Sendable {
     public let rawValue: String
 

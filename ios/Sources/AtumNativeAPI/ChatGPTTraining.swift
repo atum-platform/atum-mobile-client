@@ -109,12 +109,7 @@ public struct ChatGPTTrainingStatus: Equatable, Sendable {
         value.count == 36 && UUID(uuidString: value) != nil
     }
 
-    private static func date(_ value: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: value) { return date }
-        return ISO8601DateFormatter().date(from: value)
-    }
+    private static func date(_ value: String) -> Date? { AtumISO8601.parse(value) }
 }
 
 /// What a confirmation press came to (`MatrixChatGptTrainingConfirmResult`).

@@ -243,15 +243,10 @@ public struct ProviderIntakeForm: Equatable, Sendable {
             case .time:
                 return (try? checkedString(value, maximum: 5, pattern: "(?:[01][0-9]|2[0-3]):[0-5][0-9]")) != nil
             case .date:
-                guard (try? checkedString(value, maximum: 10, pattern: "[0-9]{4}-[0-9]{2}-[0-9]{2}")) != nil,
-                      !value.hasPrefix("0000") else { return false }
-                let formatter = DateFormatter()
-                formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.calendar = Calendar(identifier: .iso8601)
-                formatter.timeZone = TimeZone(secondsFromGMT: 0)
-                formatter.dateFormat = "yyyy-MM-dd"
-                guard let date = formatter.date(from: value) else { return false }
-                return formatter.string(from: date) == value
+                guard (try? checkedString(value, maximum: 10, pattern: "[0-9]{4}-[0-9]{2}-[0-9]{2}")) != nil else {
+                    return false
+                }
+                return AtumISO8601.parseFullDate(value) != nil
             }
         }
     }

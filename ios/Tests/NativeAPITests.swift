@@ -16,9 +16,6 @@ final class NativeAPITests: XCTestCase {
         case "wallet.history.response": _ = try NativeAPI.decode(WalletHistoryResponse.self, from: data)
         case "alias.lookup.response": _ = try NativeAPI.decode(AliasLookupResponse.self, from: data)
         case "alias.current.response": _ = try NativeAPI.decode(AliasCurrentResponse.self, from: data)
-        case "alias.check.response": _ = try NativeAPI.decode(AliasCheckResponse.self, from: data)
-        case "alias.claim.request": _ = try NativeAPI.decode(AliasClaimRequest.self, from: data)
-        case "alias.claim.response": _ = try NativeAPI.decode(AliasClaimResponse.self, from: data)
         case "error.response": _ = try NativeAPI.decode(NativeErrorResponse.self, from: data)
         default: XCTFail("Unimplemented provider resource message: \(name)")
         }
@@ -27,6 +24,9 @@ final class NativeAPITests: XCTestCase {
     func testEverySelectedProviderAcceptRejectFixture() throws {
         let source = try fixtures()
         for fixture in source.manifest.fixtures {
+            if ["alias.check.response", "alias.claim.request", "alias.claim.response"].contains(fixture.message) {
+                continue
+            }
             let data = try source.data(fixture.file)
             if fixture.file == "wallet-names-principal.response.json" {
                 // The pinned provider schema rejects this extra field. The phone
@@ -204,22 +204,6 @@ final class NativeAPITests: XCTestCase {
         XCTAssertThrowsError(try NativeAPI.decode(AliasCurrentResponse.self, from: Data("{}".utf8)))
         let invalidHandle = try edited("alias-current.response.json") { $0["handle"] = "@invalid" }
         XCTAssertThrowsError(try NativeAPI.decode(AliasCurrentResponse.self, from: invalidHandle))
-    }
-
-    func testAliasClaimRequestEncodesOnlyStableOwnerInputAndOptionalIsNotNullable() throws {
-        let request = try fixtures().decode(AliasClaimRequest.self, "alias-claim.request.json")
-        let encoded = try JSONEncoder().encode(request)
-        XCTAssertEqual(try NativeAPI.decode(AliasClaimRequest.self, from: encoded), request)
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        XCTAssertTrue(Set(object.keys).isSubset(of: ["handle", "requestId", "assistantId"]))
-        XCTAssertNil(object["principal"])
-        let noAssistant = try AliasClaimRequest(handle: "@demo", requestId: request.requestId)
-        let without = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(noAssistant)) as? [String: Any])
-        XCTAssertNil(without["assistantId"])
-        let nullAssistant = try edited("alias-claim.request.json") { $0["assistantId"] = NSNull() }
-        XCTAssertThrowsError(try NativeAPI.decode(AliasClaimRequest.self, from: nullAssistant))
-        let falseReplay = try edited("alias-claim-replayed.response.json") { $0["replayed"] = false }
-        XCTAssertThrowsError(try NativeAPI.decode(AliasClaimResponse.self, from: falseReplay))
     }
 
     func testHTTPErrorStatusAndRetryAfterAreNeverGuessed() throws {

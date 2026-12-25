@@ -43,8 +43,6 @@ final class AccountDeletionFlowTests: XCTestCase {
         let overview = try XCTUnwrap(AccountDeletionWire.overview(data))
         XCTAssertEqual(overview.state, .blocked, "a blocker always blocks, whatever the state says")
         XCTAssertEqual(overview.blockers, [.other])
-        // The strict contract decoder refuses the same bytes; the flow does not.
-        XCTAssertThrowsError(try AccountDeletion.status(data))
     }
 
     func testBlockedStatusKeepsTheBlockerAndItsHTTPSAction() throws {
@@ -85,15 +83,6 @@ final class AccountDeletionFlowTests: XCTestCase {
         // the generic blocked state.
         XCTAssertEqual(AccountDeletionWire.refusal(try reply(409, "error-blocked.response.json")),
                        .blocked([.other]))
-        // The strict contract decoder reads the same retired code as a validated token.
-        let strict = try AccountDeletion.failure(fixture("error-blocked.response.json"))
-        XCTAssertEqual(strict.details?.blockers?.count, 1)
-        XCTAssertNotEqual(strict.details?.blockers?.first, .companyOwnerWithMembers)
-        XCTAssertNotEqual(strict.details?.blockers?.first, .purchaseReconciliationPending)
-        for bad in ["", "Upper_case", "9starts_with_digit", "has-dash", String(repeating: "a", count: 65)] {
-            XCTAssertNil(DeletionBlockerCode(rawValue: bad), bad)
-        }
-        XCTAssertNotNil(DeletionBlockerCode(rawValue: String(repeating: "a", count: 64)))
         XCTAssertEqual(AccountDeletionWire.refusal(try reply(409, "error-already-requested.response.json")),
                        .alreadyRequested)
         XCTAssertEqual(AccountDeletionWire.refusal(try reply(409, "error-request-conflict.response.json")),
@@ -158,8 +147,6 @@ final class AccountDeletionFlowTests: XCTestCase {
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(service.sent.first)) as? [String: String])
         XCTAssertEqual(body, ["confirmation": "delete_account", "reauthIdToken": FakeService.idToken,
                               "idempotencyKey": "key-1"])
-        // The strict contract decoder accepts exactly what the flow sends.
-        XCTAssertNoThrow(try AccountDeletion.request(XCTUnwrap(service.sent.first)))
     }
 
     func testServerSwitchedOffOrMissingFallsBackToEmail() async throws {

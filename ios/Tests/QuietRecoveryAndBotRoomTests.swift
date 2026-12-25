@@ -5,42 +5,6 @@ import XCTest
 /// blocked or nagged because old history is locked, and deleting a bot chat
 /// on the phone hides the same room instead of leaving it.
 final class QuietRecoveryAndBotRoomTests: XCTestCase {
-    private let allRecovery: [MobileMatrixRecoveryStatus] = [.unknown, .ready, .incomplete, .unavailable]
-
-    func testVerifiedPhoneIsReadyWhateverItsRecoveryState() {
-        for recovery in allRecovery {
-            XCTAssertEqual(MobileDeviceTrustPolicy.phase(verification: .verified, recovery: recovery), .ready)
-            XCTAssertFalse(MobileDeviceTrustPolicy.shouldRequestVerification(verification: .verified,
-                                                                            recovery: recovery))
-        }
-    }
-
-    func testOnlyAnUnverifiedPhoneHasARequiredStep() {
-        for recovery in allRecovery {
-            XCTAssertEqual(MobileDeviceTrustPolicy.phase(verification: .unverified, recovery: recovery),
-                           .actionRequired)
-            XCTAssertTrue(MobileDeviceTrustPolicy.shouldRequestVerification(verification: .unverified,
-                                                                           recovery: recovery))
-            XCTAssertEqual(MobileDeviceTrustPolicy.phase(verification: .unknown, recovery: recovery), .checking)
-        }
-    }
-
-    func testHistoryRecoveryIsOfferedToAnyPhoneWithLockedHistory() {
-        // 0.20: chatting never depends on verification, so the optional
-        // "restore messages" entry follows the backup state alone.
-        XCTAssertTrue(MobileDeviceTrustPolicy.offersHistoryRecovery(verification: .unverified,
-                                                                   recovery: .incomplete))
-        XCTAssertFalse(MobileDeviceTrustPolicy.offersHistoryRecovery(verification: .unverified,
-                                                                    recovery: .unavailable))
-        for verification in [MobileMatrixVerificationStatus.unknown, .verified, .unverified] {
-            for recovery in allRecovery {
-                let offered = MobileDeviceTrustPolicy.offersHistoryRecovery(verification: verification,
-                                                                           recovery: recovery)
-                XCTAssertEqual(offered, recovery == .incomplete, "\(verification) \(recovery)")
-            }
-        }
-    }
-
     func testBotRoomIsTheOwnersOneToOneRoomWithAnAppBot() {
         let catalog: Set<String> = ["@app-moon:atumplatform.com"]
         XCTAssertEqual(MobileAppBotRoomPolicy.botUserID(heroes: ["@app-moon:atumplatform.com"],

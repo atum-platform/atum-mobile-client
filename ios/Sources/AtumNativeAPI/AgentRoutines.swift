@@ -102,19 +102,8 @@ public enum AgentRoutineSchedule: Equatable, Sendable, Codable {
     private static func validate(hour: Int, minute: Int) throws {
         guard (0...23).contains(hour), (0...59).contains(minute) else { throw ContractViolation.invalidValue }
     }
-    private static func date(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
-    }
-    private static func string(_ value: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        return formatter.string(from: value)
-    }
+    private static func date(_ value: String) -> Date? { AtumISO8601.parse(value) }
+    private static func string(_ value: Date) -> String { AtumISO8601.format(value, fractionalSeconds: true) }
 }
 
 public struct AgentRoutineRun: Decodable, Equatable, Sendable, Identifiable {

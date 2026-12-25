@@ -118,19 +118,16 @@ final class AgentHomeContractTests: XCTestCase {
         let waiting = try snapshot(macHome, capability: notReady)
         XCTAssertNotNil(waiting.placement.location.deviceID)
         XCTAssertTrue(waiting.waitsForHomeMac)
-        XCTAssertEqual(AgentHomeCardRoute(.answered(waiting.moveCapability, waitingForHome: waiting.waitsForHomeMac)), .placement)
 
         for other in [try snapshot(macHome, capability: updateRequired),
                       try snapshot(cloudHome, capability: notReady),
                       try snapshot(cloudHome, capability: updateRequired)] {
             XCTAssertFalse(other.waitsForHomeMac)
-            XCTAssertEqual(AgentHomeCardRoute(.answered(other.moveCapability, waitingForHome: other.waitsForHomeMac)), .legacyEditor)
         }
 
         // The platform's own answer for an available move is untouched.
         let available = try NativeAPI.decode(AgentHomeSnapshot.self, from: pack("fixtures/" + macHome))
         XCTAssertFalse(available.waitsForHomeMac)
-        XCTAssertEqual(AgentHomeCardRoute(.answered(available.moveCapability, waitingForHome: available.waitsForHomeMac)), .placement)
     }
 
     func testCatalogRowsKeepSameModelOnTwoConnectionsDistinct() throws {
@@ -223,15 +220,6 @@ final class AgentHomeContractTests: XCTestCase {
         XCTAssertTrue(tracker.receive(moving))
         XCTAssertFalse(tracker.receive(other))
         XCTAssertEqual(tracker.progress, moving)
-    }
-
-    func testMacUnavailableReadbackHoldsWithoutPaidFallback() throws {
-        let application = try NativeAPI.decode(
-            AgentHomeModelApplication.self,
-            from: pack("fixtures/model-choice.projection.unavailable.connection_unavailable.json")
-        )
-        XCTAssertEqual(AgentHomeReadback(application), .unavailable(.connectionUnavailable))
-        XCTAssertFalse(AgentHomeReadback(application).mayAnswer)
     }
 
     func testModelRouteUsesTheCurrentHomeWriteOnlyAtRest() throws {

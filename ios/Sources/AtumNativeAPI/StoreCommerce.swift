@@ -258,23 +258,6 @@ public struct StorePurchaseAttempt: Codable, Equatable, Sendable {
     }
 }
 
-/// Base purchase.request excludes the Shell's transport idempotency envelope.
-public struct StorePurchaseIntent: Decodable, Equatable, Sendable {
-    public let offerID: NativeID
-    public let offerVersion: Int64
-    public let assistantID: NativeID?
-    public let consentRenewal: Bool?
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Field.self)
-        try c.closed(["offerId", "offerVersion", "assistantId", "consentRenewal"])
-        offerID = try c.storeID("offerId"); offerVersion = try c.integer("offerVersion", minimum: 1)
-        if c.contains(Field("assistantId")) { assistantID = try c.storeID("assistantId") }
-        else { assistantID = nil }
-        consentRenewal = try c.optional("consentRenewal")
-        guard consentRenewal != false else { throw ContractViolation.invalidValue }
-    }
-}
-
 private func validateStoreTimestamp(_ value: NativeTimestamp) throws {
     _ = try checkedString(value.rawValue, minimum: 1, maximum: 40,
         pattern: "[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]([.][0-9]{1,6})?(Z|[+-][0-2][0-9]:[0-5][0-9])")

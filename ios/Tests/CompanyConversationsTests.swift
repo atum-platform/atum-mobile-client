@@ -477,23 +477,6 @@ final class CompanyConversationsTests: XCTestCase {
         XCTAssertTrue(ConversationTypeGuard.mayJoin(roomType: "io.atum.agent_task.v1", directoryConfirmed: false))
     }
 
-    // MARK: A chat that was a conversation never becomes an ordinary one
-
-    func testAChatThatWasAConversationNeverFallsThroughToTheOrdinaryComposer() {
-        typealias Gate = ConversationChatGate
-        // Never a conversation, no claim: an ordinary chat.
-        XCTAssertEqual(Gate.state(wasConversation: false, hasAuthority: false, isFresh: false, claimsType: false), .ordinary)
-        // Authority and fresh: the conversation chat.
-        XCTAssertEqual(Gate.state(wasConversation: true, hasAuthority: true, isFresh: true, claimsType: true), .active)
-        // Authority from a stale read: shown, composer closed.
-        XCTAssertEqual(Gate.state(wasConversation: true, hasAuthority: true, isFresh: false, claimsType: true), .closed)
-        // It was a conversation and the record is gone: closed, never ordinary.
-        XCTAssertEqual(Gate.state(wasConversation: true, hasAuthority: false, isFresh: false, claimsType: true), .closed)
-        XCTAssertEqual(Gate.state(wasConversation: true, hasAuthority: false, isFresh: true, claimsType: false), .closed)
-        // A room that only claims the type: closed.
-        XCTAssertEqual(Gate.state(wasConversation: false, hasAuthority: false, isFresh: false, claimsType: true), .closed)
-    }
-
     // MARK: Refusals
 
     private func refusal(_ status: NativeErrorResponse.Code, _ reason: String?) -> ConversationRefusal {

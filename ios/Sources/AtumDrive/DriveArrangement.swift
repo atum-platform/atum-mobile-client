@@ -173,18 +173,18 @@ public enum DriveGroupKey: Hashable, Sendable {
     /// calendar as desktop's are; nil for the named groups.
     public func dateLabel(locale: Locale, timeZone: TimeZone = .current) -> String? {
         var components = DateComponents()
-        let template: String
+        let isMonth: Bool
         switch self {
         case let .month(month):
             components.year = 2_001
             components.month = month
             components.day = 1
-            template = "LLLL"
+            isMonth = true
         case let .year(year):
             components.year = year
             components.month = 6
             components.day = 1
-            template = "y"
+            isMonth = false
         default:
             return nil
         }
@@ -196,12 +196,15 @@ public enum DriveGroupKey: Hashable, Sendable {
         var calendar = DriveArrangement.gregorian(timeZone)
         calendar.locale = plain
         guard let date = calendar.date(from: components) else { return nil }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = plain
-        formatter.setLocalizedDateFormatFromTemplate(template)
-        return formatter.string(from: date)
+        var style = Date.FormatStyle(locale: plain, calendar: calendar)
+        if isMonth {
+            style = style.month(.wide)
+            style.capitalizationContext = .standalone
+        } else {
+            style = style.year(.defaultDigits)
+        }
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
     }
 }
 

@@ -87,11 +87,7 @@ enum CompanyWorkWire {
 
     static func checkedRFC3339UTC(_ value: String) throws -> String {
         let matched = try checkedString(value, minimum: 20, maximum: 27, pattern: rfc3339UTCPattern)
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if formatter.date(from: matched) != nil { return matched }
-        formatter.formatOptions = [.withInternetDateTime]
-        guard formatter.date(from: matched) != nil else { throw ContractViolation.invalidValue }
+        guard AtumISO8601.parse(matched) != nil else { throw ContractViolation.invalidValue }
         return matched
     }
 

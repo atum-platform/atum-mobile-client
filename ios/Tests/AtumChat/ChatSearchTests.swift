@@ -503,4 +503,54 @@ final class ChatSearchTests: XCTestCase {
         XCTAssertEqual(pager.requestFinished(hitTimelineStart: false, now: 3), .none)
     }
 
+    @MainActor
+    func testRoutedSearchWakesImmediatelyOnProjectionChangeStream() async {
+        let reply = F.text("reply", from: F.agent, "launch", threadRoot: "$thread")
+        let replyRows = rows([reply])
+        var snapshot = Snapshot.empty
+        var liveGeneration: UInt64 = 2
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        let start = ContinuousClock.now
+        let publisher = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(10))
+            snapshot = Snapshot(rows: replyRows, change: .reset, generation: liveGeneration)
+            continuation.yield(())
+            continuation.finish()
+        }
+        let result = await ChatHistorySearch.find(
+            eventID: "$reply",
+            snapshot: { snapshot },
+            timelineGeneration: { liveGeneration },
+            projectionChanges: { stream },
+            loadPage: {
+                XCTFail("projection already contains the reply")
+                return .failed
+            }
+        )
+        await publisher.value
+        let elapsed = start.duration(to: .now)
+        XCTAssertEqual(result.phase, .found)
+        XCTAssertEqual(result.pages, 0)
+        XCTAssertLessThan(elapsed, .milliseconds(80), "event-driven wake should not wait on 100ms polling")
+    }
+
+    @MainActor
+    func testRoutedSearchCancelsPromptlyWhileWaitingOnProjectionStream() async {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        let walk = Task { @MainActor in
+            await ChatHistorySearch.find(
+                eventID: "$missing",
+                snapshot: { .empty },
+                timelineGeneration: { 2 },
+                projectionChanges: { stream },
+                loadPage: { .failed }
+            )
+        }
+        try? await Task.sleep(for: .milliseconds(15))
+        walk.cancel()
+        let result = await walk.value
+        XCTAssertEqual(result.phase, .cancelled)
+    }
+
 }

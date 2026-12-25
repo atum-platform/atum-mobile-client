@@ -516,19 +516,12 @@ public enum GoogleProposalPresentation {
     /// Event times as the person reads them: an RFC 3339 instant or an all-day
     /// date, in their locale and zone; anything else verbatim.
     public static func eventTime(_ raw: String, locale: Locale, timeZone: TimeZone = .current) -> String {
-        let instant = ISO8601DateFormatter()
-        instant.formatOptions = [.withInternetDateTime]
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = instant.date(from: raw) ?? fractional.date(from: raw) {
+        if let date = AtumISO8601.parse(raw) {
             var style = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale)
             style.timeZone = timeZone
             return date.formatted(style)
         }
-        let day = ISO8601DateFormatter()
-        day.formatOptions = [.withFullDate]
-        day.timeZone = TimeZone(identifier: "UTC")
-        if raw.utf8.count == 10, let date = day.date(from: raw) {
+        if let date = AtumISO8601.parseFullDate(raw) {
             var style = Date.FormatStyle(date: .complete, time: .omitted, locale: locale)
             style.timeZone = TimeZone(identifier: "UTC")!
             return date.formatted(style)

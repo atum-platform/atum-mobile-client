@@ -225,22 +225,29 @@ import Security
     private static let recovery = Location(service: MatrixRecoveryKeychain.service,
                                            accessGroup: MatrixRecoveryKeychain.accessGroup)
 
+    /// Shared base generic-password query preserving exact service, access
+    /// group, account, synchronizable and Data Protection Keychain attributes.
+    private static func baseQuery(_ location: Location, account: String?, synchronizable: Any) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: location.service,
+            kSecAttrAccessGroup as String: location.accessGroup,
+            kSecAttrSynchronizable as String: synchronizable,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        query[kSecAttrAccount as String] = account
+        return query
+    }
+
     /// Every item under the service, whatever its account (legacy UUID
     /// accounts included) and synchronization: the same breadth as the
     /// custody inventories.
     static func inventory(_ location: Location, account: String? = nil,
                           operations: any OIDCKeychainOperations) throws -> [[String: Any]] {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: location.service,
-            kSecAttrAccessGroup as String: location.accessGroup,
-            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
-            kSecUseDataProtectionKeychain as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-            kSecReturnAttributes as String: true,
-            kSecReturnData as String: false,
-        ]
-        query[kSecAttrAccount as String] = account
+        var query = baseQuery(location, account: account, synchronizable: kSecAttrSynchronizableAny)
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
+        query[kSecReturnAttributes as String] = true
+        query[kSecReturnData as String] = false
         let (status, result) = operations.copy(query)
         if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess else { throw MatrixCustodyFailure.storageUnavailable }
@@ -252,12 +259,8 @@ import Security
     /// One `SecItemUpdate` per item, addressed exactly (its account and
     /// synchronization), changing only its service and account.
     private static func exactQuery(_ location: Location, account: String, attributes: [String: Any]) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: location.service,
-         kSecAttrAccount as String: account,
-         kSecAttrAccessGroup as String: location.accessGroup,
-         kSecAttrSynchronizable as String: attributes[kSecAttrSynchronizable as String] as? Bool ?? false,
-         kSecUseDataProtectionKeychain as String: true]
+        baseQuery(location, account: account,
+                  synchronizable: attributes[kSecAttrSynchronizable as String] as? Bool ?? false)
     }
 
     private static func relabel(_ location: Location, to archiveService: String, id: UUID,

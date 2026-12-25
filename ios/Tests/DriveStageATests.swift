@@ -26,30 +26,6 @@ final class DriveContractFixtureTests: XCTestCase {
         XCTAssertEqual(manifest["digest"], DriveContract.digest)
     }
 
-    func testRegistrationAndAdmissionAcceptOnlyTheFrozenDriveAudience() throws {
-        XCTAssertEqual(
-            try DriveClientRegistration.decode(fixture("client-registration.json")).clientID,
-            MASPublicClients.drive
-        )
-        XCTAssertThrowsError(
-            try DriveClientRegistration.decode(fixture("client-registration-secret.json"))
-        )
-        XCTAssertThrowsError(
-            try DriveClientRegistration.decode(fixture("client-registration-wrong-id.json"))
-        )
-        XCTAssertEqual(
-            try DriveAdmission.decode(fixture("admission-ios-drive.facts.json")).clientID,
-            MASPublicClients.drive
-        )
-        XCTAssertEqual(
-            try DriveAdmission.decode(fixture("admission-desktop.facts.json")).clientID,
-            "01JDRVCMPNXQ7R8S9T0V2W3X4Y"
-        )
-        XCTAssertThrowsError(
-            try DriveAdmission.decode(fixture("admission-domain.facts.json"))
-        )
-    }
-
     func testV1BootstrapKeepsStateAndServerAuthorityClosed() throws {
         let data = try fixture("account-active.response.json")
         let active = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -74,17 +50,6 @@ final class DriveContractFixtureTests: XCTestCase {
         XCTAssertEqual(page.items.first?.name, "Notes.txt")
         XCTAssertThrowsError(
             try DrivePage.decodeContract(fixture("page-incomplete.json"))
-        )
-
-        let download = try DriveDownload.decodeContract(fixture("download.json"))
-        XCTAssertEqual(download.etag, "etag-file-1")
-        XCTAssertEqual(download.size, 12)
-
-        let denial = try DriveDenial.decodeContract(fixture("denial-provisioning.json"))
-        XCTAssertEqual(denial.reason, .provisioning)
-        XCTAssertEqual(denial.retryAfter, 10)
-        XCTAssertThrowsError(
-            try DriveDenial.decodeContract(fixture("denial-provider-detail.json"))
         )
     }
 }

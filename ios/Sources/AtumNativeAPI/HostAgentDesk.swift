@@ -328,11 +328,7 @@ public enum HostAgentDesk {
 
     private static func date(_ c: KeyedDecodingContainer<Field>, _ key: String) throws -> Date? {
         guard let raw: String = try c.nullable(key) else { return nil }
-        let precise = ISO8601DateFormatter()
-        precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        guard let date = precise.date(from: raw) ?? plain.date(from: raw) else { throw ContractViolation.invalidValue }
+        guard let date = AtumISO8601.parse(raw) else { throw ContractViolation.invalidValue }
         return date
     }
 }
