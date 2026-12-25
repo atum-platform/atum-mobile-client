@@ -4,7 +4,7 @@ import runpy
 import unittest
 from pathlib import Path
 
-from test_native_api_projection import ROOT
+ROOT = Path(__file__).resolve().parents[1]
 
 push = runpy.run_path(str(ROOT / "scripts/generate-native-push-fixtures.py"))
 PACK = ROOT / "docs/contracts/provider/mobile-push/v1"

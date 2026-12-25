@@ -285,7 +285,8 @@ def vendor_strings():
 
 def vendor_copy_keys():
     contract = json.loads((VENDOR / "copy-contract.json").read_text())
-    phone = json.loads((VENDOR / "phone-copy-map.json").read_text())["mapping"]
+    phone_map = VENDOR / "phone-copy-map.json"
+    phone = json.loads(phone_map.read_text())["mapping"] if phone_map.is_file() else {}
     return set(vendor_strings()) | set(contract["parameters"]) | set(phone.values())
 
 

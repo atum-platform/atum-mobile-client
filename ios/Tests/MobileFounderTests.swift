@@ -369,8 +369,11 @@ final class MobileFounderTests: XCTestCase {
 
     @MainActor
     func testPinnedDesktopFounderFixtureDrivesThePhoneCreationFlow() async throws {
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/playground.json")
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(
-            with: AtumDesign.data(for: "fixtures/playground.json")
+            with: Data(contentsOf: fixtureURL)
         ) as? [String: Any])
         let scenarios = try XCTUnwrap(raw["scenarios"] as? [String: Any])
         let roster = try XCTUnwrap(scenarios["founder-roster"] as? [String: Any])

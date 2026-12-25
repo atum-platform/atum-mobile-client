@@ -93,10 +93,5 @@
     "title": "Math fonts — LaTeX Project Public License",
     "bundle": "app",
     "resource": "MathFonts-LPPL-1.3c.txt"
-  },
-  {
-    "title": "Cormorant Garamond",
-    "bundle": "design",
-    "resource": "fonts/CormorantGaramond-native-OFL.txt"
   }
 ]

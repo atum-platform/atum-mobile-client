@@ -31,7 +31,7 @@ def exports():
     return remanifest(files)
 
 
-EMPTY_POLICY = {"schemaVersion": 1, "dropKeyPrefixes": [], "dropKeys": [], "dropNamespaces": [],
+EMPTY_POLICY = {"schemaVersion": 1, "dropFiles": [], "dropKeyPrefixes": [], "dropKeys": [], "dropNamespaces": [],
                 "keepKeys": [], "renameKeys": {}, "overrides": {}, "dropJsonEntries": {}}
 
 
@@ -370,3 +370,27 @@ class ShipPolicyTests(unittest.TestCase):
         (self.mobile / importer.POLICY).unlink()
         with self.assertRaisesRegex(importer.ImportFailure, "ship policy is required"):
             importer.install(self.mobile, copy_exports(), "a" * 40)
+
+    def test_drop_files_removes_non_runtime_exports_and_verifies_compiled_eclipse_mark(self):
+        dropped = ["ATTRIBUTION.md", "colors.json", "fixtures/phone.json", "marks/eclipse.json", "phone-copy-map.json"]
+        self.write_policy({**EMPTY_POLICY, **SHIP, "dropFiles": dropped})
+        files = copy_exports()
+        importer.install(self.mobile, files, "a" * 40)
+        pin = importer.verify(self.mobile)
+        self.assertEqual(pin["eclipseSvgSha256"], importer.digest(b"<svg/>"))
+        vendor = self.mobile / "ios/Vendor/AtumDesign"
+        for rel in dropped:
+            self.assertFalse((vendor / rel).exists(), rel)
+        self.assertTrue((vendor / "marks/atom.json").is_file())
+        # Tampering the compiled eclipse mark still fails offline verify even without marks/eclipse.json.
+        (self.mobile / importer.ECLIPSE_ASSET).write_bytes(b"<svg>tampered</svg>")
+        with self.assertRaisesRegex(importer.ImportFailure, "Eclipse image asset"):
+            importer.verify(self.mobile)
+        # Required runtime files cannot be dropped.
+        for forbidden in ("manifest.json", "Localizable.xcstrings", "copy-contract.json",
+                          "atum-kit-tokens.json", "marks/atom.json"):
+            with self.subTest(forbidden=forbidden), self.assertRaisesRegex(importer.ImportFailure, "cannot drop required"):
+                policy(dropFiles=[forbidden])
+        # Stale dropFiles fail fresh import.
+        with self.assertRaisesRegex(importer.ImportFailure, "match nothing"):
+            importer.apply_ship_policy(copy_exports(), policy(dropFiles=["nonexistent.json"]), fresh=True)

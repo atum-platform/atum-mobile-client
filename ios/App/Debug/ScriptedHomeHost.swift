@@ -5,6 +5,7 @@ import AtumDrive
 import AtumNativeAPI
 import Foundation
 import SwiftUI
+import UIKit
 
 /// Debug only (plan §2.10): `-AtumScripted <roster scenario>`
 /// (`bot.moon-no-room`, `home.roster`) shows today's Home on a
@@ -330,7 +331,7 @@ struct ScriptedHomeHost: View {
                         },
                         loadMatrixThumbnail: { uri, _ in
                             uri == Self.scriptedLogoURI
-                                ? try? AtumDesign.data(for: "app-icon/atum-app-icon-1024.png") : nil
+                                ? UIImage(named: "AtumEclipseMark")?.pngData() : nil
                         },
                         invites: scriptedInvites,
                         messageSearch: scriptedMessageSearch,

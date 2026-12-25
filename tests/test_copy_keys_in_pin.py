@@ -293,18 +293,18 @@ class CopyKeysInPinTests(unittest.TestCase):
         self.assertEqual(pin["revision"], "440970551813de51baf55db87f710ce2454645ee")
         # The pristine export, then the vendored folder: that export minus scripts/design-ship-policy.json.
         self.assertEqual(pin["exportManifestSha256"], "624269e59dcad679bfe60e3271716bb792b3b6e1298a0ac8de30f2d93c725f0b")
-        self.assertEqual(pin["manifestSha256"], "a4f343cf4bd5e76ddafafc715982008cb23ad1d54dd5866ed82da1bd44e86fdf")
-        # 4,690 exported - 74 (T1 keys) - 642 (T2: 40 desktop-only namespaces) = 3,974.
-        self.assertEqual(len(strings), 3974)
+        self.assertEqual(pin["manifestSha256"], "8d69444574890aef6668c959516213e805bb8de35e4ed704142f0138289aff0b")
+        # 4,690 exported - 74 (T1) - 642 (T2: 40 namespaces) - 1,398 (Wave 2A: 94 dead namespaces + unused keys) = 2,576.
+        self.assertEqual(len(strings), 2576)
 
     def test_no_phone_source_test_or_fixture_names_a_dropped_namespace(self):
         """T2 is safe only while nothing on the phone names those namespaces."""
         policy = json.loads((ROOT / "scripts/design-ship-policy.json").read_text())
-        self.assertEqual(len(policy["dropNamespaces"]), 40)
+        self.assertEqual(len(policy["dropNamespaces"]), 134)
         roots = [*SOURCES, ROOT / "ios/Tests", ROOT / "ios/AppTests", ROOT / "ios/NotificationsTests",
                  ROOT / "ios/UITests", ROOT / "ios/Share", ROOT / "ios/Widgets", ROOT / "ios/Shared"]
         paths = [p for root in roots for p in root.rglob("*") if p.suffix in {".swift", ".json"}]
-        paths += [VENDOR / "phone-copy-map.json", VENDOR / "fixtures/phone.json"]
+        paths += [p for p in (VENDOR / "phone-copy-map.json", VENDOR / "fixtures/phone.json") if p.is_file()]
         found = [f"{path.relative_to(ROOT)}: {namespace}" for path in paths
                  for namespace in policy["dropNamespaces"] if namespace + "." in path.read_text(errors="replace")
                  or f'"{namespace}"' in path.read_text(errors="replace")]

@@ -44,90 +44,6 @@
       "key": "desktop.atum.agents.photoUploading.progress=1",
       "value": 1
     },
-    "desktop.atum.agents.showChats": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "desktop.atum.agents.showChats.count=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "desktop.atum.agents.showChats.count=1",
-      "value": 1
-    },
-    "desktop.atum.chat.workedSteps": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "desktop.atum.chat.workedSteps.count=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "desktop.atum.chat.workedSteps.count=1",
-      "value": 1
-    },
-    "desktop.atum.discover.addedForOthers": {
-      "alternatives": [
-        {
-          "argumentIndex": 2,
-          "key": "desktop.atum.discover.addedForOthers.count=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 2,
-      "key": "desktop.atum.discover.addedForOthers.count=1",
-      "value": 1
-    },
-    "desktop.atum.discover.rateLimited": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "desktop.atum.discover.rateLimited.seconds=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "desktop.atum.discover.rateLimited.seconds=1",
-      "value": 1
-    },
-    "desktop.atum.managedModel.turnCalls": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "desktop.atum.managedModel.turnCalls.calls=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "desktop.atum.managedModel.turnCalls.calls=1",
-      "value": 1
-    },
-    "desktop.atum.roster.results": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "desktop.atum.roster.results.count=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "desktop.atum.roster.results.count=1",
-      "value": 1
-    },
-    "desktop.atum.roster.showMoreChats": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "desktop.atum.roster.showMoreChats.count=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "desktop.atum.roster.showMoreChats.count=1",
-      "value": 1
-    },
     "desktop.atum.roster.unread": {
       "alternatives": [
         {
@@ -138,90 +54,6 @@
       ],
       "argumentIndex": 1,
       "key": "desktop.atum.roster.unread.count=1",
-      "value": 1
-    },
-    "desktop.atum.workspace.filesItemCount": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "desktop.atum.workspace.filesItemCount.count=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "desktop.atum.workspace.filesItemCount.count=1",
-      "value": 1
-    },
-    "desktop.dm.group.create.memberLimit": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "desktop.dm.group.create.memberLimit.limit=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "desktop.dm.group.create.memberLimit.limit=1",
-      "value": 1
-    },
-    "desktop.dm.group.create.specialistLimit": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "desktop.dm.group.create.specialistLimit.limit=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "desktop.dm.group.create.specialistLimit.limit=1",
-      "value": 1
-    },
-    "shared.agent-conversation.copy.copies.conversation": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "shared.agent-conversation.copy.copies.conversation.index=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "shared.agent-conversation.copy.copies.conversation.index=1",
-      "value": 1
-    },
-    "shared.agent-conversation.copy.copies.failed": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "shared.agent-conversation.copy.copies.failed.count=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "shared.agent-conversation.copy.copies.failed.count=1",
-      "value": 1
-    },
-    "shared.agent-conversation.copy.copies.jobs": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "shared.agent-conversation.copy.copies.jobs.count=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "shared.agent-conversation.copy.copies.jobs.count=1",
-      "value": 1
-    },
-    "shared.agent-conversation.copy.copies.migrationTitle": {
-      "alternatives": [
-        {
-          "argumentIndex": 2,
-          "key": "shared.agent-conversation.copy.copies.migrationTitle.count=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 2,
-      "key": "shared.agent-conversation.copy.copies.migrationTitle.count=1",
       "value": 1
     },
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.minutes": {
@@ -438,18 +270,6 @@
       ],
       "argumentIndex": 1,
       "key": "src.matrix.group-picker-copy.copies.selected.count=1",
-      "value": 1
-    },
-    "src.matrix.launch-copy.copies.agentElapsed": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "src.matrix.launch-copy.copies.agentElapsed.seconds=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "src.matrix.launch-copy.copies.agentElapsed.seconds=1",
       "value": 1
     },
     "src.matrix.mobile-copy.mobileChatCopy.info.memberCount": {
@@ -691,149 +511,32 @@
       "argumentIndex": 1,
       "key": "src.matrix.thread-copy.copy.replies.count=1",
       "value": 1
-    },
-    "src.matrix.updates.copy.copy.downloading": {
-      "alternatives": [
-        {
-          "argumentIndex": 1,
-          "key": "src.matrix.updates.copy.copy.downloading.progress=0",
-          "value": 0
-        }
-      ],
-      "argumentIndex": 1,
-      "key": "src.matrix.updates.copy.copy.downloading.progress=1",
-      "value": 1
     }
   },
   "parameters": {
-    "desktop.atum.account.approvalsOff": [],
     "desktop.atum.account.changePhoto": [],
-    "desktop.atum.account.consent.browser": [],
-    "desktop.atum.account.consent.computerControl": [],
-    "desktop.atum.account.consent.computerObserve": [],
-    "desktop.atum.account.consent.workspaceWrite": [],
-    "desktop.atum.account.consentAlwaysAllowed": [],
-    "desktop.atum.account.copyId": [],
-    "desktop.atum.account.description": [],
-    "desktop.atum.account.disconnect": [],
-    "desktop.atum.account.disconnectComplete": [],
-    "desktop.atum.account.disconnectConfirm": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.account.disconnectFailed": [],
-    "desktop.atum.account.disconnectHint": [],
-    "desktop.atum.account.disconnectLocalPending": [],
-    "desktop.atum.account.disconnectPending": [],
-    "desktop.atum.account.editName": [],
     "desktop.atum.account.editProfile": [],
-    "desktop.atum.account.editUnavailable": [],
-    "desktop.atum.account.editUsername": [],
-    "desktop.atum.account.email": [],
-    "desktop.atum.account.handleAvailable": [],
-    "desktop.atum.account.handleChecking": [],
-    "desktop.atum.account.handleClaimed": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.account.handleClaimedHint": [],
     "desktop.atum.account.handleCooldown": [],
-    "desktop.atum.account.handleCurrent": [],
     "desktop.atum.account.handleFailed": [],
     "desktop.atum.account.handleHint": [],
-    "desktop.atum.account.handleInvalid": [],
-    "desktop.atum.account.handleNextChange": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.account.handleReserved": [],
-    "desktop.atum.account.handleSave": [],
     "desktop.atum.account.handleTaken": [],
-    "desktop.atum.account.id": [],
-    "desktop.atum.account.interactionPermissions": [],
-    "desktop.atum.account.interactionPermissionsEmpty": [],
-    "desktop.atum.account.interactionPermissionsFailed": [],
-    "desktop.atum.account.interactionPermissionsHint": [],
-    "desktop.atum.account.invite": [],
     "desktop.atum.account.language": [],
-    "desktop.atum.account.linkedApps": [],
-    "desktop.atum.account.linkedAppsEmpty": [],
-    "desktop.atum.account.linkedAppsFailed": [],
-    "desktop.atum.account.menu": [],
     "desktop.atum.account.name": [],
-    "desktop.atum.account.nameFailed": [],
-    "desktop.atum.account.nameHint": [],
     "desktop.atum.account.nameSave": [],
-    "desktop.atum.account.pet": [],
-    "desktop.atum.account.phone": [],
-    "desktop.atum.account.photo": [],
     "desktop.atum.account.photoFailed": [],
-    "desktop.atum.account.photoHint": [],
     "desktop.atum.account.photoTooLarge": [],
     "desktop.atum.account.photoUploading": [],
-    "desktop.atum.account.photoWrongType": [],
     "desktop.atum.account.removePhoto": [],
-    "desktop.atum.account.retryLocalCleanup": [],
-    "desktop.atum.account.revokePermission": [],
     "desktop.atum.account.signedOut": [],
     "desktop.atum.account.theme": [],
     "desktop.atum.account.title": [],
-    "desktop.atum.account.unavailable": [],
     "desktop.atum.account.username": [],
-    "desktop.atum.agents.applyCloudFailed": [],
-    "desktop.atum.agents.applyCloudHint": [],
-    "desktop.atum.agents.applyCloudVersion": [],
-    "desktop.atum.agents.avatarLabel": [],
-    "desktop.atum.agents.changePhoto": [],
-    "desktop.atum.agents.changedElsewhere": [],
-    "desktop.atum.agents.checkThisComputer": [],
-    "desktop.atum.agents.create": [],
-    "desktop.atum.agents.createBody": [],
-    "desktop.atum.agents.createTitle": [],
-    "desktop.atum.agents.creating": [],
-    "desktop.atum.agents.discardLocalDraft": [],
-    "desktop.atum.agents.edit": [],
-    "desktop.atum.agents.editBody": [],
-    "desktop.atum.agents.editFailed": [],
-    "desktop.atum.agents.editTitle": [],
-    "desktop.atum.agents.failed": [],
-    "desktop.atum.agents.hideChats": [],
-    "desktop.atum.agents.instructionsCustom": [],
     "desktop.atum.agents.jobLabel": [],
     "desktop.atum.agents.jobPlaceholder": [],
-    "desktop.atum.agents.missingSkills": [],
     "desktop.atum.agents.more": [],
-    "desktop.atum.agents.nameLabel": [],
     "desktop.atum.agents.namePlaceholder": [],
-    "desktop.atum.agents.nameRequired": [],
-    "desktop.atum.agents.nameTooLong": [],
-    "desktop.atum.agents.newChat": [],
     "desktop.atum.agents.personaLabel": [],
     "desktop.atum.agents.personaPlaceholder": [],
-    "desktop.atum.agents.petChange": [],
-    "desktop.atum.agents.petChoose": [],
-    "desktop.atum.agents.petFailed": [],
-    "desktop.atum.agents.petLabel": [],
-    "desktop.atum.agents.petNoMatch": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.agents.petNone": [],
-    "desktop.atum.agents.petSearch": [],
-    "desktop.atum.agents.petUnreachable": [],
-    "desktop.atum.agents.photoFailed": [],
-    "desktop.atum.agents.photoHint": [],
-    "desktop.atum.agents.photoLabel": [],
-    "desktop.atum.agents.photoRetry": [],
-    "desktop.atum.agents.photoTooLarge": [],
     "desktop.atum.agents.photoUploading": [
       {
         "kind": "number",
@@ -852,231 +555,25 @@
         "nullable": false
       }
     ],
-    "desktop.atum.agents.photoWrongType": [],
-    "desktop.atum.agents.pin": [],
-    "desktop.atum.agents.removePhoto": [],
-    "desktop.atum.agents.reorder": [],
-    "desktop.atum.agents.retrySync": [],
-    "desktop.atum.agents.save": [],
-    "desktop.atum.agents.saving": [],
-    "desktop.atum.agents.setupFailed": [],
-    "desktop.atum.agents.setupHere": [],
-    "desktop.atum.agents.showChats": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.agents.showChats.count=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.agents.showChats.count=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.agents.sourceComputerNeeded": [],
-    "desktop.atum.agents.sourceDefinitionMissing": [],
-    "desktop.atum.agents.submit": [],
-    "desktop.atum.agents.sync": [],
-    "desktop.atum.agents.syncConflict": [],
-    "desktop.atum.agents.syncFailed": [],
-    "desktop.atum.agents.unpin": [],
-    "desktop.atum.agents.visibilityLabel": [],
-    "desktop.atum.agents.visibilityPrivate": [],
-    "desktop.atum.agents.visibilityPublicSoon": [],
-    "desktop.atum.appView.accountUnavailable": [],
-    "desktop.atum.appView.appUnavailable": [],
-    "desktop.atum.appView.connect": [],
-    "desktop.atum.appView.invalid": [],
-    "desktop.atum.appView.loadFailed": [],
-    "desktop.atum.appView.loading": [],
-    "desktop.atum.appView.membershipInactive": [],
-    "desktop.atum.appView.notLinked": [],
     "desktop.atum.appView.rateLimited": [],
-    "desktop.atum.appView.reconnect": [],
-    "desktop.atum.appView.retry": [],
-    "desktop.atum.appView.securityFailure": [],
-    "desktop.atum.appView.temporarilyUnavailable": [],
     "desktop.atum.appView.title": [],
-    "desktop.atum.appView.unlinked": [],
-    "desktop.atum.appView.versionIncompatible": [],
     "desktop.atum.auth.expiredBody": [],
     "desktop.atum.auth.expiredTitle": [],
-    "desktop.atum.auth.terms": [],
-    "desktop.atum.auth.title": [],
-    "desktop.atum.awareness.asOf": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.awareness.citationFailed": [],
-    "desktop.atum.awareness.citationKinds.drive_file": [],
-    "desktop.atum.awareness.citationKinds.matrix_event": [],
-    "desktop.atum.awareness.citationKinds.memory": [],
-    "desktop.atum.awareness.citationUnavailable": [],
-    "desktop.atum.awareness.degraded": [],
-    "desktop.atum.awareness.epistemic.commitment": [],
-    "desktop.atum.awareness.epistemic.correction": [],
-    "desktop.atum.awareness.epistemic.decision": [],
-    "desktop.atum.awareness.epistemic.proposal": [],
-    "desktop.atum.awareness.epistemic.question": [],
-    "desktop.atum.awareness.epistemic.quotation": [],
-    "desktop.atum.awareness.epistemic.statement": [],
     "desktop.atum.awareness.epistemic.unknown": [],
-    "desktop.atum.awareness.evidence": [],
-    "desktop.atum.awareness.fileVersion": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.awareness.loading": [],
-    "desktop.atum.awareness.memoryRevision": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.awareness.noEvidence": [],
-    "desktop.atum.awareness.noEvidenceDescription": [],
-    "desktop.atum.awareness.noSources": [],
-    "desktop.atum.awareness.noSourcesDescription": [],
-    "desktop.atum.awareness.occurredAt": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.awareness.openCitation": [],
-    "desktop.atum.awareness.openingCitation": [],
-    "desktop.atum.awareness.preview": [],
-    "desktop.atum.awareness.previewCitation": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.awareness.previewDescription": [],
-    "desktop.atum.awareness.privateOnly": [],
-    "desktop.atum.awareness.processedThrough": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.awareness.reasons.backfill_pending": [],
-    "desktop.atum.awareness.reasons.cloud_access_ended": [],
-    "desktop.atum.awareness.reasons.device_offline": [],
-    "desktop.atum.awareness.reasons.excluded_by_owner": [],
-    "desktop.atum.awareness.reasons.google_fence": [],
-    "desktop.atum.awareness.reasons.keys_missing": [],
-    "desktop.atum.awareness.reasons.owner_paused": [],
-    "desktop.atum.awareness.reasons.service_unavailable": [],
-    "desktop.atum.awareness.reasons.temporary_conversation": [],
-    "desktop.atum.awareness.reasons.unsupported_media": [],
-    "desktop.atum.awareness.settings.confirmForget": [],
-    "desktop.atum.awareness.settings.description": [],
-    "desktop.atum.awareness.settings.empty": [],
-    "desktop.atum.awareness.settings.emptyDescription": [],
-    "desktop.atum.awareness.settings.exclude": [],
-    "desktop.atum.awareness.settings.excludedDescription": [],
-    "desktop.atum.awareness.settings.failed": [],
-    "desktop.atum.awareness.settings.forget": [],
-    "desktop.atum.awareness.settings.forgottenDescription": [],
-    "desktop.atum.awareness.settings.include": [],
-    "desktop.atum.awareness.settings.includedDescription": [],
-    "desktop.atum.awareness.settings.loading": [],
-    "desktop.atum.awareness.settings.pending": [],
-    "desktop.atum.awareness.settings.privacy": [],
-    "desktop.atum.awareness.settings.title": [],
-    "desktop.atum.awareness.sourceKinds.app_exchange": [],
-    "desktop.atum.awareness.sourceKinds.assistant_chat": [],
-    "desktop.atum.awareness.sourceKinds.drive_file": [],
-    "desktop.atum.awareness.sourceKinds.human_dm": [],
-    "desktop.atum.awareness.sourceKinds.human_group": [],
-    "desktop.atum.awareness.sourceKinds.native_memory": [],
-    "desktop.atum.awareness.sourceKinds.owner_statement": [],
-    "desktop.atum.awareness.sources": [],
-    "desktop.atum.awareness.stale": [],
-    "desktop.atum.awareness.states.catching_up": [],
     "desktop.atum.awareness.states.error": [],
-    "desktop.atum.awareness.states.excluded": [],
-    "desktop.atum.awareness.states.needs_keys": [],
     "desktop.atum.awareness.states.offline": [],
-    "desktop.atum.awareness.states.partial": [],
     "desktop.atum.awareness.states.paused": [],
-    "desktop.atum.awareness.states.ready": [],
-    "desktop.atum.awareness.subtitle": [],
-    "desktop.atum.awareness.title": [],
-    "desktop.atum.awareness.unavailable": [],
-    "desktop.atum.awareness.unavailableDescription": [],
-    "desktop.atum.awareness.untrusted": [],
-    "desktop.atum.browser.address": [],
     "desktop.atum.browser.back": [],
-    "desktop.atum.browser.blockedBody": [],
-    "desktop.atum.browser.blockedTitle": [],
-    "desktop.atum.browser.downloadBusy": [],
-    "desktop.atum.browser.downloadFailed": [],
-    "desktop.atum.browser.downloadRefused": [],
-    "desktop.atum.browser.errorBody": [],
-    "desktop.atum.browser.errorTitle": [],
     "desktop.atum.browser.forward": [],
-    "desktop.atum.browser.insecure": [],
-    "desktop.atum.browser.loading": [],
-    "desktop.atum.browser.newTab": [],
     "desktop.atum.browser.reload": [],
-    "desktop.atum.browser.retry": [],
     "desktop.atum.browser.stop": [],
-    "desktop.atum.browser.title": [],
-    "desktop.atum.chat.archiveChat": [],
-    "desktop.atum.chat.assistantTagline": [],
-    "desktop.atum.chat.closeRoster": [],
-    "desktop.atum.chat.closeSidebar": [],
     "desktop.atum.chat.more": [],
-    "desktop.atum.chat.newChat": [],
-    "desktop.atum.chat.none": [],
-    "desktop.atum.chat.noneHint": [],
-    "desktop.atum.chat.openRoster": [],
-    "desktop.atum.chat.openSidebar": [],
     "desktop.atum.chat.workedFor": [
       {
         "kind": "string",
         "nullable": false
       }
     ],
-    "desktop.atum.chat.workedSteps": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.chat.workedSteps.count=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.chat.workedSteps.count=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.composer.modelBalanced": [],
-    "desktop.atum.composer.modelChoose": [],
-    "desktop.atum.composer.modelDeep": [],
-    "desktop.atum.composer.modelDefault": [],
-    "desktop.atum.composer.modelDefaultDescription": [],
-    "desktop.atum.composer.modelFast": [],
-    "desktop.atum.composer.modelFaster": [],
-    "desktop.atum.composer.modelSmarter": [],
-    "desktop.atum.composer.modelUnavailable": [],
     "desktop.atum.composer.placeholderFor": [
       {
         "kind": "string",
@@ -1084,78 +581,13 @@
       }
     ],
     "desktop.atum.discover.accept": [],
-    "desktop.atum.discover.add": [],
-    "desktop.atum.discover.addTitle": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.added": [],
-    "desktop.atum.discover.addedFor": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.addedForOthers": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.addedForOthers.count=0": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.addedForOthers.count=1": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.adopt": [],
-    "desktop.atum.discover.adoptFailed": [],
-    "desktop.atum.discover.adoptFor": [],
-    "desktop.atum.discover.adoptTitle": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.adoptedFor": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
     "desktop.atum.discover.agentsSection": [],
-    "desktop.atum.discover.agentsSoon": [],
-    "desktop.atum.discover.appsEmpty": [],
-    "desktop.atum.discover.appsSection": [],
-    "desktop.atum.discover.appsStale": [],
     "desktop.atum.discover.availableBalance": [
       {
         "kind": "string",
         "nullable": false
       }
     ],
-    "desktop.atum.discover.block": [],
-    "desktop.atum.discover.browsePets": [],
     "desktop.atum.discover.buyFor": [
       {
         "kind": "string",
@@ -1166,40 +598,17 @@
     "desktop.atum.discover.catalogStale": [],
     "desktop.atum.discover.checkPurchase": [],
     "desktop.atum.discover.comingSoon": [],
-    "desktop.atum.discover.connect": [],
     "desktop.atum.discover.decline": [],
-    "desktop.atum.discover.failed": [],
     "desktop.atum.discover.featuredSection": [],
-    "desktop.atum.discover.filesIncluded": [],
     "desktop.atum.discover.free": [],
-    "desktop.atum.discover.installFailedFor": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.installFailedRetry": [],
-    "desktop.atum.discover.installedAssistants": [],
     "desktop.atum.discover.insufficientProtons": [],
-    "desktop.atum.discover.manageInstalled": [],
     "desktop.atum.discover.needsInternet": [],
-    "desktop.atum.discover.needsNothing": [],
     "desktop.atum.discover.needsScripts": [],
-    "desktop.atum.discover.newChatOnly": [],
-    "desktop.atum.discover.noInstalledAssistants": [],
-    "desktop.atum.discover.none": [],
     "desktop.atum.discover.offerChanged": [],
     "desktop.atum.discover.open": [],
-    "desktop.atum.discover.openChat": [],
     "desktop.atum.discover.owned": [],
     "desktop.atum.discover.ownedEmpty": [],
-    "desktop.atum.discover.ownedRetryInstall": [],
-    "desktop.atum.discover.peopleHint": [],
-    "desktop.atum.discover.peopleSection": [],
-    "desktop.atum.discover.petsIntro": [],
     "desktop.atum.discover.petsSection": [],
-    "desktop.atum.discover.placeholder": [],
-    "desktop.atum.discover.previewLoading": [],
     "desktop.atum.discover.protons": [
       {
         "kind": "string",
@@ -1209,49 +618,9 @@
     "desktop.atum.discover.purchaseFailed": [],
     "desktop.atum.discover.purchaseUnavailable": [],
     "desktop.atum.discover.purchaseUncertain": [],
-    "desktop.atum.discover.rateLimited": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.rateLimited.seconds=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.rateLimited.seconds=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.refreshFailed": [],
-    "desktop.atum.discover.searchAtum": [],
-    "desktop.atum.discover.searching": [],
-    "desktop.atum.discover.shelvesAria": [],
-    "desktop.atum.discover.signedOut": [],
     "desktop.atum.discover.skillsSection": [],
-    "desktop.atum.discover.storeSignedOut": [],
     "desktop.atum.discover.storeUnavailable": [],
-    "desktop.atum.discover.subtitle": [],
-    "desktop.atum.discover.title": [],
-    "desktop.atum.discover.tooShort": [],
     "desktop.atum.discover.topUp": [],
-    "desktop.atum.discover.trainAnother": [],
-    "desktop.atum.discover.trained": [],
-    "desktop.atum.discover.trainedEmpty": [],
-    "desktop.atum.discover.trainingFor": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.discover.trainingPerAgent": [],
-    "desktop.atum.discover.trainingRetryActivate": [],
-    "desktop.atum.discover.try": [],
-    "desktop.atum.discover.tryAgain": [],
     "desktop.atum.discover.tryExample": [
       {
         "kind": "string",
@@ -1259,78 +628,13 @@
       }
     ],
     "desktop.atum.discover.unavailable": [],
-    "desktop.atum.discover.unblock": [],
-    "desktop.atum.managedModel.addProtons": [],
-    "desktop.atum.managedModel.authentication_expired": [],
-    "desktop.atum.managedModel.cancelFailed": [],
-    "desktop.atum.managedModel.checking": [],
-    "desktop.atum.managedModel.denied": [],
-    "desktop.atum.managedModel.details": [],
-    "desktop.atum.managedModel.funding_required": [],
-    "desktop.atum.managedModel.insufficient_funds": [],
-    "desktop.atum.managedModel.model_reserved": [],
-    "desktop.atum.managedModel.model_unavailable": [],
-    "desktop.atum.managedModel.noTurns": [],
-    "desktop.atum.managedModel.recentTurns": [],
-    "desktop.atum.managedModel.retry": [],
-    "desktop.atum.managedModel.service_paused": [],
-    "desktop.atum.managedModel.slow": [],
     "desktop.atum.managedModel.stopTask": [],
-    "desktop.atum.managedModel.title": [],
-    "desktop.atum.managedModel.trainingCancelled": [],
-    "desktop.atum.managedModel.trainingChanged": [],
-    "desktop.atum.managedModel.trainingUnavailable": [],
-    "desktop.atum.managedModel.trainingUnverified": [],
-    "desktop.atum.managedModel.turnCalls": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.managedModel.turnCalls.calls=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.managedModel.turnCalls.calls=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.managedModel.turnStatus.corrected": [],
     "desktop.atum.managedModel.turnStatus.dispatched": [],
     "desktop.atum.managedModel.turnStatus.expired": [],
-    "desktop.atum.managedModel.turnStatus.reconciliation_pending": [],
-    "desktop.atum.managedModel.turnStatus.reserved": [],
-    "desktop.atum.managedModel.turnStatus.revoked": [],
-    "desktop.atum.managedModel.turnStatus.settled": [],
-    "desktop.atum.managedModel.turnTokens": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.managedModel.turnsUnavailable": [],
-    "desktop.atum.managedModel.unavailable": [],
-    "desktop.atum.nav.account": [],
-    "desktop.atum.nav.aria": [],
-    "desktop.atum.nav.discover": [],
     "desktop.atum.nav.home": [],
-    "desktop.atum.nav.launcher": [],
-    "desktop.atum.nav.relaunchUpdate": [],
     "desktop.atum.nav.settings": [],
-    "desktop.atum.nav.usage": [],
-    "desktop.atum.nav.workplaceSoon": [],
     "desktop.atum.offline.banner": [],
-    "desktop.atum.offline.reconnected": [],
     "desktop.atum.offline.reconnecting": [],
-    "desktop.atum.productTitle": [],
     "desktop.atum.protons.balance": [
       {
         "kind": "string",
@@ -1341,77 +645,24 @@
     "desktop.atum.protons.checking": [],
     "desktop.atum.protons.checkout.buy": [],
     "desktop.atum.protons.title": [],
-    "desktop.atum.roster.addFriends": [],
     "desktop.atum.roster.apps": [],
     "desktop.atum.roster.assistant": [],
-    "desktop.atum.roster.assistantHint": [],
     "desktop.atum.roster.assistants": [],
     "desktop.atum.roster.badgeFirstParty": [],
-    "desktop.atum.roster.badgeFirstPartyShort": [],
     "desktop.atum.roster.badgePartner": [],
-    "desktop.atum.roster.badgePartnerShort": [],
     "desktop.atum.roster.channels": [],
-    "desktop.atum.roster.createMenu": [],
-    "desktop.atum.roster.emptyChats": [],
     "desktop.atum.roster.emptySearch": [],
-    "desktop.atum.roster.emptySearchDiscover": [],
     "desktop.atum.roster.emptySearchHint": [],
     "desktop.atum.roster.files": [],
-    "desktop.atum.roster.finished": [],
     "desktop.atum.roster.loadFailed": [],
     "desktop.atum.roster.messages": [],
-    "desktop.atum.roster.newChat": [],
-    "desktop.atum.roster.openAppFailed": [],
     "desktop.atum.roster.people": [],
     "desktop.atum.roster.pinLimit": [],
-    "desktop.atum.roster.resize": [],
-    "desktop.atum.roster.results": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.roster.results.count=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.roster.results.count=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.roster.retry": [],
     "desktop.atum.roster.search": [],
     "desktop.atum.roster.searchPlaceholder": [],
     "desktop.atum.roster.searching": [],
-    "desktop.atum.roster.showFewerChats": [],
-    "desktop.atum.roster.showMoreChats": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.roster.showMoreChats.count=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.roster.showMoreChats.count=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
     "desktop.atum.roster.signIn": [],
-    "desktop.atum.roster.signedOutBody": [],
-    "desktop.atum.roster.signedOutTitle": [],
-    "desktop.atum.roster.specialists": [],
     "desktop.atum.roster.startChat": [],
-    "desktop.atum.roster.startChatHint": [],
     "desktop.atum.roster.startChatSearch": [],
     "desktop.atum.roster.title": [],
     "desktop.atum.roster.unread": [
@@ -1436,892 +687,69 @@
     "desktop.atum.roster.verified": [],
     "desktop.atum.settings.about": [],
     "desktop.atum.settings.account": [],
-    "desktop.atum.settings.accountDescription": [],
-    "desktop.atum.settings.advanced": [],
-    "desktop.atum.settings.advancedOptions": [],
-    "desktop.atum.settings.advancedPage.catalogUnavailable": [],
-    "desktop.atum.settings.advancedPage.choose": [],
-    "desktop.atum.settings.advancedPage.description": [],
-    "desktop.atum.settings.advancedPage.manage": [],
-    "desktop.atum.settings.advancedPage.modelDescription": [],
-    "desktop.atum.settings.advancedPage.modelSaveFailed": [],
-    "desktop.atum.settings.advancedPage.modelsTitle": [],
-    "desktop.atum.settings.advancedPage.modelsUnavailable": [],
-    "desktop.atum.settings.advancedPage.open": [],
-    "desktop.atum.settings.advancedPage.providersDescription": [],
-    "desktop.atum.settings.advancedPage.providersTitle": [],
-    "desktop.atum.settings.advancedPage.scope": [],
-    "desktop.atum.settings.advancedPage.systemDescription": [],
     "desktop.atum.settings.appearance": [],
-    "desktop.atum.settings.appearanceDescription": [],
-    "desktop.atum.settings.back": [],
-    "desktop.atum.settings.description": [],
     "desktop.atum.settings.general": [],
     "desktop.atum.settings.model": [],
-    "desktop.atum.settings.modelDescription": [],
     "desktop.atum.settings.notifications": [],
-    "desktop.atum.settings.speed": [],
-    "desktop.atum.settings.standard": [],
-    "desktop.atum.settings.systemConfiguration": [],
     "desktop.atum.settings.textSize": [],
-    "desktop.atum.settings.textSizeDescription": [],
     "desktop.atum.settings.title": [],
-    "desktop.atum.settings.usage": [],
-    "desktop.atum.settings.useDefault": [],
-    "desktop.atum.startup.opening": [],
-    "desktop.atum.workspace.capability.acquireDetail": [],
-    "desktop.atum.workspace.capability.actionFailed": [],
-    "desktop.atum.workspace.capability.addToAssistant": [],
-    "desktop.atum.workspace.capability.ambiguousDetail": [],
-    "desktop.atum.workspace.capability.browseSkills": [],
-    "desktop.atum.workspace.capability.capabilityForApp": [],
-    "desktop.atum.workspace.capability.capabilityForSkill": [],
-    "desktop.atum.workspace.capability.close": [],
-    "desktop.atum.workspace.capability.disabledDetail": [],
-    "desktop.atum.workspace.capability.enableForAssistant": [],
-    "desktop.atum.workspace.capability.includedDetail": [],
-    "desktop.atum.workspace.capability.limitations": [],
-    "desktop.atum.workspace.capability.needsSetupDetail": [],
-    "desktop.atum.workspace.capability.noSupportedSkill": [],
-    "desktop.atum.workspace.capability.openApp": [],
-    "desktop.atum.workspace.capability.openBeside": [],
-    "desktop.atum.workspace.capability.openNormally": [],
     "desktop.atum.workspace.capability.operationCreate": [],
-    "desktop.atum.workspace.capability.operationEdit": [],
-    "desktop.atum.workspace.capability.operationFileVisible": [],
-    "desktop.atum.workspace.capability.operationNeedsSetup": [],
-    "desktop.atum.workspace.capability.operationRead": [],
-    "desktop.atum.workspace.capability.operationReady": [],
-    "desktop.atum.workspace.capability.operationRenderQa": [],
-    "desktop.atum.workspace.capability.operationUnknown": [],
-    "desktop.atum.workspace.capability.operationValidate": [],
-    "desktop.atum.workspace.capability.readReadyDetail": [],
-    "desktop.atum.workspace.capability.readyDetail": [],
-    "desktop.atum.workspace.capability.reasonFileVisibility": [],
-    "desktop.atum.workspace.capability.reasonMissingTools": [],
-    "desktop.atum.workspace.capability.reasonRemoteRuntime": [],
-    "desktop.atum.workspace.capability.reasonVisualQa": [],
-    "desktop.atum.workspace.capability.recheck": [],
-    "desktop.atum.workspace.capability.setup": [],
-    "desktop.atum.workspace.capability.setupRequest": [],
-    "desktop.atum.workspace.capability.skillOnly": [],
-    "desktop.atum.workspace.capability.statusAcquire": [],
-    "desktop.atum.workspace.capability.statusAmbiguous": [],
-    "desktop.atum.workspace.capability.statusChecking": [],
-    "desktop.atum.workspace.capability.statusDisabled": [],
-    "desktop.atum.workspace.capability.statusIncluded": [],
-    "desktop.atum.workspace.capability.statusNeedsSetup": [],
-    "desktop.atum.workspace.capability.statusReadReady": [],
-    "desktop.atum.workspace.capability.statusReady": [],
-    "desktop.atum.workspace.capability.statusUnavailable": [],
-    "desktop.atum.workspace.capability.statusUnsupported": [],
-    "desktop.atum.workspace.capability.unavailableDetail": [],
-    "desktop.atum.workspace.capability.unknownCapability": [],
-    "desktop.atum.workspace.capability.useSkill": [],
-    "desktop.atum.workspace.close": [],
-    "desktop.atum.workspace.collapse": [],
-    "desktop.atum.workspace.completionComplete": [],
-    "desktop.atum.workspace.completionFailed": [],
-    "desktop.atum.workspace.detailsConversation": [],
-    "desktop.atum.workspace.detailsDeveloper": [],
-    "desktop.atum.workspace.detailsParticipants": [],
-    "desktop.atum.workspace.detailsPermissionUserInfo": [],
-    "desktop.atum.workspace.detailsPermissions": [],
-    "desktop.atum.workspace.detailsType": [],
-    "desktop.atum.workspace.detailsTypeFirstParty": [],
-    "desktop.atum.workspace.detailsUpdated": [],
-    "desktop.atum.workspace.detailsVerified": [],
-    "desktop.atum.workspace.detailsYes": [],
-    "desktop.atum.workspace.documentClose": [],
-    "desktop.atum.workspace.documentDenied": [],
-    "desktop.atum.workspace.documentEdit": [],
-    "desktop.atum.workspace.documentFeatureUnavailable": [],
-    "desktop.atum.workspace.documentLoading": [],
-    "desktop.atum.workspace.documentMissing": [],
-    "desktop.atum.workspace.documentReopen": [],
-    "desktop.atum.workspace.documentRetry": [],
-    "desktop.atum.workspace.documentTabs": [],
-    "desktop.atum.workspace.documentTemporarilyUnavailable": [],
-    "desktop.atum.workspace.documentThrottled": [],
-    "desktop.atum.workspace.documentTooLarge": [],
-    "desktop.atum.workspace.empty": [],
-    "desktop.atum.workspace.expand": [],
-    "desktop.atum.workspace.filesBack": [],
-    "desktop.atum.workspace.filesColumnModified": [],
-    "desktop.atum.workspace.filesColumnName": [],
-    "desktop.atum.workspace.filesColumnSize": [],
-    "desktop.atum.workspace.filesDesktop": [],
-    "desktop.atum.workspace.filesDocuments": [],
-    "desktop.atum.workspace.filesDownloads": [],
-    "desktop.atum.workspace.filesEmpty": [],
-    "desktop.atum.workspace.filesError": [],
-    "desktop.atum.workspace.filesFolderKind": [],
-    "desktop.atum.workspace.filesForward": [],
-    "desktop.atum.workspace.filesGrid": [],
-    "desktop.atum.workspace.filesHome": [],
-    "desktop.atum.workspace.filesItemCount": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.workspace.filesItemCount.count=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.workspace.filesItemCount.count=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.atum.workspace.filesList": [],
-    "desktop.atum.workspace.filesLoading": [],
     "desktop.atum.workspace.filesNewFolder": [],
-    "desktop.atum.workspace.filesNewFolderError": [],
-    "desktop.atum.workspace.filesNewFolderName": [],
-    "desktop.atum.workspace.filesNoBridge": [],
-    "desktop.atum.workspace.filesNoFolder": [],
-    "desktop.atum.workspace.filesNoFolderHint": [],
-    "desktop.atum.workspace.filesNoResults": [],
     "desktop.atum.workspace.filesOpen": [],
-    "desktop.atum.workspace.filesOpenError": [],
-    "desktop.atum.workspace.filesOpenNative": [],
-    "desktop.atum.workspace.filesOpenedNative": [],
-    "desktop.atum.workspace.filesPdfFailed": [],
-    "desktop.atum.workspace.filesPdfViewer": [],
-    "desktop.atum.workspace.filesPlaces": [],
-    "desktop.atum.workspace.filesRename": [],
-    "desktop.atum.workspace.filesRenameError": [],
-    "desktop.atum.workspace.filesRetry": [],
-    "desktop.atum.workspace.filesReveal": [],
-    "desktop.atum.workspace.filesRoot": [],
-    "desktop.atum.workspace.filesSearch": [],
-    "desktop.atum.workspace.filesSearchTruncated": [],
-    "desktop.atum.workspace.filesSearching": [],
-    "desktop.atum.workspace.filesTrash": [],
-    "desktop.atum.workspace.filesTrashError": [],
-    "desktop.atum.workspace.filesUp": [],
-    "desktop.atum.workspace.filesView": [],
-    "desktop.atum.workspace.filesWorkFolder": [],
-    "desktop.atum.workspace.importWordFailed": [],
-    "desktop.atum.workspace.importWordInvalid": [],
-    "desktop.atum.workspace.importWordSuccess": [],
-    "desktop.atum.workspace.importWordTooLarge": [],
-    "desktop.atum.workspace.importWordTruncated": [],
-    "desktop.atum.workspace.launcherActionFailed": [],
-    "desktop.atum.workspace.launcherAdd": [],
-    "desktop.atum.workspace.launcherBeside": [],
-    "desktop.atum.workspace.launcherBody": [],
-    "desktop.atum.workspace.launcherBrowser": [],
-    "desktop.atum.workspace.launcherBrowserBody": [],
-    "desktop.atum.workspace.launcherChooseWindow": [],
-    "desktop.atum.workspace.launcherClose": [],
-    "desktop.atum.workspace.launcherComingSoon": [],
     "desktop.atum.workspace.launcherFiles": [],
-    "desktop.atum.workspace.launcherFilesAction": [],
-    "desktop.atum.workspace.launcherFilesBody": [],
-    "desktop.atum.workspace.launcherNoLiveContext": [],
-    "desktop.atum.workspace.launcherNoResults": [],
-    "desktop.atum.workspace.launcherOpenAccessibilitySettings": [],
-    "desktop.atum.workspace.launcherOpenBeside": [],
-    "desktop.atum.workspace.launcherOpenFile": [],
-    "desktop.atum.workspace.launcherOpenNormally": [],
-    "desktop.atum.workspace.launcherOpened": [],
-    "desktop.atum.workspace.launcherReasonFullscreen": [],
-    "desktop.atum.workspace.launcherReasonLayoutFailed": [],
-    "desktop.atum.workspace.launcherReasonNoWindow": [],
-    "desktop.atum.workspace.launcherReasonPermission": [],
-    "desktop.atum.workspace.launcherReasonUnsupported": [],
-    "desktop.atum.workspace.launcherSavedFileContext": [],
-    "desktop.atum.workspace.launcherSavedFileUnavailable": [],
-    "desktop.atum.workspace.launcherSearch": [],
-    "desktop.atum.workspace.launcherTab": [],
-    "desktop.atum.workspace.launcherTitle": [],
-    "desktop.atum.workspace.launcherTools": [],
-    "desktop.atum.workspace.launcherUtilities": [],
-    "desktop.atum.workspace.mainWindowOnly": [],
-    "desktop.atum.workspace.none": [],
-    "desktop.atum.workspace.open": [],
-    "desktop.atum.workspace.resize": [],
-    "desktop.atum.workspace.tabDetails": [],
     "desktop.atum.workspace.tabFiles": [],
-    "desktop.atum.workspace.tabView": [],
-    "desktop.atum.workspace.title": [],
-    "desktop.atum.workspace.toolDesign": [],
-    "desktop.atum.workspace.toolSheet": [],
-    "desktop.atum.workspace.toolSlides": [],
-    "desktop.atum.workspace.wordCancel": [],
-    "desktop.atum.workspace.wordCompanionLabel": [],
-    "desktop.atum.workspace.wordDismiss": [],
-    "desktop.atum.workspace.wordDocumentUnavailable": [],
-    "desktop.atum.workspace.wordExit": [],
-    "desktop.atum.workspace.wordFullscreen": [],
-    "desktop.atum.workspace.wordLiveContext": [],
-    "desktop.atum.workspace.wordMissing": [],
-    "desktop.atum.workspace.wordOpenError": [],
-    "desktop.atum.workspace.wordOpening": [],
-    "desktop.atum.workspace.wordPermission": [],
-    "desktop.atum.workspace.wordSmallScreen": [],
-    "desktop.common.apply": [],
     "desktop.common.back": [],
     "desktop.common.cancel": [],
-    "desktop.common.change": [],
-    "desktop.common.choose": [],
     "desktop.common.clear": [],
     "desktop.common.close": [],
-    "desktop.common.collapse": [],
     "desktop.common.confirm": [],
-    "desktop.common.connect": [],
     "desktop.common.connecting": [],
     "desktop.common.continue": [],
     "desktop.common.copied": [],
     "desktop.common.copy": [],
-    "desktop.common.copyFailed": [],
-    "desktop.common.delete": [],
-    "desktop.common.docs": [],
     "desktop.common.done": [],
-    "desktop.common.error": [],
-    "desktop.common.expand": [],
     "desktop.common.failed": [],
-    "desktop.common.formatJson": [],
-    "desktop.common.free": [],
     "desktop.common.loading": [],
-    "desktop.common.notSet": [],
     "desktop.common.off": [],
     "desktop.common.on": [],
     "desktop.common.refresh": [],
-    "desktop.common.remove": [],
-    "desktop.common.replace": [],
     "desktop.common.retry": [],
-    "desktop.common.run": [],
     "desktop.common.save": [],
-    "desktop.common.saving": [],
     "desktop.common.send": [],
-    "desktop.common.set": [],
     "desktop.common.skip": [],
-    "desktop.common.tryHint": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.common.update": [],
-    "desktop.dm.artifact.closeAria": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
     "desktop.dm.artifact.generating": [],
-    "desktop.dm.artifact.open": [],
-    "desktop.dm.artifact.openAria": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.artifact.reopenClosed": [],
-    "desktop.dm.artifact.reopenEmpty": [],
-    "desktop.dm.artifact.reopenLimit": [],
-    "desktop.dm.artifact.retry": [],
-    "desktop.dm.artifact.state.denied.body": [],
     "desktop.dm.artifact.state.denied.title": [],
-    "desktop.dm.artifact.state.error.body": [],
-    "desktop.dm.artifact.state.error.title": [],
-    "desktop.dm.artifact.state.loading.body": [],
-    "desktop.dm.artifact.state.loading.title": [],
-    "desktop.dm.artifact.state.missing.body": [],
-    "desktop.dm.artifact.state.missing.title": [],
-    "desktop.dm.artifact.state.offline.body": [],
-    "desktop.dm.artifact.state.offline.title": [],
-    "desktop.dm.artifact.state.unsupported.body": [],
-    "desktop.dm.artifact.state.unsupported.title": [],
-    "desktop.dm.artifact.state.waiting.body": [],
-    "desktop.dm.artifact.state.waiting.title": [],
-    "desktop.dm.artifact.tabsAria": [],
-    "desktop.dm.attachImage": [],
-    "desktop.dm.authExpired": [],
-    "desktop.dm.authExpiredAction": [],
-    "desktop.dm.brandLine": [],
-    "desktop.dm.cancelReply": [],
-    "desktop.dm.cancelSignIn": [],
-    "desktop.dm.checkingSignIn": [],
-    "desktop.dm.compose": [],
-    "desktop.dm.composerMenu": [],
-    "desktop.dm.continueWithGoogle": [],
-    "desktop.dm.download": [],
-    "desktop.dm.edit": [],
-    "desktop.dm.edited": [],
-    "desktop.dm.errorGeneric": [],
-    "desktop.dm.googlePending": [],
-    "desktop.dm.group.addAssistant": [],
-    "desktop.dm.group.addMember": [],
-    "desktop.dm.group.addSpecialist": [],
-    "desktop.dm.group.advisory.add": [],
-    "desktop.dm.group.advisory.advisors": [],
-    "desktop.dm.group.advisory.completed": [],
-    "desktop.dm.group.advisory.continue": [],
-    "desktop.dm.group.advisory.creationDisabled": [],
-    "desktop.dm.group.advisory.disclosure": [],
-    "desktop.dm.group.advisory.empty": [],
-    "desktop.dm.group.advisory.failed": [],
-    "desktop.dm.group.advisory.historyDisclosure": [],
-    "desktop.dm.group.advisory.minimum": [],
-    "desktop.dm.group.advisory.needsInput": [],
-    "desktop.dm.group.advisory.openActivity": [],
-    "desktop.dm.group.advisory.ordinary": [],
-    "desktop.dm.group.advisory.ownerBoundary": [],
-    "desktop.dm.group.advisory.roundDisclosure": [],
-    "desktop.dm.group.advisory.running": [],
-    "desktop.dm.group.advisory.stop": [],
-    "desktop.dm.group.advisory.stopped": [],
-    "desktop.dm.group.advisory.title": [],
-    "desktop.dm.group.advisory.unavailable": [],
-    "desktop.dm.group.assistantTargetState": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.clearQuote": [],
-    "desktop.dm.group.controlsLabel": [],
-    "desktop.dm.group.create.agentUnavailable": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.create.agents": [],
-    "desktop.dm.group.create.agentsEmpty": [],
-    "desktop.dm.group.create.agentsUnavailable": [],
-    "desktop.dm.group.create.appUnavailable": [],
-    "desktop.dm.group.create.appsEmpty": [],
-    "desktop.dm.group.create.creationDisabled": [],
-    "desktop.dm.group.create.description": [],
-    "desktop.dm.group.create.failed": [],
-    "desktop.dm.group.create.historyDisclosure": [],
-    "desktop.dm.group.create.loading": [],
-    "desktop.dm.group.create.memberLimit": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.create.memberLimit.limit=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.create.memberLimit.limit=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.create.members": [],
-    "desktop.dm.group.create.nameInvalid": [],
-    "desktop.dm.group.create.nameLabel": [],
-    "desktop.dm.group.create.namePlaceholder": [],
-    "desktop.dm.group.create.peopleEmpty": [],
-    "desktop.dm.group.create.privateDisclosure": [],
-    "desktop.dm.group.create.queued": [],
-    "desktop.dm.group.create.sending": [],
-    "desktop.dm.group.create.sent": [],
-    "desktop.dm.group.create.sharedDisclosure": [],
-    "desktop.dm.group.create.specialistLimit": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.create.specialistLimit.limit=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.create.specialistLimit.limit=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.create.specialistUnsupported": [],
-    "desktop.dm.group.create.specialists": [],
-    "desktop.dm.group.create.submit": [],
-    "desktop.dm.group.create.title": [],
-    "desktop.dm.group.create.unavailable": [],
-    "desktop.dm.group.events.accountDeleted": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.events.created": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.events.formerMember": [],
-    "desktop.dm.group.events.member": [],
-    "desktop.dm.group.events.memberAdded": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.events.memberLeft": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.events.memberRemoved": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.events.ownerTransferred": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.events.renamed": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.events.retired": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
     "desktop.dm.group.leave": [],
-    "desktop.dm.group.members": [],
-    "desktop.dm.group.membershipEnded": [],
-    "desktop.dm.group.openSpecialist": [],
-    "desktop.dm.group.operationConflicted": [],
-    "desktop.dm.group.operationFailed": [],
-    "desktop.dm.group.operationQueued": [],
-    "desktop.dm.group.operationSending": [],
-    "desktop.dm.group.operationSent": [],
-    "desktop.dm.group.owner": [],
-    "desktop.dm.group.ownerTransferBeforeLeave": [],
-    "desktop.dm.group.participant.agentOwnedBy": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.participant.appOwnedBy": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.participant.myApp": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.persona.approve": [],
-    "desktop.dm.group.persona.approved": [],
-    "desktop.dm.group.persona.bound": [],
-    "desktop.dm.group.persona.description": [],
-    "desktop.dm.group.persona.disclosure": [],
-    "desktop.dm.group.persona.enabled": [],
-    "desktop.dm.group.persona.loading": [],
-    "desktop.dm.group.persona.offline": [],
-    "desktop.dm.group.persona.ready": [],
-    "desktop.dm.group.persona.reconnect": [],
-    "desktop.dm.group.persona.review": [],
-    "desktop.dm.group.persona.revoke": [],
-    "desktop.dm.group.persona.rolloutDisabled": [],
-    "desktop.dm.group.persona.saving": [],
-    "desktop.dm.group.persona.title": [],
-    "desktop.dm.group.persona.unavailable": [],
-    "desktop.dm.group.quoteAction": [],
-    "desktop.dm.group.quotePreview": [],
-    "desktop.dm.group.remove": [],
-    "desktop.dm.group.removeMember": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.rename": [],
-    "desktop.dm.group.replySpecialistDisclosure": [],
-    "desktop.dm.group.replyingToAssistant": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.replyingToSpecialist": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.report.description": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.group.report.failed": [],
     "desktop.dm.group.report.note": [],
-    "desktop.dm.group.report.queued": [],
-    "desktop.dm.group.report.reason": [],
-    "desktop.dm.group.report.reasons.harassment": [],
-    "desktop.dm.group.report.reasons.other": [],
-    "desktop.dm.group.report.reasons.spam": [],
-    "desktop.dm.group.report.reasons.unsafe": [],
-    "desktop.dm.group.report.sending": [],
-    "desktop.dm.group.report.sent": [],
-    "desktop.dm.group.report.submit": [],
-    "desktop.dm.group.report.title": [],
-    "desktop.dm.group.reportAction": [],
-    "desktop.dm.group.retire": [],
-    "desktop.dm.group.retiredReadOnly": [],
-    "desktop.dm.group.roomName": [],
-    "desktop.dm.group.sharedContextDisclosure": [],
-    "desktop.dm.group.sharedContextTitle": [],
-    "desktop.dm.group.specialistTargetState.state=available": [
-      {
-        "kind": "choice",
-        "nullable": false,
-        "values": [
-          "available",
-          "specialist_not_linked",
-          "specialist_room_unsupported"
-        ]
-      }
-    ],
-    "desktop.dm.group.specialistTargetState.state=specialist_not_linked": [
-      {
-        "kind": "choice",
-        "nullable": false,
-        "values": [
-          "available",
-          "specialist_not_linked",
-          "specialist_room_unsupported"
-        ]
-      }
-    ],
-    "desktop.dm.group.specialistTargetState.state=specialist_room_unsupported": [
-      {
-        "kind": "choice",
-        "nullable": false,
-        "values": [
-          "available",
-          "specialist_not_linked",
-          "specialist_room_unsupported"
-        ]
-      }
-    ],
-    "desktop.dm.group.transfer": [],
-    "desktop.dm.group.transferOwner": [],
-    "desktop.dm.group.unavailable": [],
-    "desktop.dm.identifier": [],
-    "desktop.dm.identifierHint": [],
-    "desktop.dm.identifierPlaceholder": [],
-    "desktop.dm.identifierRequired": [],
     "desktop.dm.intake.choose": [],
-    "desktop.dm.intake.close": [],
     "desktop.dm.intake.description": [],
-    "desktop.dm.intake.eyebrow": [],
-    "desktop.dm.intake.loadFailed": [],
     "desktop.dm.intake.loading": [],
-    "desktop.dm.intake.open": [],
     "desktop.dm.intake.required": [],
-    "desktop.dm.intake.retry": [],
     "desktop.dm.intake.submit": [],
     "desktop.dm.intake.submitFailed": [],
-    "desktop.dm.intake.submitting": [],
     "desktop.dm.intake.title": [
       {
         "kind": "string",
         "nullable": false
       }
     ],
-    "desktop.dm.loadingMessages": [],
-    "desktop.dm.messageDelivered": [],
-    "desktop.dm.messageRead": [],
-    "desktop.dm.noConversations": [],
     "desktop.dm.noMessages": [],
-    "desktop.dm.noSearchResults": [],
-    "desktop.dm.notSignedIn": [],
-    "desktop.dm.offline": [],
-    "desktop.dm.or": [],
-    "desktop.dm.password": [],
-    "desktop.dm.passwordRequired": [],
-    "desktop.dm.reactions": [],
-    "desktop.dm.recall": [],
-    "desktop.dm.recalled": [],
-    "desktop.dm.reconnecting": [],
-    "desktop.dm.reply": [],
-    "desktop.dm.replyingTo": [],
-    "desktop.dm.resource.kind.document": [],
-    "desktop.dm.resource.kind.file": [],
-    "desktop.dm.resource.kind.image": [],
-    "desktop.dm.resource.kind.page": [],
-    "desktop.dm.resource.open": [],
     "desktop.dm.resource.openAria": [
       {
         "kind": "string",
         "nullable": false
       }
     ],
-    "desktop.dm.resource.openExternal": [],
-    "desktop.dm.resource.openFailed": [],
-    "desktop.dm.retry": [],
-    "desktop.dm.retrySignInCheck": [],
-    "desktop.dm.searchMessages": [],
-    "desktop.dm.searchPlaceholder": [],
-    "desktop.dm.sectionTitle": [],
-    "desktop.dm.send": [],
-    "desktop.dm.sendFailed": [],
-    "desktop.dm.sending": [],
-    "desktop.dm.signIn": [],
-    "desktop.dm.signInBrowserIncomplete": [],
-    "desktop.dm.signInDeclined": [],
-    "desktop.dm.signInFailed": [],
-    "desktop.dm.signInLocal": [],
-    "desktop.dm.signInNotice": [],
-    "desktop.dm.signInOffline": [],
-    "desktop.dm.signInPlatform": [],
-    "desktop.dm.signInProviderDown": [],
-    "desktop.dm.signInRetry": [],
-    "desktop.dm.signInRetryFailed": [],
-    "desktop.dm.signInStorage": [],
     "desktop.dm.signOut": [],
-    "desktop.dm.signedInAs": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.signingIn": [],
-    "desktop.dm.startConversation": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.dm.today": [],
-    "desktop.dm.typing": [],
-    "desktop.dm.unavailable": [],
-    "desktop.dm.uploadFailed": [],
-    "desktop.dm.yesterday": [],
     "desktop.dm.you": [],
     "desktop.matrixShell.agentHireTitle": [],
     "desktop.matrixShell.discover": [],
     "desktop.matrixShell.discoverUnavailable": [],
     "desktop.surfaces.comingSoon": [],
     "desktop.surfaces.comingSoonHelp": [],
-    "desktop.timeline.delegationFinished": [],
-    "desktop.timeline.modelChanged": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "desktop.timeline.modelChangedTo": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.blocked.chosen_not_writable": [],
-    "shared.agent-conversation.copy.copies.blocked.cloud_not_ready": [],
-    "shared.agent-conversation.copy.copies.blocked.effects_pending": [],
-    "shared.agent-conversation.copy.copies.blocked.failed": [],
-    "shared.agent-conversation.copy.copies.blocked.fleet_not_ready": [],
-    "shared.agent-conversation.copy.copies.blocked.read_unavailable": [],
-    "shared.agent-conversation.copy.copies.blocked.rollback_pending": [],
-    "shared.agent-conversation.copy.copies.blocked.turn_live": [],
-    "shared.agent-conversation.copy.copies.change": [],
-    "shared.agent-conversation.copy.copies.checkingJobs": [],
-    "shared.agent-conversation.copy.copies.chooseConversation": [],
-    "shared.agent-conversation.copy.copies.choosePeople": [],
-    "shared.agent-conversation.copy.copies.confirm": [],
-    "shared.agent-conversation.copy.copies.conversation": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.conversation.index=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.conversation.index=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.earlierCardNotice": [],
-    "shared.agent-conversation.copy.copies.earlierNotice": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.failed": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.failed.count=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.failed.count=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.jobs": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.jobs.count=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.jobs.count=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.keep": [],
-    "shared.agent-conversation.copy.copies.mainConversation": [],
-    "shared.agent-conversation.copy.copies.migrationTitle": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.migrationTitle.count=0": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.migrationTitle.count=1": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "shared.agent-conversation.copy.copies.newMessage": [],
-    "shared.agent-conversation.copy.copies.open": [],
-    "shared.agent-conversation.copy.copies.openConversation": [],
     "shared.agent-conversation.copy.copies.restoreFailed": [],
-    "shared.agent-conversation.copy.copies.retry": [],
-    "shared.agent-conversation.copy.copies.working": [],
-    "shared.matrix-action-copy.matrixActionCopy.actionCancelled": [],
-    "shared.matrix-action-copy.matrixActionCopy.actionExpired": [],
-    "shared.matrix-action-copy.matrixActionCopy.actionIgnored": [],
-    "shared.matrix-action-copy.matrixActionCopy.actionPending": [],
-    "shared.matrix-action-copy.matrixActionCopy.actionPublished": [],
-    "shared.matrix-action-copy.matrixActionCopy.actionSetupRequired": [],
-    "shared.matrix-action-copy.matrixActionCopy.actionUnknown": [],
     "shared.matrix-action-copy.matrixActionCopy.cancelHermes": [],
-    "shared.matrix-action-copy.matrixActionCopy.clarificationExpired": [],
-    "shared.matrix-action-copy.matrixActionCopy.connectHermes": [],
     "shared.matrix-action-copy.matrixActionCopy.consentAllow": [],
-    "shared.matrix-action-copy.matrixActionCopy.consentCancel": [],
-    "shared.matrix-action-copy.matrixActionCopy.consentHelp": [],
-    "shared.matrix-action-copy.matrixActionCopy.consentTitle": [],
-    "shared.matrix-action-copy.matrixActionCopy.continuousListening": [],
-    "shared.matrix-action-copy.matrixActionCopy.continuousListeningPaused": [],
-    "shared.matrix-action-copy.matrixActionCopy.deviceUnverified": [],
-    "shared.matrix-action-copy.matrixActionCopy.dismissPromptNotice": [],
-    "shared.matrix-action-copy.matrixActionCopy.fileHelp": [],
-    "shared.matrix-action-copy.matrixActionCopy.groupJoined": [],
-    "shared.matrix-action-copy.matrixActionCopy.groupMissed": [],
-    "shared.matrix-action-copy.matrixActionCopy.groupRoutingUnavailable": [],
-    "shared.matrix-action-copy.matrixActionCopy.groupStale": [],
-    "shared.matrix-action-copy.matrixActionCopy.guestKeepListening": [],
-    "shared.matrix-action-copy.matrixActionCopy.hermesInvalid": [],
-    "shared.matrix-action-copy.matrixActionCopy.hermesNeedsInput": [],
-    "shared.matrix-action-copy.matrixActionCopy.hermesRunning": [],
-    "shared.matrix-action-copy.matrixActionCopy.hermesUnavailable": [],
-    "shared.matrix-action-copy.matrixActionCopy.hermesUnconfigured": [],
-    "shared.matrix-action-copy.matrixActionCopy.keepListeningHelp": [],
-    "shared.matrix-action-copy.matrixActionCopy.keepListeningHermes": [],
-    "shared.matrix-action-copy.matrixActionCopy.listenHelp": [],
-    "shared.matrix-action-copy.matrixActionCopy.listenHermes": [],
-    "shared.matrix-action-copy.matrixActionCopy.listening": [],
-    "shared.matrix-action-copy.matrixActionCopy.listeningPausedStorage": [],
-    "shared.matrix-action-copy.matrixActionCopy.listeningRoomFallback": [],
-    "shared.matrix-action-copy.matrixActionCopy.listeningStopped": [],
-    "shared.matrix-action-copy.matrixActionCopy.promptDeadline": [],
-    "shared.matrix-action-copy.matrixActionCopy.promptDeadlineEnded": [],
-    "shared.matrix-action-copy.matrixActionCopy.promptTurnExpired": [],
-    "shared.matrix-action-copy.matrixActionCopy.replyQuoteUnreadable": [],
-    "shared.matrix-action-copy.matrixActionCopy.runHermes": [],
-    "shared.matrix-agent-access-band-copy.matrixAgentAccessBandCopy.paused": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.allSettings": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.ask": [
       {
@@ -2472,7 +900,6 @@
       }
     ],
     "shared.matrix-agent-screen-copy.copy.youControl": [],
-    "shared.matrix-agent-status-copy.checkingLine": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.accessFinal": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.accessRemedy": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.attachmentUnreadable": [],
@@ -2609,288 +1036,19 @@
     ],
     "shared.matrix-alias-copy.copy.unavailable": [],
     "shared.matrix-app-chat-copy.matrixAppChatCopy.actions": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.addBot": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.andyGroupNote": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.askAbout": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botFailedChanged": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botFailedPaused": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botFailedResting": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botFailedStarting": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botFailedUnavailable": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
     "shared.matrix-app-chat-copy.matrixAppChatCopy.botFallbackName": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botJoining": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botRowLabel": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botRowState.paused": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botRowState.starting": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botRowState.unavailable": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botStarting": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botUnavailable": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.botUntrusted": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.cancel": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.contextOff": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.conversation": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.declined": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.disclosure": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.groupDisclosure": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.groupInvite": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.groupName": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.newChat": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.newGroup": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.noTurn": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
     "shared.matrix-app-chat-copy.matrixAppChatCopy.openBot": [
       {
         "kind": "string",
         "nullable": false
       }
     ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.pending": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.plainReplyHint": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.privateOutcome": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.published": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.quotePreview": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.recipient": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.removeQuote": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.retry": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.sharedMemoryHint": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
     "shared.matrix-app-chat-copy.matrixAppChatCopy.startBot": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.stopUsing": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.unavailable": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.unknown": [],
-    "shared.matrix-app-chat-copy.matrixAppChatCopy.withdraw": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.consent": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.firstContact": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.terms.0": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.terms.1": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.terms.2": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.terms.3": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.terms.4": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.terms.5": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.terms.6": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.termsTitle": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.andy.termsVersion": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.authGoogleHint": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.authTitle": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.cancel": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.checkAgain": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.checking": [],
     "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.close": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.failed": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.intake.birthTimeHelp": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.intake.invalid.birth_city": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.intake.invalid.birth_time": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.intake.invalid.dob": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.intake.invalid.gender": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.intake.invalid.generic": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.intake.invalid.preferred_name": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.consent": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.firstContact": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.terms.0": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.terms.1": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.terms.2": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.terms.3": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.terms.4": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.terms.5": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.terms.6": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.termsTitle": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.moon.termsVersion": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.notReady": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.retry": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.slow": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.start": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.termsLink": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.timedOut": [],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.waiting": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-app-onboarding-copy.matrixAppOnboardingCopy.working": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-approval-copy.copies.actionFailed": [],
-    "shared.matrix-approval-copy.copies.approveAsk": [],
-    "shared.matrix-approval-copy.copies.approveBody": [],
-    "shared.matrix-approval-copy.copies.approveDeclined": [],
-    "shared.matrix-approval-copy.copies.approveFailed": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "shared.matrix-approval-copy.copies.approveFailed.device=null": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "shared.matrix-approval-copy.copies.approveMismatch": [],
-    "shared.matrix-approval-copy.copies.approveTapThere": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "shared.matrix-approval-copy.copies.approveTapThere.device=null": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "shared.matrix-approval-copy.copies.approveTitle": [],
-    "shared.matrix-approval-copy.copies.approveUnfinished": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "shared.matrix-approval-copy.copies.approveUnfinished.device=null": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "shared.matrix-approval-copy.copies.approveWaiting": [],
-    "shared.matrix-approval-copy.copies.approved": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-approval-copy.copies.close": [],
     "shared.matrix-approval-copy.copies.declined": [],
-    "shared.matrix-approval-copy.copies.done": [],
-    "shared.matrix-approval-copy.copies.failed": [],
-    "shared.matrix-approval-copy.copies.footer": [],
-    "shared.matrix-approval-copy.copies.itsMe": [],
-    "shared.matrix-approval-copy.copies.keyStale": [],
-    "shared.matrix-approval-copy.copies.mismatch": [],
-    "shared.matrix-approval-copy.copies.newDevice": [],
-    "shared.matrix-approval-copy.copies.noOtherDevice": [],
     "shared.matrix-approval-copy.copies.noOtherDeviceHelp": [],
-    "shared.matrix-approval-copy.copies.none": [],
-    "shared.matrix-approval-copy.copies.notMe": [],
-    "shared.matrix-approval-copy.copies.notifyBody": [],
-    "shared.matrix-approval-copy.copies.notifyTitle": [],
-    "shared.matrix-approval-copy.copies.otherDevice": [],
-    "shared.matrix-approval-copy.copies.picked": [],
-    "shared.matrix-approval-copy.copies.pickedHint": [],
-    "shared.matrix-approval-copy.copies.requestCompare": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-approval-copy.copies.requestWaiting": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "shared.matrix-approval-copy.copies.sending": [],
-    "shared.matrix-approval-copy.copies.signThatOut": [],
     "shared.matrix-approval-copy.copies.slow": [],
     "shared.matrix-approval-copy.copies.timeout": [],
-    "shared.matrix-approval-copy.copies.tryAgain": [],
-    "shared.matrix-approval-copy.copies.unlocking": [],
     "shared.matrix-approval-copy.copies.useKey": [],
     "shared.matrix-company-board-copy.copy.board": [],
     "shared.matrix-company-board-copy.copy.chat": [],
@@ -3121,39 +1279,8 @@
     "shared.matrix-company-copy.copy.title": [],
     "shared.matrix-company-copy.copy.unavailable": [],
     "shared.matrix-company-copy.copy.unknownSource": [],
-    "shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosCopy.paused": [],
-    "shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosCopy.preparing": [],
     "shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosCopy.ready": [],
-    "shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosCopy.unavailable": [],
-    "shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosRowCopy.notAvailable": [],
-    "shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosRowCopy.open": [],
-    "shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosRowCopy.retry": [],
-    "shared.matrix-company-private-cos-copy.matrixCompanyPrivateCosRowCopy.settingUp": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.allow": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.cancel": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.cancelled": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.confirm": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.copied": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.copy": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.destination": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.dpasteRetention": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.failed": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.help": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.loading": [],
     "shared.matrix-debug-share-copy.matrixDebugShareCopy.open": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.pasteRetention": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.preview": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.privacy": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.report": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.running": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.selection": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.status": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.succeeded": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.title": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.uncertain": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.unknown": [],
-    "shared.matrix-debug-share-copy.matrixDebugShareCopy.upload": [],
-    "shared.matrix-drive-import-copy.MATRIX_DRIVE_IMPORT_LABELS": [],
     "shared.matrix-first-run-copy.copies.greeting": [
       {
         "kind": "string",
@@ -3188,8 +1315,6 @@
     "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.message.create-event": [],
     "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.message.send-email": [],
     "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY.message.update-event": [],
-    "shared.matrix-notification-copy.copy.accountLevel": [],
-    "shared.matrix-notification-copy.copy.accountLevelHelp": [],
     "shared.matrix-notification-copy.copy.encryptedMentionsHelp": [],
     "shared.matrix-notification-copy.copy.failed": [],
     "shared.matrix-notification-copy.copy.notifications": [],
@@ -3549,21 +1674,6 @@
     "shared.matrix-team-space-copy.copy.unfavoriteChannel": [],
     "shared.matrix-team-space-copy.copy.working": [],
     "shared.matrix-team-space-copy.copy.you": [],
-    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.autoLine": [],
-    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.autoTitle": [],
-    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.finishInBrowser": [],
-    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.freeLine": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.greetingWriting": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
     "src.app.connections.first-run-copy.FIRST_RUN_CONNECTIONS_COPY.inUse": [
       {
         "kind": "string",
@@ -3922,74 +2032,19 @@
     "src.matrix.app-bots.panel-copy.manageCopy.settings.permissions": [],
     "src.matrix.app-bots.panel-copy.manageCopy.settings.permissionsTitle": [],
     "src.matrix.app-bots.panel-copy.manageCopy.unconfirmedValue": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.back": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.close": [],
     "src.matrix.app-bots.panel-copy.panelCopy.failed": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.focus": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.forward": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.linkLabel": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.linkMessage": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.app-bots.panel-copy.panelCopy.more": [],
     "src.matrix.app-bots.panel-copy.panelCopy.noScreens": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.offline": [],
     "src.matrix.app-bots.panel-copy.panelCopy.openIn": [
       {
         "kind": "string",
         "nullable": false
       }
     ],
-    "src.matrix.app-bots.panel-copy.panelCopy.openInBrowser": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.openedInBrowser": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.pages": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.reload": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.retry": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.slow": [],
-    "src.matrix.app-bots.panel-copy.panelCopy.unfocus": [],
-    "src.matrix.app-copy.matrixAppCopy.addShortcut": [],
-    "src.matrix.app-copy.matrixAppCopy.addToGroup": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.app-copy.matrixAppCopy.browserWaiting": [],
-    "src.matrix.app-copy.matrixAppCopy.cancel": [],
-    "src.matrix.app-copy.matrixAppCopy.catalogUnavailable": [],
-    "src.matrix.app-copy.matrixAppCopy.close": [],
-    "src.matrix.app-copy.matrixAppCopy.confirm": [],
-    "src.matrix.app-copy.matrixAppCopy.confirmConnection": [],
     "src.matrix.app-copy.matrixAppCopy.connect": [],
-    "src.matrix.app-copy.matrixAppCopy.connectionPending": [],
-    "src.matrix.app-copy.matrixAppCopy.connectionReady": [],
-    "src.matrix.app-copy.matrixAppCopy.disconnect": [],
     "src.matrix.app-copy.matrixAppCopy.disconnectCleanupPending": [],
-    "src.matrix.app-copy.matrixAppCopy.disconnectCleanupUnconfirmed": [],
-    "src.matrix.app-copy.matrixAppCopy.disconnected": [],
-    "src.matrix.app-copy.matrixAppCopy.discover": [],
-    "src.matrix.app-copy.matrixAppCopy.groupAddFailed": [],
-    "src.matrix.app-copy.matrixAppCopy.groupSetupNeeded": [],
-    "src.matrix.app-copy.matrixAppCopy.groupUnavailable": [],
-    "src.matrix.app-copy.matrixAppCopy.help": [],
-    "src.matrix.app-copy.matrixAppCopy.hideShortcut": [],
     "src.matrix.app-copy.matrixAppCopy.loading": [],
-    "src.matrix.app-copy.matrixAppCopy.menu": [],
-    "src.matrix.app-copy.matrixAppCopy.openingChat": [],
-    "src.matrix.app-copy.matrixAppCopy.readonly": [],
-    "src.matrix.app-copy.matrixAppCopy.refresh": [],
     "src.matrix.app-copy.matrixAppCopy.retry": [],
-    "src.matrix.app-copy.matrixAppCopy.returnToHost": [],
-    "src.matrix.app-copy.matrixAppCopy.savePending": [],
-    "src.matrix.app-copy.matrixAppCopy.saveUnconfirmed": [],
-    "src.matrix.app-copy.matrixAppCopy.show": [],
-    "src.matrix.app-copy.matrixAppCopy.stale": [],
-    "src.matrix.app-copy.matrixAppCopy.title": [],
     "src.matrix.app-copy.matrixAppCopy.unavailable": [],
-    "src.matrix.app-copy.matrixAppCopy.verified": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.aboutEdit": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.aboutEmpty": [],
     "src.matrix.assistant-card.copy.assistantCardCopies.addRoutine": [],
@@ -4779,101 +2834,22 @@
     ],
     "src.matrix.chatgpt-training-copy.COPY.checkbox": [],
     "src.matrix.chatgpt-training-copy.COPY.confirm": [],
-    "src.matrix.chatgpt-training-copy.COPY.confirmedOn": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.chatgpt-training-copy.COPY.connectedAnotherMac": [],
     "src.matrix.chatgpt-training-copy.COPY.failed": [],
     "src.matrix.chatgpt-training-copy.COPY.helper": [],
     "src.matrix.chatgpt-training-copy.COPY.keep": [],
-    "src.matrix.chatgpt-training-copy.COPY.notConfirmed": [],
     "src.matrix.chatgpt-training-copy.COPY.readFailed": [],
-    "src.matrix.chatgpt-training-copy.COPY.revoke": [],
-    "src.matrix.chatgpt-training-copy.COPY.revokeFailed": [],
-    "src.matrix.chatgpt-training-copy.COPY.revokePending": [],
-    "src.matrix.chatgpt-training-copy.COPY.revoking": [],
-    "src.matrix.chatgpt-training-copy.COPY.rowTitle": [],
     "src.matrix.chatgpt-training-copy.COPY.saving": [],
     "src.matrix.chatgpt-training-copy.COPY.stale": [],
     "src.matrix.chatgpt-training-copy.COPY.title": [],
     "src.matrix.chatgpt-training-copy.COPY.transfer": [],
-    "src.matrix.chatgpt-training-copy.COPY.tryAgain": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.actions.draft": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.actions.prepare": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.actions.review": [],
     "src.matrix.check-ins-copy.matrixCheckInsCopy.askHelp": [],
     "src.matrix.check-ins-copy.matrixCheckInsCopy.askKeep": [],
     "src.matrix.check-ins-copy.matrixCheckInsCopy.askOff": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.askTitle": [],
     "src.matrix.check-ins-copy.matrixCheckInsCopy.brief": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.briefOff": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.cardLabel": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.cost": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.failed": [],
     "src.matrix.check-ins-copy.matrixCheckInsCopy.help": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.intro": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.intro.time=null": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.introChange": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.introDismiss": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.introOff": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.less": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.lessDone": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.offNotice": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.ownModel": [],
     "src.matrix.check-ins-copy.matrixCheckInsCopy.readonly": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.request.draft": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.request.prepare": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.request.review": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.snooze": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.snoozed": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.sources.calendar": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.sources.files": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.sources.mail": [],
     "src.matrix.check-ins-copy.matrixCheckInsCopy.sources.memory": [],
     "src.matrix.check-ins-copy.matrixCheckInsCopy.title": [],
-    "src.matrix.check-ins-copy.matrixCheckInsCopy.turnOn": [],
     "src.matrix.company-people-roles.copy.copies.cancelAction": [],
     "src.matrix.company-people-roles.copy.copies.channelLeadBadge": [],
     "src.matrix.company-people-roles.copy.copies.clearFieldAction": [],
@@ -5041,77 +3017,18 @@
     "src.matrix.contacts.copy.copies.subjectUnavailableBadge": [],
     "src.matrix.contacts.copy.copies.subjectUnavailableDetail": [],
     "src.matrix.contacts.copy.copies.title": [],
-    "src.matrix.conversation-copy.copies.accept": [],
-    "src.matrix.conversation-copy.copies.cancel": [],
-    "src.matrix.conversation-copy.copies.cannotSend": [],
-    "src.matrix.conversation-copy.copies.confirmDecline": [],
-    "src.matrix.conversation-copy.copies.confirmLeave": [],
-    "src.matrix.conversation-copy.copies.confirmRemove": [],
-    "src.matrix.conversation-copy.copies.decline": [],
-    "src.matrix.conversation-copy.copies.directMapping": [],
     "src.matrix.conversation-copy.copies.error": [],
-    "src.matrix.conversation-copy.copies.historyNotice": [],
     "src.matrix.conversation-copy.copies.invited": [],
-    "src.matrix.conversation-copy.copies.joined": [],
-    "src.matrix.conversation-copy.copies.leave": [],
-    "src.matrix.conversation-copy.copies.members": [],
-    "src.matrix.conversation-copy.copies.noMembership": [],
     "src.matrix.conversation-copy.copies.remove": [],
     "src.matrix.conversation-copy.copies.unnamed": [],
-    "src.matrix.copy.copies.addSkills": [],
-    "src.matrix.copy.copies.addToRequest": [],
-    "src.matrix.copy.copies.attach": [],
-    "src.matrix.copy.copies.cancel": [],
     "src.matrix.copy.copies.connecting": [],
-    "src.matrix.copy.copies.deviceHelp": [],
-    "src.matrix.copy.copies.deviceId": [],
-    "src.matrix.copy.copies.devices": [],
-    "src.matrix.copy.copies.domainError": [],
-    "src.matrix.copy.copies.domainHelp": [],
-    "src.matrix.copy.copies.domainPending": [],
-    "src.matrix.copy.copies.domainPrincipal": [],
-    "src.matrix.copy.copies.domainRead": [],
-    "src.matrix.copy.copies.download": [],
     "src.matrix.copy.copies.empty": [],
-    "src.matrix.copy.copies.encrypted": [],
     "src.matrix.copy.copies.enrollmentAbsent": [],
-    "src.matrix.copy.copies.enrollmentEnroll": [],
-    "src.matrix.copy.copies.enrollmentError": [],
-    "src.matrix.copy.copies.enrollmentExpired": [],
-    "src.matrix.copy.copies.enrollmentHelp": [],
-    "src.matrix.copy.copies.enrollmentLoadError": [],
-    "src.matrix.copy.copies.enrollmentOrphaned": [],
-    "src.matrix.copy.copies.enrollmentReady": [],
-    "src.matrix.copy.copies.enrollmentRevoke": [],
-    "src.matrix.copy.copies.enrollmentTitle": [],
-    "src.matrix.copy.copies.enrollmentUnknown": [],
-    "src.matrix.copy.copies.enrollmentUnresolved": [],
-    "src.matrix.copy.copies.enrollmentWithdrawn": [],
-    "src.matrix.copy.copies.enrollmentWorking": [],
-    "src.matrix.copy.copies.error": [],
-    "src.matrix.copy.copies.failed": [],
-    "src.matrix.copy.copies.fileTooLarge": [],
-    "src.matrix.copy.copies.fingerprint": [],
-    "src.matrix.copy.copies.noRoom": [],
-    "src.matrix.copy.copies.noRoomHelp": [],
     "src.matrix.copy.copies.offline": [],
     "src.matrix.copy.copies.pending": [],
-    "src.matrix.copy.copies.placeholder": [],
     "src.matrix.copy.copies.ready": [],
-    "src.matrix.copy.copies.retry": [],
-    "src.matrix.copy.copies.send": [],
-    "src.matrix.copy.copies.sessionExpired": [],
     "src.matrix.copy.copies.signOut": [],
-    "src.matrix.copy.copies.signOutPending": [],
-    "src.matrix.copy.copies.signingIn": [],
-    "src.matrix.copy.copies.technicalDetails": [],
-    "src.matrix.copy.copies.thisMac": [],
-    "src.matrix.copy.copies.title": [],
-    "src.matrix.copy.copies.undecryptable": [],
-    "src.matrix.copy.copies.unencrypted": [],
     "src.matrix.copy.copies.userId": [],
-    "src.matrix.copy.copies.verified": [],
-    "src.matrix.copy.copies.verify": [],
     "src.matrix.drive-copy.matrixDriveCopy.about.private": [],
     "src.matrix.drive-copy.matrixDriveCopy.about.quota": [],
     "src.matrix.drive-copy.matrixDriveCopy.about.running": [],
@@ -5285,21 +3202,14 @@
     "src.matrix.drive-copy.matrixDriveCopy.waiting.title": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.close": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.contactTitle": [],
-    "src.matrix.founder.founder-copy.FOUNDER_COPY.contactUnavailable": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.emailSubject": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.emailSupport": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.intro": [],
-    "src.matrix.founder.founder-copy.FOUNDER_COPY.legendOfficial": [],
-    "src.matrix.founder.founder-copy.FOUNDER_COPY.message": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.name": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.officialAccount": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.officialApp": [],
-    "src.matrix.founder.founder-copy.FOUNDER_COPY.recipientUnready": [],
-    "src.matrix.founder.founder-copy.FOUNDER_COPY.replyPromise": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.subtitle": [],
     "src.matrix.founder.founder-copy.FOUNDER_COPY.unready": [],
-    "src.matrix.founder.founder-copy.FOUNDER_COPY.verified": [],
-    "src.matrix.founder.founder-copy.FOUNDER_COPY.viewProfile": [],
     "src.matrix.google-write-card-copy.copies.approve": [],
     "src.matrix.google-write-card-copy.copies.approved": [],
     "src.matrix.google-write-card-copy.copies.approving": [],
@@ -5406,45 +3316,6 @@
         "nullable": false
       }
     ],
-    "src.matrix.launch-copy.copies.agentElapsed": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "src.matrix.launch-copy.copies.agentElapsed.seconds=0": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "src.matrix.launch-copy.copies.agentElapsed.seconds=1": [
-      {
-        "kind": "number",
-        "nullable": false
-      }
-    ],
-    "src.matrix.launch-copy.copies.agentReady": [],
-    "src.matrix.launch-copy.copies.agentStatus": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.launch-copy.copies.aiDownHelp": [],
-    "src.matrix.launch-copy.copies.aiDownTitle": [],
-    "src.matrix.launch-copy.copies.chatDownHelp": [],
-    "src.matrix.launch-copy.copies.chatDownTitle": [],
-    "src.matrix.launch-copy.copies.deviceDamagedHelp": [],
-    "src.matrix.launch-copy.copies.deviceDamagedTitle": [],
-    "src.matrix.launch-copy.copies.diskFullHelp": [],
-    "src.matrix.launch-copy.copies.download": [],
-    "src.matrix.launch-copy.copies.engineHelp": [],
-    "src.matrix.launch-copy.copies.engineTitle": [],
     "src.matrix.launch-copy.copies.feedback": [],
     "src.matrix.launch-copy.copies.gettingReady": [
       {
@@ -5452,34 +3323,8 @@
         "nullable": false
       }
     ],
-    "src.matrix.launch-copy.copies.gettingReadyPanel": [],
-    "src.matrix.launch-copy.copies.initializingHelp": [],
-    "src.matrix.launch-copy.copies.initializingTitle": [],
-    "src.matrix.launch-copy.copies.loadingAgents": [],
-    "src.matrix.launch-copy.copies.openAnyway": [],
-    "src.matrix.launch-copy.copies.planSignIn": [],
-    "src.matrix.launch-copy.copies.planSignInHelp": [],
-    "src.matrix.launch-copy.copies.planSignInTitle": [],
-    "src.matrix.launch-copy.copies.reconnect": [],
-    "src.matrix.launch-copy.copies.reconnectHelp": [],
-    "src.matrix.launch-copy.copies.reconnectShort": [],
-    "src.matrix.launch-copy.copies.reconnectTitle": [],
-    "src.matrix.launch-copy.copies.reconnectingHelp": [],
-    "src.matrix.launch-copy.copies.reconnectingTitle": [],
-    "src.matrix.launch-copy.copies.runtimeHelp": [],
-    "src.matrix.launch-copy.copies.runtimeTitle": [],
     "src.matrix.launch-copy.copies.signInAgain": [],
-    "src.matrix.launch-copy.copies.signInAgainShort": [],
-    "src.matrix.launch-copy.copies.signOut": [],
     "src.matrix.launch-copy.copies.signedOutTitle": [],
-    "src.matrix.launch-copy.copies.stepFailed": [],
-    "src.matrix.launch-copy.copies.topUp": [],
-    "src.matrix.launch-copy.copies.trustHelp": [],
-    "src.matrix.launch-copy.copies.trustTitle": [],
-    "src.matrix.launch-copy.copies.unreachableHelp": [],
-    "src.matrix.launch-copy.copies.unreachableTitle": [],
-    "src.matrix.launch-copy.copies.waitingUnlock": [],
-    "src.matrix.launch-copy.copies.withdrawnHelp": [],
     "src.matrix.legal-copy.copy.deleteAccount": [],
     "src.matrix.legal-copy.copy.deleteAccountAction": [],
     "src.matrix.legal-copy.copy.deleteAccountBody": [],
@@ -5490,7 +3335,6 @@
     "src.matrix.legal-copy.copy.deleteAccountHelp": [],
     "src.matrix.legal-copy.copy.deleteAccountSubject": [],
     "src.matrix.legal-copy.copy.deleteAccountTip": [],
-    "src.matrix.legal-copy.copy.driveEngineSource": [],
     "src.matrix.legal-copy.copy.legal": [],
     "src.matrix.legal-copy.copy.openSourceLicences": [],
     "src.matrix.legal-copy.copy.privacy": [],
@@ -5951,8 +3795,6 @@
     "src.matrix.mobile-copy.mobilePhoneCopy.whoAnswers": [],
     "src.matrix.mobile-copy.mobilePhoneCopy.whoAnswersCloud": [],
     "src.matrix.mobile-copy.mobilePhoneCopy.whoAnswersMac": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.assistantCard.personaWhat": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.assistantCard.personaWho": [],
     "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopRefused": [],
     "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopTargetUnavailable": [],
     "src.matrix.mobile-copy.mobileScreensCopy.cloud.stopping": [],
@@ -6185,61 +4027,16 @@
       }
     ],
     "src.matrix.mobile-copy.mobileScreensCopy.connections.subscriptions": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.dictation.listening": [],
     "src.matrix.mobile-copy.mobileScreensCopy.greeting.afternoon": [],
     "src.matrix.mobile-copy.mobileScreensCopy.greeting.evening": [],
     "src.matrix.mobile-copy.mobileScreensCopy.greeting.morning": [],
     "src.matrix.mobile-copy.mobileScreensCopy.greeting.prompt": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.readAloud.failed": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.readAloud.preparing": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.readAloud.readAloud": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.readAloud.stopReading": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.allow": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.connect": [
       {
         "kind": "string",
         "nullable": false
       }
     ],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.encrypted": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.chipGreyed.google": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.chipLimit": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.chipLimit.at=null": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.consentChatsLine": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.consentScheduled": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.empty": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.failed": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.fallback": [
@@ -6277,11 +4074,7 @@
         "nullable": false
       }
     ],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.fixAllow": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.allow": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.connect": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.encrypted": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.greyed.google": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.invalidAnswer": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.late": [
       {
@@ -6311,7 +4104,6 @@
     ],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.needsOk": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.queued": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.relay.stop": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.stopped": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.stopping": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.usageLimit": [
@@ -6407,8 +4199,6 @@
     ],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.waiting": [],
     "src.matrix.mobile-copy.mobileScreensCopy.relay.waitingForAnswer": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.search.device": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.search.plain": [],
     "src.matrix.mobile-copy.mobileScreensCopy.search.searchIn": [],
     "src.matrix.mobile-copy.mobileScreensCopy.shell.agentAccountRefused": [],
     "src.matrix.mobile-copy.mobileScreensCopy.shell.agentCancel": [],
@@ -6504,44 +4294,7 @@
     "src.matrix.mobile-copy.mobileScreensCopy.store.topUp": [],
     "src.matrix.mobile-copy.mobileScreensCopy.store.visiting": [],
     "src.matrix.mobile-copy.mobileScreensCopy.store.whatItUses": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.all": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.emptyAllBody": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.emptyAllTitle": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.emptyMentionsBody": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.emptyMentionsTitle": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.failed": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.filterLabel": [],
     "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.loadMore": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.mention": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.mentions": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.open": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.someone": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.threadReply": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.title": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.activity.unread": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.drafts.emptyBody": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.drafts.emptyTitle": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.drafts.failed": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.drafts.open": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.drafts.roomDraft": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.drafts.threadDraft": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.drafts.title": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.drafts.updated": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
     "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.pinned.closePinnedMessages": [],
     "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.pinned.noPinnedMessages": [],
     "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.pinned.pinMessage": [],
@@ -6568,19 +4321,6 @@
     "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.pinned.pinnedMessages": [],
     "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.pinned.showPinnedMessage": [],
     "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.pinned.unpinMessage": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.emptyBody": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.emptyTitle": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.failed": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.loading": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.marker": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.open": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.remove": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.retry": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.save": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.title": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.unavailable": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.unavailableBody": [],
-    "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.saved.you": [],
     "src.matrix.mobile-device-copy.mobileDeviceCopy.aboutRows0Label": [],
     "src.matrix.mobile-device-copy.mobileDeviceCopy.aboutRows1Label": [],
     "src.matrix.mobile-device-copy.mobileDeviceCopy.aboutRows2Label": [],
@@ -6857,30 +4597,16 @@
     "src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeStatesLoadingText": [],
     "src.matrix.mobile-device-copy.mobileDeviceCopy.welcomeTitle": [],
     "src.matrix.model-picker-copy.COPY.aMac": [],
-    "src.matrix.model-picker-copy.COPY.accountFilter": [],
-    "src.matrix.model-picker-copy.COPY.allConnections": [],
     "src.matrix.model-picker-copy.COPY.atumProvider": [],
     "src.matrix.model-picker-copy.COPY.backToAtum": [],
     "src.matrix.model-picker-copy.COPY.badgeDefault": [],
     "src.matrix.model-picker-copy.COPY.changesCloudAssistant": [],
     "src.matrix.model-picker-copy.COPY.changesConversation": [],
-    "src.matrix.model-picker-copy.COPY.chatgptInWork": [],
     "src.matrix.model-picker-copy.COPY.chatgptSignedOut": [],
     "src.matrix.model-picker-copy.COPY.chooseModel": [],
     "src.matrix.model-picker-copy.COPY.clearSearch": [],
     "src.matrix.model-picker-copy.COPY.cloud": [],
-    "src.matrix.model-picker-copy.COPY.cloudAtumOnly": [],
-    "src.matrix.model-picker-copy.COPY.connectChatGpt": [],
-    "src.matrix.model-picker-copy.COPY.connectOpencode": [],
-    "src.matrix.model-picker-copy.COPY.connected": [],
-    "src.matrix.model-picker-copy.COPY.connections": [],
-    "src.matrix.model-picker-copy.COPY.connectionsHelp": [],
     "src.matrix.model-picker-copy.COPY.current": [],
-    "src.matrix.model-picker-copy.COPY.defaultsAndFavorites": [],
-    "src.matrix.model-picker-copy.COPY.effort": [],
-    "src.matrix.model-picker-copy.COPY.effortHelp.high": [],
-    "src.matrix.model-picker-copy.COPY.effortHelp.low": [],
-    "src.matrix.model-picker-copy.COPY.effortHelp.medium": [],
     "src.matrix.model-picker-copy.COPY.effortProtons": [],
     "src.matrix.model-picker-copy.COPY.efforts.high": [],
     "src.matrix.model-picker-copy.COPY.efforts.low": [],
@@ -6924,18 +4650,6 @@
         "nullable": false
       }
     ],
-    "src.matrix.model-picker-copy.COPY.googleSwitched": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "src.matrix.model-picker-copy.COPY.googleSwitched.model=null": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
     "src.matrix.model-picker-copy.COPY.keyAccount": [],
     "src.matrix.model-picker-copy.COPY.machineOff": [
       {
@@ -6954,20 +4668,12 @@
     "src.matrix.model-picker-copy.COPY.modelSources": [],
     "src.matrix.model-picker-copy.COPY.modelsFailed": [],
     "src.matrix.model-picker-copy.COPY.modelsLoading": [],
-    "src.matrix.model-picker-copy.COPY.modelsMore": [],
-    "src.matrix.model-picker-copy.COPY.modelsOnlyOne": [],
     "src.matrix.model-picker-copy.COPY.modelsRetry": [],
     "src.matrix.model-picker-copy.COPY.modelsSignedOut": [],
     "src.matrix.model-picker-copy.COPY.modelsUnavailable": [],
     "src.matrix.model-picker-copy.COPY.noMatches": [],
     "src.matrix.model-picker-copy.COPY.noModels": [],
     "src.matrix.model-picker-copy.COPY.planAccount": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.model-picker-copy.COPY.planUnavailable.mac_offline": [
       {
         "kind": "string",
         "nullable": false
@@ -6985,36 +4691,22 @@
         "nullable": false
       }
     ],
-    "src.matrix.model-picker-copy.COPY.reconnectOpencode": [],
     "src.matrix.model-picker-copy.COPY.searchPlaceholder": [],
-    "src.matrix.model-picker-copy.COPY.shelfCostlyDetail": [],
     "src.matrix.model-picker-copy.COPY.signInAgain": [],
     "src.matrix.model-picker-copy.COPY.subscriptions": [],
-    "src.matrix.model-picker-copy.COPY.switchProblem.busy": [],
-    "src.matrix.model-picker-copy.COPY.switchProblem.failed": [],
     "src.matrix.model-picker-copy.COPY.switchProblem.unavailable": [],
-    "src.matrix.model-picker-copy.COPY.switchRefused": [],
-    "src.matrix.model-picker-copy.COPY.taglines.everyday": [],
-    "src.matrix.model-picker-copy.COPY.taglines.flagship": [],
-    "src.matrix.model-picker-copy.COPY.taglines.hard": [],
     "src.matrix.model-picker-copy.COPY.thisMac": [],
     "src.matrix.model-picker-copy.COPY.unfavorite": [],
-    "src.matrix.model-picker-copy.COPY.useYourPlan": [],
     "src.matrix.moderation-copy.copies.ban": [],
     "src.matrix.moderation-copy.copies.banNotice": [],
     "src.matrix.moderation-copy.copies.banned": [],
-    "src.matrix.moderation-copy.copies.cancel": [],
-    "src.matrix.moderation-copy.copies.confirmBan": [],
     "src.matrix.moderation-copy.copies.confirmReport": [],
-    "src.matrix.moderation-copy.copies.confirmUnban": [],
     "src.matrix.moderation-copy.copies.empty": [],
     "src.matrix.moderation-copy.copies.ignore": [],
     "src.matrix.moderation-copy.copies.ignoredHelp": [],
     "src.matrix.moderation-copy.copies.ignoredHow": [],
     "src.matrix.moderation-copy.copies.ignoredPeople": [],
     "src.matrix.moderation-copy.copies.notice": [],
-    "src.matrix.moderation-copy.copies.report": [],
-    "src.matrix.moderation-copy.copies.reportNotice": [],
     "src.matrix.moderation-copy.copies.reportSent": [],
     "src.matrix.moderation-copy.copies.unban": [],
     "src.matrix.moderation-copy.copies.unignore": [],
@@ -7068,13 +4760,9 @@
     ],
     "src.matrix.person-info-copy.copy.teamSpaces": [],
     "src.matrix.person-info-copy.copy.tryAgain": [],
-    "src.matrix.profile-copy.copies.cancel": [],
     "src.matrix.profile-copy.copies.displayName": [],
     "src.matrix.profile-copy.copies.displayNameHint": [],
-    "src.matrix.profile-copy.copies.done": [],
     "src.matrix.profile-copy.copies.nameFailed": [],
-    "src.matrix.profile-copy.copies.save": [],
-    "src.matrix.read-state-copy.copies.notifications": [],
     "src.matrix.room-upgrade-copy.copies.continues": [],
     "src.matrix.room-upgrade-copy.copies.earlier": [],
     "src.matrix.room-upgrade-copy.copies.join": [],
@@ -7082,31 +4770,6 @@
     "src.matrix.room-upgrade-copy.copies.open": [],
     "src.matrix.room-upgrade-copy.copies.unavailable": [],
     "src.matrix.room-upgrade-copy.copies.unconfirmed": [],
-    "src.matrix.roster-copy.copies.audio": [],
-    "src.matrix.roster-copy.copies.byline": [
-      {
-        "kind": "string",
-        "nullable": false
-      },
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.roster-copy.copies.file": [],
-    "src.matrix.roster-copy.copies.fileNamed": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.roster-copy.copies.mentions": [],
-    "src.matrix.roster-copy.copies.muted": [],
-    "src.matrix.roster-copy.copies.newMessages": [],
-    "src.matrix.roster-copy.copies.photo": [],
-    "src.matrix.roster-copy.copies.sticker": [],
-    "src.matrix.roster-copy.copies.video": [],
-    "src.matrix.roster-copy.copies.waiting": [],
     "src.matrix.roster-copy.copies.you": [],
     "src.matrix.roster-create-copy.copies.addFriend": [],
     "src.matrix.roster-create-copy.copies.addFriendBody": [],
@@ -7394,17 +5057,9 @@
     "src.matrix.security-copy.copies.writeDownLead": [],
     "src.matrix.security-copy.copies.writtenCheck": [],
     "src.matrix.security-copy.copies.writtenDone": [],
-    "src.matrix.settings-copy.copy.atumAccount": [],
-    "src.matrix.settings-copy.copy.atumAccountHelp": [],
-    "src.matrix.settings-copy.copy.check": [],
     "src.matrix.settings-copy.copy.display": [],
     "src.matrix.settings-copy.copy.encryptedMessages": [],
-    "src.matrix.settings-copy.copy.improve": [],
-    "src.matrix.settings-copy.copy.moreInfo": [],
-    "src.matrix.settings-copy.copy.navAccount": [],
-    "src.matrix.settings-copy.copy.navApp": [],
     "src.matrix.settings-copy.copy.notifications": [],
-    "src.matrix.settings-copy.copy.startup": [],
     "src.matrix.settings-copy.copy.troubleshooting": [],
     "src.matrix.settings-index-copy.copies.appLanguage": [],
     "src.matrix.settings-index-copy.copies.companySections.workspace": [],
@@ -7422,31 +5077,12 @@
     "src.matrix.settings-index-copy.copies.sections.devices": [],
     "src.matrix.settings-index-copy.copies.sections.teamSpace": [],
     "src.matrix.settings-index-copy.copies.sections.work": [],
-    "src.matrix.sign-in-copy.copies.accountMismatch": [],
     "src.matrix.sign-in-copy.copies.continueWithEmail": [],
-    "src.matrix.sign-in-copy.copies.createAccount": [],
-    "src.matrix.sign-in-copy.copies.createUnavailable": [],
-    "src.matrix.sign-in-copy.copies.failedCreate": [],
-    "src.matrix.sign-in-copy.copies.failedEmail": [],
-    "src.matrix.sign-in-copy.copies.failedGoogle": [],
     "src.matrix.sign-in-copy.copies.legal": [],
-    "src.matrix.sign-in-copy.copies.newHere": [],
-    "src.matrix.sign-in-copy.copies.newHereGoogle": [],
     "src.matrix.sign-in-copy.copies.notConnected": [],
-    "src.matrix.sign-in-copy.copies.opening": [],
-    "src.matrix.sign-in-copy.copies.passwordUnavailable": [],
     "src.matrix.sign-in-copy.copies.privacy": [],
-    "src.matrix.sign-in-copy.copies.returning": [],
-    "src.matrix.sign-in-copy.copies.sessionEnded": [],
-    "src.matrix.sign-in-copy.copies.signOutPendingHelp": [],
-    "src.matrix.sign-in-copy.copies.signOutPendingTitle": [],
     "src.matrix.sign-in-copy.copies.terms": [],
     "src.matrix.sign-in-copy.copies.timedOut": [],
-    "src.matrix.sign-in-copy.copies.unavailableHelp": [],
-    "src.matrix.sign-in-copy.copies.unavailableTitle": [],
-    "src.matrix.sign-in-copy.copies.vaultHelp": [],
-    "src.matrix.sign-in-copy.copies.vaultTitle": [],
-    "src.matrix.sign-in-copy.copies.waiting": [],
     "src.matrix.team-space.layout-copy.copy.addChannel": [],
     "src.matrix.team-space.layout-copy.copy.addCompany": [],
     "src.matrix.team-space.layout-copy.copy.alreadyMemberInvite": [],
@@ -7587,72 +5223,12 @@
     "src.matrix.thread-copy.copy.threads": [],
     "src.matrix.thread-copy.copy.unfollow": [],
     "src.matrix.thread-copy.copy.unread": [],
-    "src.matrix.updates.copy.copy.available": [],
-    "src.matrix.updates.copy.copy.beta": [],
-    "src.matrix.updates.copy.copy.betaHelp": [],
-    "src.matrix.updates.copy.copy.channelFailed": [],
-    "src.matrix.updates.copy.copy.check": [],
-    "src.matrix.updates.copy.copy.checkFailed": [],
-    "src.matrix.updates.copy.copy.checking": [],
     "src.matrix.updates.copy.copy.currentVersion": [
       {
         "kind": "string",
         "nullable": false
       }
     ],
-    "src.matrix.updates.copy.copy.diskSpace": [],
-    "src.matrix.updates.copy.copy.download": [],
-    "src.matrix.updates.copy.copy.downloaded": [],
-    "src.matrix.updates.copy.copy.downloading": [
-      {
-        "kind": "number",
-        "nullable": true
-      }
-    ],
-    "src.matrix.updates.copy.copy.downloading.progress=0": [
-      {
-        "kind": "number",
-        "nullable": true
-      }
-    ],
-    "src.matrix.updates.copy.copy.downloading.progress=1": [
-      {
-        "kind": "number",
-        "nullable": true
-      }
-    ],
-    "src.matrix.updates.copy.copy.downloading.progress=null": [
-      {
-        "kind": "number",
-        "nullable": true
-      }
-    ],
-    "src.matrix.updates.copy.copy.error": [],
-    "src.matrix.updates.copy.copy.later": [],
-    "src.matrix.updates.copy.copy.ready": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "src.matrix.updates.copy.copy.ready.version=null": [
-      {
-        "kind": "string",
-        "nullable": true
-      }
-    ],
-    "src.matrix.updates.copy.copy.readyLabel": [],
-    "src.matrix.updates.copy.copy.restart": [],
-    "src.matrix.updates.copy.copy.restartBusy": [],
-    "src.matrix.updates.copy.copy.restartFailed": [],
-    "src.matrix.updates.copy.copy.restartToUpdate": [],
-    "src.matrix.updates.copy.copy.restarting": [],
-    "src.matrix.updates.copy.copy.retry": [],
-    "src.matrix.updates.copy.copy.softwareUpdate": [],
-    "src.matrix.updates.copy.copy.unavailable": [],
-    "src.matrix.updates.copy.copy.upToDate": [],
-    "src.matrix.updates.copy.copy.updateProblem": [],
-    "src.matrix.updates.copy.copy.whatsNew": [],
     "src.matrix.voice-note.copy.copies.discard": [],
     "src.matrix.voice-note.copy.copies.microphoneDenied": [],
     "src.matrix.voice-note.copy.copies.microphoneDeniedPhone": [],
@@ -7830,32 +5406,14 @@
       }
     ],
     "src.matrix.voice-note.copy.copies.transcriptionUnavailable": [],
-    "src.matrix.workbench-copy.copy.about": [],
-    "src.matrix.workbench-copy.copy.appOptions": [
-      {
-        "kind": "string",
-        "nullable": false
-      }
-    ],
-    "src.matrix.workbench-copy.copy.atumApps": [],
     "src.matrix.workbench-copy.copy.backToChat": [],
     "src.matrix.workbench-copy.copy.backToChatLabel": [],
-    "src.matrix.workbench-copy.copy.macApps": [],
-    "src.matrix.workbench-copy.copy.openBesideWord": [],
-    "src.matrix.workbench-copy.copy.saves": [],
-    "src.matrix.workbench-copy.copy.searchWeb": [],
-    "src.matrix.workbench-copy.copy.seeAll": [],
-    "src.matrix.workbench-copy.copy.showPanel": [],
-    "src.matrix.workbench-copy.copy.unsavedInWord": [],
-    "src.matrix.workbench-copy.copy.viewOnly": [],
-    "src.matrix.working-copy.copies.assistantWorking": [],
     "src.matrix.working-copy.copies.working": [
       {
         "kind": "string",
         "nullable": false
       }
-    ],
-    "src.matrix.workplace-copy.workplaceCopy.store": []
+    ]
   },
   "schemaVersion": 1
 }

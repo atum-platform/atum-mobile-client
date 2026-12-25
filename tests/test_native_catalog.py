@@ -115,7 +115,7 @@ class NativeCatalogPromotionTests(unittest.TestCase):
 
 
 class NativeCatalogShipPolicyTests(unittest.TestCase):
-    POLICY = {"schemaVersion": 1, "dropKeyPrefixes": [], "dropKeys": ["drop.state"], "dropNamespaces": [],
+    POLICY = {"schemaVersion": 1, "dropFiles": [], "dropKeyPrefixes": [], "dropKeys": ["drop.state"], "dropNamespaces": [],
               "keepKeys": [], "renameKeys": {"old.key": "new.key"}, "overrides": {}, "dropJsonEntries": {}}
 
     def test_dropped_states_and_rows_leave_and_renamed_keys_follow(self):

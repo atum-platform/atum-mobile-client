@@ -128,17 +128,12 @@ jobs:
               out.write("shards=" + json.dumps(shards) + "\n")
           PY
 
-  ui:
+  build-ui:
     needs: plan
     if: needs.plan.outputs.shards != '[]'
-    name: UI shard ${{ matrix.shard.index }}
+    name: Build UI tests
     runs-on: macos-26
-    # The longest shard reached its final test at the previous 120-minute limit.
-    timeout-minutes: 135
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -164,6 +159,61 @@ jobs:
             -destination "$IOS_DESTINATION" -destination-timeout 60 \
             -derivedDataPath "$RUNNER_TEMP/dd" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
             -jobs 3 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build-for-testing
+      - name: Package built test products
+        # Preserve symlinks and executable permissions across artifact upload/download.
+        run: |
+          set -euo pipefail
+          runs=("$RUNNER_TEMP"/dd/Build/Products/*.xctestrun)
+          if [[ ${#runs[@]} -ne 1 || ! -f "${runs[0]}" ]]; then
+            echo "Expected one .xctestrun from build-for-testing" >&2
+            exit 1
+          fi
+          tar -cf "$RUNNER_TEMP/ui-products.tar" -C "$RUNNER_TEMP/dd/Build" Products
+      - name: Upload built UI test products
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ui-build-products
+          path: ${{ runner.temp }}/ui-products.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+
+  ui:
+    needs: [plan, build-ui]
+    if: needs.plan.outputs.shards != '[]'
+    name: UI shard ${{ matrix.shard.index }}
+    runs-on: macos-26
+    # The longest shard reached its final test at the previous 120-minute limit.
+    timeout-minutes: 135
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - name: Download built UI test products
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ui-build-products
+          path: ${{ runner.temp }}
+      - name: Extract built test products
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dd/Build"
+          tar -xf "$RUNNER_TEMP/ui-products.tar" -C "$RUNNER_TEMP/dd/Build"
+          rm -f "$RUNNER_TEMP/ui-products.tar"
+      - name: Select a standard hosted iPhone simulator
+        run: |
+          set -euo pipefail
+          destination=$(python3 - <<'PY'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '-j'], text=True))
+          phones = [d for ds in data['devices'].values() for d in ds if d['name'].startswith('iPhone') and d.get('isAvailable', True)]
+          if not phones:
+              raise SystemExit('standard hosted image has no available iPhone simulator')
+          print(f"platform=iOS Simulator,id={phones[-1]['udid']}")
+          PY
+          )
+          echo "IOS_DESTINATION=$destination" >> "$GITHUB_ENV"
       - name: Boot the simulator and warm the first app launch
         # A cold hosted simulator can take over a minute to boot and first-launch
         # the app, and XCTest's own launch then times out on the shard's first
@@ -185,18 +235,23 @@ jobs:
           CLASSES: ${{ matrix.shard.classes }}
         run: |
           set -euo pipefail
+          runs=("$RUNNER_TEMP"/dd/Build/Products/*.xctestrun)
+          if [[ ${#runs[@]} -ne 1 || ! -f "${runs[0]}" ]]; then
+            echo "Expected one .xctestrun in built products" >&2
+            exit 1
+          fi
           args=()
           for c in $CLASSES; do args+=("-only-testing:AtumMobileUITests/$c"); done
           for t in $LOCAL_ONLY_TESTS $QUARANTINE; do
             case " $CLASSES " in *" ${t%%/*} "*) args+=("-skip-testing:AtumMobileUITests/$t");; esac
           done
-          xcodebuild -project ios/AtumMobile.xcodeproj -scheme AtumMobile -configuration Debug \
+          xcodebuild test-without-building \
+            -xctestrun "${runs[0]}" \
             -destination "$IOS_DESTINATION" -destination-timeout 60 \
-            -derivedDataPath "$RUNNER_TEMP/dd" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
             -test-timeouts-enabled YES \
             -resultBundlePath "$RUNNER_TEMP/ui-${{ matrix.shard.index }}.xcresult" \
-            "${args[@]}" CODE_SIGNING_ALLOWED=NO test-without-building
+            "${args[@]}" CODE_SIGNING_ALLOWED=NO
       - name: Report executed test counts
         if: always()
         env:

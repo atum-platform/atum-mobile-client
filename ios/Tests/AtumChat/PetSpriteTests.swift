@@ -8,7 +8,7 @@ final class PetSpriteTests: XCTestCase {
 
     static let catalog: PetSpriteCatalog = {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Vendor/AtumDesign/pet-sprites.json")
+            .appendingPathComponent("Fixtures/pets/pet-sprites.json")
         return try! PetSpriteCatalog.decode(Data(contentsOf: url))
     }()
 

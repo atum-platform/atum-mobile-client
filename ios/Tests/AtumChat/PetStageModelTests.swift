@@ -11,7 +11,7 @@ final class PetStageModelTests: XCTestCase {
     /// The pinned export's engine numbers (wave 4s `pet-engine.json`): the only source.
     static let tuning: PetStageTuning = {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Vendor/AtumDesign/pet-engine.json")
+            .appendingPathComponent("Fixtures/pets/pet-engine.json")
         return try! PetStageTuning.decode(Data(contentsOf: url))
     }()
 

@@ -24,17 +24,17 @@ class PhosphorSymbolsTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("298 symbols", result.stdout)
+        self.assertIn("299 symbols", result.stdout)
 
     def test_curated_light_and_mapped_fill_counts_match_disk(self):
         subset = json.loads((VENDOR / "phosphor-icons.json").read_text(encoding="utf-8"))
         excluded = set(json.loads((VENDOR / "phosphor-map.json").read_text(encoding="utf-8"))["exclude"])
         self.assertEqual(excluded, {"gift"})
         self.assertEqual(len(subset["light"]), 287)
-        self.assertEqual(len(subset["fill"]), 11)
+        self.assertEqual(len(subset["fill"]), 12)
 
         symbolsets = {p.name for p in ASSETS.glob("*.symbolset")}
-        self.assertEqual(len(symbolsets), 298)
+        self.assertEqual(len(symbolsets), 299)
         for name in excluded:
             self.assertNotIn(name, subset["light"])
             self.assertNotIn(f"ph.{name}.symbolset", symbolsets)
