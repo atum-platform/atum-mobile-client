@@ -46,10 +46,12 @@ public enum AppBotNoticePendingCopy {
     /// The key whose presence marks the vendored export as carrying the lock.
     public static let lockMarkerExportKey = Key.directOnlyLeaving.exportKey
 
-    /// `%1$@` is the app's display name, as in the export.
-    static let tables: [String: [Key: String]] = AtumCopyTable.load(
+    private static let table = AtumCopyTable.load(
         named: "AppBotNoticePendingCopy", bundle: AtumCopyTable.resourceBundle
-    ).byLocale()
+    )
+
+    /// `%1$@` is the app's display name, as in the export.
+    static let tables: [String: [Key: String]] = table.byLocale()
 
     /// The locked template in `locale` (any spelling; English for a locale
     /// without a table).
@@ -71,13 +73,7 @@ public enum AppBotNoticePendingCopy {
         if let name = app?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
             return name.precomposedStringWithCanonicalMapping
         }
-        switch PhoneApprovalPendingCopy.normalized(locale) {
-        case "vi": return "Ứng dụng này"
-        case "ja": return "このアプリ"
-        case "zh": return "此应用"
-        case "zh-Hant": return "此應用程式"
-        default: return "This app"
-        }
+        return table.text("botFallbackName", locale: locale)
     }
 
     /// Whether the vendored export may be read for `key`: it carries the lock

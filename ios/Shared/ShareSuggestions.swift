@@ -1,6 +1,5 @@
 import Foundation
 import Intents
-import UIKit
 import AtumExtensionCore
 
 /// Outgoing only; notification donations remain incoming in CommunicationNotification.
@@ -37,11 +36,6 @@ enum ShareSuggestions {
         return interaction
     }
     private static func monogram(_ name: String) -> Data {
-        let format = UIGraphicsImageRendererFormat(); format.scale = 1
-        return UIGraphicsImageRenderer(size: CGSize(width: 192, height: 192), format: format).pngData { _ in
-            UIColor.systemGray.setFill(); UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: 192, height: 192)).fill()
-            let text = String(name.prefix(1)).uppercased() as NSString
-            text.draw(at: CGPoint(x: 64, y: 48), withAttributes: [.font: UIFont.systemFont(ofSize: 72), .foregroundColor: UIColor.white])
-        }
+        ExtensionMonogramRenderer.pngData(for: name, side: 192) ?? Data()
     }
 }

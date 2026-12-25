@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import ImageIO
 import UniformTypeIdentifiers
 
 public struct WidgetWriteTicket: Sendable, Equatable {
@@ -270,12 +269,10 @@ public struct WidgetSnapshotStore: Sendable {
     }
 
     private static func validPNG(_ data: Data) -> Bool {
-        guard !data.isEmpty, data.count <= maximumFaceBytes,
-              let image = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetType(image) as String? == UTType.png.identifier,
-              let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any] else { return false }
-        return properties[kCGImagePropertyPixelWidth] as? Int == facePixels
-            && properties[kCGImagePropertyPixelHeight] as? Int == facePixels
+        ExtensionImageThumbnail.isValidImage(
+            data, typeIdentifier: UTType.png.identifier,
+            width: facePixels, height: facePixels, maximumBytes: maximumFaceBytes
+        )
     }
 
     private func stageFaces(_ names: Set<String>, supplied: [String: Data], previous: URL?) throws {

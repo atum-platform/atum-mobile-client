@@ -35,6 +35,8 @@ public struct AgentsRead: Sendable {
 /// API. Credential custody supplies authorization; SwiftUI receives typed
 /// domain values and safe failures.
 @MainActor public final class NativeDomainClient: CompanyWorkspaceAPI, CompanyConversationsAPI, CompanyPrivateCosAPI, CompanyOnboardingAPI, CompanyInvitesAPI, ApplePurchasesAPI {
+    private static let jsonEncoder = JSONEncoder()
+    private static let jsonDecoder = JSONDecoder()
     private static let baseURL = URL(string: "https://api.atumplatform.com/api/matrix/v1")!
     private static let lookGalleryURL = baseURL.appendingPathComponent("looks/gallery")
     private static let scheduleStopOrigin = "https://api.atumplatform.com"
@@ -241,7 +243,7 @@ public struct AgentsRead: Sendable {
 
     public func appleTransaction(_ input: AppleTransactionRequest) async throws -> AppleTransactionResponse {
         try await appleRequest(AppleTransactionResponse.self, operation: "transactions",
-                               body: JSONEncoder().encode(input))
+                               body: Self.jsonEncoder.encode(input))
     }
 
     private func appleRequest<T: Decodable>(_ type: T.Type, operation: String, body: Data?) async throws -> T {
@@ -534,9 +536,7 @@ public struct AgentsRead: Sendable {
     /// A `409 revision_mismatch` is an answer, not an error.
     public func dismissAppBotChatChip(slug: String,
                                       value: AppBotChatChipsDismissRequest) async throws -> AppBotChatChipsDismissOutcome {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
+        let body = try encodeBody(value)
         let result = try await response(url: try appURL(slug, suffix: "bot/chips/dismiss"), method: "POST", body: body,
                                         maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096,
                                         acceptedStatuses: [200, 409])
@@ -577,13 +577,9 @@ public struct AgentsRead: Sendable {
 
     public func acceptAppBotConsent(slug: String, value: AppBotConsentRequest,
                                     dispatchGate: NativeDispatchGate?) async throws -> AppBotSetupStatus {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        let status = try await request(AppBotSetupStatus.self,
-                                       url: try appURL(slug, suffix: "bot/consent"),
-                                       method: "POST", body: body,
-                                       acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+        let status = try await postJSON(AppBotSetupStatus.self,
+                                        url: try appURL(slug, suffix: "bot/consent"),
+                                        body: value, dispatchGate: dispatchGate)
         guard status.consent.state == .accepted,
               status.consent.disclosureVersion == value.disclosureVersion,
               status.consent.locale == value.locale else {
@@ -601,10 +597,8 @@ public struct AgentsRead: Sendable {
 
     public func startAppBot(slug: String, value: AppBotStartRequest,
                             dispatchGate: NativeDispatchGate?) async throws -> AppBotStartResult {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        let response = try await performAuthorized(url: try appURL(slug, suffix: "bot/start"), body: body,
+        let response = try await performAuthorized(url: try appURL(slug, suffix: "bot/start"),
+                                                   body: try encodeBody(value),
                                                    dispatchGate: dispatchGate)
         switch response.status {
         case 200:
@@ -668,13 +662,9 @@ public struct AgentsRead: Sendable {
     public func beginAppConnection(slug: String,
                                    value: AppLinkConnectRequest,
                                    dispatchGate: NativeDispatchGate? = nil) async throws -> AppLinkConnectResponse {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        let connection = try await request(AppLinkConnectResponse.self,
-                                           url: try appURL(slug, suffix: "connect"),
-                                           method: "POST", body: body,
-                                           acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+        let connection = try await postJSON(AppLinkConnectResponse.self,
+                                            url: try appURL(slug, suffix: "connect"),
+                                            body: value, dispatchGate: dispatchGate)
         guard dispatchGate?() != false else { throw NativeDispatchBlocked() }
         return connection
     }
@@ -682,13 +672,9 @@ public struct AgentsRead: Sendable {
     public func confirmAppConnection(slug: String,
                                      value: AppLinkConfirmRequest,
                                      dispatchGate: NativeDispatchGate? = nil) async throws -> AppLinkConfirmResponse {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        return try await request(AppLinkConfirmResponse.self,
-                                 url: try appURL(slug, suffix: "connect/confirm"),
-                                 method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+        try await postJSON(AppLinkConfirmResponse.self,
+                           url: try appURL(slug, suffix: "connect/confirm"),
+                           body: value, dispatchGate: dispatchGate)
     }
 
     /// The next authenticated setup read establishes the outcome of this
@@ -704,15 +690,12 @@ public struct AgentsRead: Sendable {
     }
 
     public func appIntake(slug: String, dispatchGate: NativeDispatchGate? = nil) async throws -> AppIntakeStatus {
-        try await request(AppIntakeStatus.self, url: try appURL(slug, suffix: "bot/intake"),
-                          method: "GET", body: nil, acceptsAssistantNameRefusal: false, dispatchGate: dispatchGate)
+        try await getJSON(AppIntakeStatus.self, url: try appURL(slug, suffix: "bot/intake"), dispatchGate: dispatchGate)
     }
 
     public func submitAppIntake(slug: String, value: AppIntakeSubmission,
                                 dispatchGate: @escaping NativeDispatchGate) async throws -> AppIntakeStatus {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
+        let body = try encodeBody(value)
         let response = try await response(url: try appURL(slug, suffix: "bot/intake"),
                                           method: "POST", body: body,
                                           maximumRequestBodyBytes: 16_384,
@@ -764,7 +747,7 @@ public struct AgentsRead: Sendable {
               registeredOrigin.host != Self.baseURL.host else {
             throw NativeDomainClientFailure.invalidResponse
         }
-        let body = try JSONEncoder().encode(ProviderDirectIntake.AuthorityRequest(
+        let body = try Self.jsonEncoder.encode(ProviderDirectIntake.AuthorityRequest(
             appVersionID: app.appVersionID.rawValue, initiationID: initiationID, locale: locale
         ))
         let response = try await response(url: try appURL(app.app, suffix: "bot/intake/authority"),
@@ -803,7 +786,7 @@ public struct AgentsRead: Sendable {
         guard form.binding == session.authority.binding, form.locale == session.locale else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        let body = try JSONEncoder().encode(form.submission(values))
+        let body = try Self.jsonEncoder.encode(form.submission(values))
         return try await providerIntakeResponse(session, body: body, submittedForm: form, isCurrent: isCurrent)
     }
 
@@ -811,7 +794,7 @@ public struct AgentsRead: Sendable {
                                        isCurrent: @escaping NativeDispatchGate) async throws -> ProviderIntakeCompletion {
         let binding = session.authority.binding
         guard receipt.binding == binding else { throw NativeDomainClientFailure.invalidRequest }
-        let body = try JSONEncoder().encode(ProviderDirectIntake.CompletionRequest(
+        let body = try Self.jsonEncoder.encode(ProviderDirectIntake.CompletionRequest(
             binding: binding, receipt: receipt.value
         ))
         let result = try await response(url: try appURL(session.slug, suffix: "bot/intake/complete"),
@@ -921,13 +904,7 @@ public struct AgentsRead: Sendable {
         guard AppOnboardingPolicy.allowsLaunch(slug: slug, routeID: value.routeID) else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        return try await request(AppLaunchResponse.self,
-                                 url: try appURL(slug, suffix: "launch"),
-                                 method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false)
+        return try await postJSON(AppLaunchResponse.self, url: try appURL(slug, suffix: "launch"), body: value)
     }
 
     /// Only the five native-admitted Store operations; topups/tasks and the
@@ -981,18 +958,10 @@ public struct AgentsRead: Sendable {
     /// (`AccountDeletionWire`). A 503 means the server has deletion switched
     /// off. One 401 refresh, as other reads.
     public func accountDeletionStatus() async throws -> AccountDeletionHTTPReply {
-        try requireActiveTask()
-        let token = try await authorize()
-        try requireActiveTask()
-        var result = try await perform(url: Self.accountDeletionURL, token: token, method: "GET", body: nil,
-                                       maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144)
-        if result.status == 401 {
-            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token))
-            try requireActiveTask()
-            result = try await perform(url: Self.accountDeletionURL, token: refreshed, method: "GET", body: nil,
-                                       maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144)
-            if result.status == 401 { reportTerminalRejection(refreshed) }
-        }
+        let result = try await authorizedExchange(
+            url: Self.accountDeletionURL, method: "GET", body: nil,
+            maximumRequestBodyBytes: 0, maximumResponseBodyBytes: 262_144
+        )
         return AccountDeletionHTTPReply(status: result.status, body: result.body)
     }
 
@@ -1052,10 +1021,8 @@ public struct AgentsRead: Sendable {
         guard let email = NativeEmailAddress.normalized(email) else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        let body = try JSONEncoder().encode(["email": email])
-        return try await request(AliasSearchResponse.self, url: Self.aliasSearchURL, method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false,
-                                 maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096)
+        return try await postJSON(AliasSearchResponse.self, url: Self.aliasSearchURL, body: ["email": email],
+                                  maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096)
     }
 
     /// Whether `handle` could be this assistant's (desktop's handle editor
@@ -1094,7 +1061,7 @@ public struct AgentsRead: Sendable {
     /// One answer per requested identity, in request order. Version 2 carries
     /// directory revisions; older servers can be queried with a legacy request.
     public func aliasContacts(_ input: AliasContactsRequest) async throws -> AliasContactsResponse {
-        let body = try JSONEncoder().encode(input)
+        let body = try Self.jsonEncoder.encode(input)
         let wire = try await response(url: Self.aliasContactsURL, method: "POST", body: body,
                                       maximumRequestBodyBytes: 16_384, maximumResponseBodyBytes: 32_768,
                                       reportsAuthenticationFailure: false)
@@ -1160,13 +1127,9 @@ public struct AgentsRead: Sendable {
 
     private func aliasChange<T: Encodable>(_ input: T, url: URL,
                                            isCurrent: NativeDispatchGate = { true }) async throws -> AgentAliasAssignment {
-        let body: Data
-        do { body = try JSONEncoder().encode(input) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        return try await request(AgentAliasAssignment.self, url: url, method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false,
-                                 maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096,
-                                 isCurrent: isCurrent)
+        try await postJSON(AgentAliasAssignment.self, url: url, body: input,
+                           maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 4_096,
+                           isCurrent: isCurrent)
     }
 
     /// Retires one of the owner's assistants for good (desktop
@@ -1213,13 +1176,7 @@ public struct AgentsRead: Sendable {
 
     public func acceptCompanyInvitation(companyID: NativeID, requestID: NativeID,
                                         invitationID: NativeID) async throws -> CompanySnapshot {
-        let body: Data
-        do {
-            body = try JSONEncoder().encode(CompanyAcceptRequest(requestId: requestID,
-                                                                 invitationId: invitationID))
-        } catch {
-            throw CompanyAPIError.invalid
-        }
+        let body = try conversationBody(CompanyAcceptRequest(requestId: requestID, invitationId: invitationID))
         let data = try await companyData(url: try companyURL(companyID, suffix: "accept"),
                                          method: "POST", body: body)
         let snapshot = try CompanyWorkspaceWire.decodeSnapshotV11(data)
@@ -1228,12 +1185,7 @@ public struct AgentsRead: Sendable {
     }
 
     public func leaveCompany(companyID: NativeID, requestID: NativeID) async throws -> CompanyLeaveAcknowledgement {
-        let body: Data
-        do {
-            body = try JSONEncoder().encode(CompanyLeaveRequest(requestId: requestID))
-        } catch {
-            throw CompanyAPIError.invalid
-        }
+        let body = try conversationBody(CompanyLeaveRequest(requestId: requestID))
         let data = try await companyData(url: try companyURL(companyID, suffix: "leave"),
                                          method: "POST", body: body)
         let acknowledgement = try CompanyWorkspaceWire.decodeLeave(data)
@@ -1250,12 +1202,7 @@ public struct AgentsRead: Sendable {
         guard let name = CompanyName.normalized(displayName), name == displayName else {
             throw CompanyAPIError.invalid
         }
-        let body: Data
-        do {
-            body = try JSONEncoder().encode(CompanyCreateRequest(requestId: requestID, displayName: name))
-        } catch {
-            throw CompanyAPIError.invalid
-        }
+        let body = try conversationBody(CompanyCreateRequest(requestId: requestID, displayName: name))
         let data = try await companyData(url: Self.companiesURL, method: "POST", body: body)
         return try CompanyWorkspaceWire.decodeSnapshotV11(data)
     }
@@ -1459,8 +1406,7 @@ public struct AgentsRead: Sendable {
     }
 
     func conversationBody<T: Encodable>(_ value: T) throws -> Data {
-        do { return try JSONEncoder().encode(value) }
-        catch { throw CompanyAPIError.invalid }
+        try encodeBody(value, failure: CompanyAPIError.invalid)
     }
 
     /// An answer that is not the closed shape (an unknown key, a forged digest,
@@ -1486,15 +1432,11 @@ public struct AgentsRead: Sendable {
     /// Ensure: 200 is a bound v1 view, 202 the v1.1 asynchronous preparing view.
     public func ensureCompanyPrivateCos(companyID: NativeID,
                                         request: CompanyPrivateCosEnsureRequest) async throws -> CompanyPrivateCosView {
-        let body: Data
-        do { body = try JSONEncoder().encode(request) }
-        catch { throw CompanyAPIError.invalid }
+        let body = try conversationBody(request)
         let data = try await companyData(url: try companyURL(companyID, suffix: "private-cos"),
                                          method: "POST", body: body, wire: .v1_3,
                                          acceptedStatuses: [200, 202])
-        let view: CompanyPrivateCosView
-        do { view = try NativeAPI.decode(CompanyPrivateCosView.self, from: data) }
-        catch { throw CompanyAPIError.invalid }
+        let view = try decodeConversationAnswer(data) { try NativeAPI.decode(CompanyPrivateCosView.self, from: $0) }
         guard view.pair.companyPrincipal == companyID else { throw CompanyAPIError.invalid }
         return view
     }
@@ -1504,29 +1446,7 @@ public struct AgentsRead: Sendable {
     /// `GET /api/matrix/v1/companies/{companyId}/onboarding`: read-only S4 convergence status.
     /// Returns `nil` for non-fatal fallback on `404` or `503`.
     public func companyOnboardingStatus(companyID: NativeID) async throws -> CompanyOwnerDmOnboardingStatus? {
-        let url: URL
-        do { url = try companyURL(companyID, suffix: "onboarding") }
-        catch { throw CompanyAPIError.invalid }
-        guard isCompanyOnboardingPath(url.path) else { throw CompanyAPIError.invalid }
-        let reply: NativeDomainHTTPResponse
-        do {
-            reply = try await response(
-                url: url, method: "GET", body: nil,
-                acceptsAssistantNameRefusal: false,
-                maximumRequestBodyBytes: 0,
-                maximumResponseBodyBytes: CompanyOwnerDmOnboardingContract.maximumResponseBodyBytes,
-                acceptedStatuses: [200, 404, 503],
-                allowNonJSONStatuses: [404, 503]
-            )
-        } catch let failure as NativeDomainClientFailure {
-            throw CompanyAPIError(failure)
-        }
-        guard reply.status == 200 else { return nil }
-        let status: CompanyOwnerDmOnboardingStatus
-        do { status = try NativeAPI.decode(CompanyOwnerDmOnboardingStatus.self, from: reply.body) }
-        catch { throw CompanyAPIError.invalid }
-        guard status.companyId == companyID else { throw CompanyAPIError.invalid }
-        return status
+        try await companyOnboardingRequest(companyID: companyID, method: "GET", body: nil, maximumRequestBodyBytes: 0)
     }
 
     /// `POST /api/matrix/v1/companies/{companyId}/onboarding`: retries post-create onboarding ONLY
@@ -1534,21 +1454,25 @@ public struct AgentsRead: Sendable {
     /// Returns `nil` for non-fatal fallback on `404` or `503`.
     public func retryCompanyOnboarding(companyID: NativeID,
                                        requestID: NativeID) async throws -> CompanyOwnerDmOnboardingStatus? {
+        let body = try conversationBody(CompanyOwnerDmOnboardingRetryRequest(requestId: requestID))
+        return try await companyOnboardingRequest(
+            companyID: companyID, method: "POST", body: body,
+            maximumRequestBodyBytes: CompanyOwnerDmOnboardingContract.maximumRequestBodyBytes
+        )
+    }
+
+    private func companyOnboardingRequest(companyID: NativeID, method: String, body: Data?,
+                                          maximumRequestBodyBytes: Int) async throws -> CompanyOwnerDmOnboardingStatus? {
         let url: URL
-        let body: Data
-        do {
-            url = try companyURL(companyID, suffix: "onboarding")
-            body = try JSONEncoder().encode(CompanyOwnerDmOnboardingRetryRequest(requestId: requestID))
-        } catch {
-            throw CompanyAPIError.invalid
-        }
+        do { url = try companyURL(companyID, suffix: "onboarding") }
+        catch { throw CompanyAPIError.invalid }
         guard isCompanyOnboardingPath(url.path) else { throw CompanyAPIError.invalid }
         let reply: NativeDomainHTTPResponse
         do {
             reply = try await response(
-                url: url, method: "POST", body: body,
+                url: url, method: method, body: body,
                 acceptsAssistantNameRefusal: false,
-                maximumRequestBodyBytes: CompanyOwnerDmOnboardingContract.maximumRequestBodyBytes,
+                maximumRequestBodyBytes: maximumRequestBodyBytes,
                 maximumResponseBodyBytes: CompanyOwnerDmOnboardingContract.maximumResponseBodyBytes,
                 acceptedStatuses: [200, 404, 503],
                 allowNonJSONStatuses: [404, 503]
@@ -1557,9 +1481,9 @@ public struct AgentsRead: Sendable {
             throw CompanyAPIError(failure)
         }
         guard reply.status == 200 else { return nil }
-        let status: CompanyOwnerDmOnboardingStatus
-        do { status = try NativeAPI.decode(CompanyOwnerDmOnboardingStatus.self, from: reply.body) }
-        catch { throw CompanyAPIError.invalid }
+        let status = try decodeConversationAnswer(reply.body) {
+            try NativeAPI.decode(CompanyOwnerDmOnboardingStatus.self, from: $0)
+        }
         guard status.companyId == companyID else { throw CompanyAPIError.invalid }
         return status
     }
@@ -1611,13 +1535,8 @@ public struct AgentsRead: Sendable {
     /// its checkout closed or its account changed mid-authorization.
     public func createAgentPlaced(_ input: AgentCreateRequest,
                                   dispatchGate: NativeDispatchGate? = nil) async throws -> AgentCreateResponse {
-        let body: Data
-        do { body = try JSONEncoder().encode(input) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        let created = try await request(AgentCreateResponse.self, url: Self.agentsURL,
-                                        method: "POST", body: body,
-                                        acceptsAssistantNameRefusal: true,
-                                        dispatchGate: dispatchGate)
+        let created = try await postJSON(AgentCreateResponse.self, url: Self.agentsURL, body: input,
+                                         acceptsAssistantNameRefusal: true, dispatchGate: dispatchGate)
         let agent = created.agent
         guard !agent.isDefault, agent.status == .active, agent.matrixUser != nil
         else { throw NativeDomainClientFailure.invalidResponse }
@@ -1638,14 +1557,9 @@ public struct AgentsRead: Sendable {
     public func writeAgentDefinition(assistantID: NativeID,
                                      value: AgentDefinitionWrite,
                                      isCurrent: NativeDispatchGate = { true }) async throws -> AgentDefinitionSnapshot {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        let snapshot = try await request(AgentDefinitionSnapshot.self,
-                                         url: try agentDefinitionURL(assistantID),
-                                         method: "PUT", body: body,
-                                         acceptsAssistantNameRefusal: true,
-                                         isCurrent: isCurrent)
+        let snapshot = try await putJSON(AgentDefinitionSnapshot.self,
+                                         url: try agentDefinitionURL(assistantID), body: value,
+                                         acceptsAssistantNameRefusal: true, isCurrent: isCurrent)
         guard snapshot.assistant.id == assistantID, snapshot.definition != nil
         else { throw NativeDomainClientFailure.invalidResponse }
         return snapshot
@@ -1654,15 +1568,9 @@ public struct AgentsRead: Sendable {
     public func writeAgentAvatar(assistantID: NativeID,
                                  value: AgentAvatarWrite,
                                  isCurrent: NativeDispatchGate = { true }) async throws -> AgentDefinitionSnapshot {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        let snapshot = try await request(AgentDefinitionSnapshot.self,
-                                         url: try agentURL(assistantID, suffix: "avatar"),
-                                         method: "PUT", body: body,
-                                         acceptsAssistantNameRefusal: false,
-                                         maximumRequestBodyBytes: 2_800_000,
-                                         isCurrent: isCurrent)
+        let snapshot = try await putJSON(AgentDefinitionSnapshot.self,
+                                         url: try agentURL(assistantID, suffix: "avatar"), body: value,
+                                         maximumRequestBodyBytes: 2_800_000, isCurrent: isCurrent)
         guard snapshot.assistant.id == assistantID,
               snapshot.assistant.principal == value.targetPrincipal else {
             throw NativeDomainClientFailure.invalidResponse
@@ -1682,15 +1590,9 @@ public struct AgentsRead: Sendable {
     public func writeAgentPresentation(assistantID: NativeID,
                                        value: AgentPresentationWrite,
                                        isCurrent: NativeDispatchGate = { true }) async throws -> AgentPresentationSnapshot {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        let snapshot = try await request(AgentPresentationSnapshot.self,
-                                         url: try agentURL(assistantID, suffix: "presentation"),
-                                         method: "PUT", body: body,
-                                         acceptsAssistantNameRefusal: false,
-                                         maximumRequestBodyBytes: 4_096,
-                                         isCurrent: isCurrent)
+        let snapshot = try await putJSON(AgentPresentationSnapshot.self,
+                                         url: try agentURL(assistantID, suffix: "presentation"), body: value,
+                                         maximumRequestBodyBytes: 4_096, isCurrent: isCurrent)
         guard snapshot.assistantID == assistantID else {
             throw NativeDomainClientFailure.invalidResponse
         }
@@ -1836,9 +1738,7 @@ public struct AgentsRead: Sendable {
     private func putModelChoice<Snapshot: Decodable, Write: Encodable>(
         _ type: Snapshot.Type, url: URL, value: Write, isCurrent: NativeDispatchGate
     ) async throws -> Snapshot {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
+        let body = try encodeBody(value)
         let result = try await response(url: url, method: "PUT", body: body,
                                         maximumRequestBodyBytes: 262_144,
                                         maximumResponseBodyBytes: 262_144, acceptedStatuses: [200, 409],
@@ -1994,7 +1894,7 @@ public struct AgentsRead: Sendable {
     public func workSelection(
         agentPrincipal: NativeID, isCurrent: NativeDispatchGate = { true }
     ) async throws -> WorkModelSelectionSnapshot {
-        let request = try JSONEncoder().encode(WorkModelSelectionReadRequest(agentPrincipal: agentPrincipal))
+        let request = try Self.jsonEncoder.encode(WorkModelSelectionReadRequest(agentPrincipal: agentPrincipal))
         let answer = try await phoneDeviceServices(request: request, workSelectionEffort: true, isCurrent: isCurrent)
         return try decode(WorkModelSelectionSnapshot.self, data: answer)
     }
@@ -2002,7 +1902,7 @@ public struct AgentsRead: Sendable {
     public func workPlanEligibility(
         agentPrincipal: NativeID, isCurrent: NativeDispatchGate = { true }
     ) async throws -> WorkPlanEligibilitySnapshot {
-        let request = try JSONEncoder().encode(WorkPlanEligibilityReadRequest(agentPrincipal: agentPrincipal))
+        let request = try Self.jsonEncoder.encode(WorkPlanEligibilityReadRequest(agentPrincipal: agentPrincipal))
         let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
         return try decode(WorkPlanEligibilitySnapshot.self, data: answer)
     }
@@ -2011,7 +1911,7 @@ public struct AgentsRead: Sendable {
     public func workPlanMachines(
         plan: AccountPlan, isCurrent: NativeDispatchGate = { true }
     ) async throws -> [WorkPlanMachine] {
-        let request = try JSONEncoder().encode(WorkPlanMachinesReadRequest(provider: plan.rawValue))
+        let request = try Self.jsonEncoder.encode(WorkPlanMachinesReadRequest(provider: plan.rawValue))
         let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
         guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
             throw NativeDomainClientFailure.invalidResponse
@@ -2025,7 +1925,7 @@ public struct AgentsRead: Sendable {
     public func workPlanConsent(
         plan: AccountPlan, isCurrent: NativeDispatchGate = { true }
     ) async throws -> Bool {
-        let request = try JSONEncoder().encode(WorkPlanMachinesReadRequest(provider: plan.rawValue))
+        let request = try Self.jsonEncoder.encode(WorkPlanMachinesReadRequest(provider: plan.rawValue))
         let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
         guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
             throw NativeDomainClientFailure.invalidResponse
@@ -2039,7 +1939,7 @@ public struct AgentsRead: Sendable {
     public func revokeWorkPlanConsent(
         plan: AccountPlan, isCurrent: NativeDispatchGate = { true }
     ) async throws {
-        let request = try JSONEncoder().encode(WorkPlanConsentRevokeRequest(provider: plan.rawValue))
+        let request = try Self.jsonEncoder.encode(WorkPlanConsentRevokeRequest(provider: plan.rawValue))
         let answer = try await phoneDeviceServices(request: request, isCurrent: isCurrent)
         guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
             throw NativeDomainClientFailure.invalidResponse
@@ -2082,7 +1982,7 @@ public struct AgentsRead: Sendable {
     private func workAccountConsent(
         _ request: some Encodable, isCurrent: NativeDispatchGate
     ) async throws -> WorkAccountConsentRecord {
-        let answer = try await phoneDeviceServices(request: JSONEncoder().encode(request), isCurrent: isCurrent)
+        let answer = try await phoneDeviceServices(request: Self.jsonEncoder.encode(request), isCurrent: isCurrent)
         guard answer.count <= AccountConnectionsContract.maximumResponseBytes else {
             throw NativeDomainClientFailure.invalidResponse
         }
@@ -2098,7 +1998,7 @@ public struct AgentsRead: Sendable {
         guard (0...NativeAPI.maximumInteger).contains(expectedRevision) else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        let request = try JSONEncoder().encode(WorkModelSelectionWriteRequest(
+        let request = try Self.jsonEncoder.encode(WorkModelSelectionWriteRequest(
             agentPrincipal: agentPrincipal, expectedRevision: expectedRevision, selection: selection
         ))
         do {
@@ -2148,7 +2048,7 @@ public struct AgentsRead: Sendable {
     /// The owner's active Macs by name, from the account's device registry.
     public func workMacs(isCurrent: @escaping NativeDispatchGate = { true }) async throws -> [WorkMac] {
         let answer = try await phoneDeviceServices(isCurrent: isCurrent)
-        guard let directory = try? JSONDecoder().decode(WorkMacDirectory.self, from: answer) else {
+        guard let directory = try? Self.jsonDecoder.decode(WorkMacDirectory.self, from: answer) else {
             throw NativeDomainClientFailure.invalidResponse
         }
         return directory.macs
@@ -2159,7 +2059,7 @@ public struct AgentsRead: Sendable {
     public func workMacIsCompanyOnly(
         _ id: NativeID, isCurrent: @escaping NativeDispatchGate = { true }
     ) async throws -> Bool {
-        let request = try JSONEncoder().encode(WorkFloorReadRequest(deviceServiceId: id))
+        let request = try Self.jsonEncoder.encode(WorkFloorReadRequest(deviceServiceId: id))
         let fact = try decode(WorkFloorCompanyFact.self,
                               data: await phoneDeviceServices(request: request, isCurrent: isCurrent))
         guard fact.deviceServiceId == id else { throw NativeDomainClientFailure.invalidResponse }
@@ -2170,7 +2070,7 @@ public struct AgentsRead: Sendable {
     public func workSelectionPin(
         agentPrincipal: NativeID, isCurrent: @escaping NativeDispatchGate = { true }
     ) async throws -> NativeID? {
-        let request = try JSONEncoder().encode(WorkModelSelectionReadRequest(agentPrincipal: agentPrincipal))
+        let request = try Self.jsonEncoder.encode(WorkModelSelectionReadRequest(agentPrincipal: agentPrincipal))
         let answer = try await phoneDeviceServices(request: request, workSelectionDevice: true, isCurrent: isCurrent)
         return try decode(WorkSelectionPinSnapshot.self, data: answer).deviceServiceID
     }
@@ -2178,7 +2078,7 @@ public struct AgentsRead: Sendable {
     private func workPriorityCall(_ request: some Encodable,
                                   isCurrent: @escaping NativeDispatchGate) async throws -> NativeDomainHTTPResponse {
         do {
-            let answer = try await phoneDeviceServicesResponse(request: JSONEncoder().encode(request), rotation: true,
+            let answer = try await phoneDeviceServicesResponse(request: Self.jsonEncoder.encode(request), rotation: true,
                                                                isCurrent: isCurrent)
             guard isCurrent() else { throw WorkRelayPriorityFailure.cancelled }
             return answer
@@ -2216,7 +2116,7 @@ public struct AgentsRead: Sendable {
         connectionID: String, isCurrent: @MainActor () -> Bool = { true }
     ) async -> ChatGPTTrainingConfirmResult {
         guard ChatGPTTrainingStatus.isUUID(connectionID),
-              let body = try? JSONEncoder().encode(ChatGPTTrainingConfirmRequest(connectionID: connectionID)),
+              let body = try? Self.jsonEncoder.encode(ChatGPTTrainingConfirmRequest(connectionID: connectionID)),
               let answer = try? await trainingConfirmationCall(method: "POST", body: body, isCurrent: isCurrent)
         else { return .unavailable }
         if answer.status == 409 { return .stale }
@@ -2234,24 +2134,14 @@ public struct AgentsRead: Sendable {
     private func trainingConfirmationCall(method: String, body: Data?,
                                           isCurrent: @MainActor () -> Bool = { true }) async throws
         -> NativeDomainHTTPResponse {
-        try requireActiveTask()
-        let headers = [ChatGPTTraining.contractHeader: ChatGPTTraining.contract]
-        let token = try await authorize(reportsAuthenticationFailure: false)
-        try requireActiveTask()
-        let first = try await perform(url: ChatGPTTraining.url, token: token,
-                                      method: method, body: body,
-                                      maximumRequestBodyBytes: 1_024,
-                                      maximumResponseBodyBytes: ChatGPTTraining.maximumResponseBytes,
-                                      extraHeaders: headers, isCurrent: isCurrent)
-        try requireActiveTask()
-        guard first.status == 401 else { return first }
-        let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
-                                            reportsAuthenticationFailure: false)
-        try requireActiveTask()
-        return try await perform(url: ChatGPTTraining.url, token: refreshed, method: method, body: body,
-                                 maximumRequestBodyBytes: 1_024,
-                                 maximumResponseBodyBytes: ChatGPTTraining.maximumResponseBytes,
-                                 extraHeaders: headers, isCurrent: isCurrent)
+        try await authorizedExchange(
+            url: ChatGPTTraining.url, method: method, body: body,
+            maximumRequestBodyBytes: 1_024,
+            maximumResponseBodyBytes: ChatGPTTraining.maximumResponseBytes,
+            extraHeaders: [ChatGPTTraining.contractHeader: ChatGPTTraining.contract],
+            reportsAuthenticationFailure: false,
+            isCurrent: isCurrent
+        )
     }
 
     // MARK: Agent home (`atum.agent-home/2.5`)
@@ -2375,11 +2265,74 @@ public struct AgentsRead: Sendable {
         return try await read(WalletHistoryResponse.self, url: url)
     }
 
+    private func encodeBody<Body: Encodable>(
+        _ value: Body, failure: any Error = NativeDomainClientFailure.invalidRequest
+    ) throws -> Data {
+        do { return try Self.jsonEncoder.encode(value) }
+        catch { throw failure }
+    }
+
+    private func getJSON<T: Decodable>(_ type: T.Type, url: URL,
+                                       maximumResponseBodyBytes: Int = 262_144,
+                                       extraHeaders: [String: String] = [:],
+                                       dispatchGate: NativeDispatchGate? = nil,
+                                       isCurrent: NativeDispatchGate = { true }) async throws -> T {
+        try await requestWithHeaders(
+            type, url: url, method: "GET", body: nil,
+            acceptsAssistantNameRefusal: false,
+            maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: extraHeaders,
+            dispatchGate: dispatchGate, isCurrent: isCurrent
+        ).value
+    }
+
+    private func postJSON<Body: Encodable, T: Decodable>(
+        _ type: T.Type, url: URL, body value: Body,
+        acceptsAssistantNameRefusal: Bool = false,
+        maximumRequestBodyBytes: Int = 262_144,
+        maximumResponseBodyBytes: Int = 262_144,
+        extraHeaders: [String: String] = [:],
+        acceptedStatuses: Set<Int> = [200],
+        dispatchGate: NativeDispatchGate? = nil,
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> T {
+        let body = try encodeBody(value)
+        return try await requestWithHeaders(
+            type, url: url, method: "POST", body: body,
+            acceptsAssistantNameRefusal: acceptsAssistantNameRefusal,
+            maximumRequestBodyBytes: maximumRequestBodyBytes,
+            maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: extraHeaders,
+            acceptedStatuses: acceptedStatuses,
+            dispatchGate: dispatchGate, isCurrent: isCurrent
+        ).value
+    }
+
+    private func putJSON<Body: Encodable, T: Decodable>(
+        _ type: T.Type, url: URL, body value: Body,
+        acceptsAssistantNameRefusal: Bool = false,
+        maximumRequestBodyBytes: Int = 262_144,
+        maximumResponseBodyBytes: Int = 262_144,
+        extraHeaders: [String: String] = [:],
+        acceptedStatuses: Set<Int> = [200],
+        dispatchGate: NativeDispatchGate? = nil,
+        isCurrent: NativeDispatchGate = { true }
+    ) async throws -> T {
+        let body = try encodeBody(value)
+        return try await requestWithHeaders(
+            type, url: url, method: "PUT", body: body,
+            acceptsAssistantNameRefusal: acceptsAssistantNameRefusal,
+            maximumRequestBodyBytes: maximumRequestBodyBytes,
+            maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: extraHeaders,
+            acceptedStatuses: acceptedStatuses,
+            dispatchGate: dispatchGate, isCurrent: isCurrent
+        ).value
+    }
+
     private func read<T: Decodable>(_ type: T.Type, url: URL,
                                     maximumResponseBodyBytes: Int = 262_144) async throws -> T {
-        try await request(type, url: url, method: "GET", body: nil,
-                          acceptsAssistantNameRefusal: false,
-                          maximumResponseBodyBytes: maximumResponseBodyBytes)
+        try await getJSON(type, url: url, maximumResponseBodyBytes: maximumResponseBodyBytes)
     }
 
     private func agentHomeRead<T: Decodable>(_ type: T.Type, url: URL,
@@ -2399,9 +2352,7 @@ public struct AgentsRead: Sendable {
         method: String = "POST", acceptedStatuses: Set<Int> = [200],
         isCurrent: NativeDispatchGate = { true }
     ) async throws -> T {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
+        let body = try encodeBody(value)
         let result = try await requestWithHeaders(
             type, url: try agentHomeURL(agentPrincipal, suffix: suffix),
             method: method, body: body,
@@ -2474,53 +2425,38 @@ public struct AgentsRead: Sendable {
                           retriesUnauthenticated: Bool = true,
                           dispatchGate: NativeDispatchGate? = nil,
                           isCurrent: NativeDispatchGate = { true }) async throws -> NativeDomainHTTPResponse {
-        do { try Task.checkCancellation() }
-        catch { throw NativeDomainClientFailure.cancelled }
-        let firstToken = try await authorize(reportsAuthenticationFailure: reportsAuthenticationFailure,
-                                             isCurrent: isCurrent)
         try requireActiveTask()
-        let first = try await perform(url: url, token: firstToken, method: method, body: body,
-                                      companyWire: companyWire,
-                                      maximumRequestBodyBytes: maximumRequestBodyBytes,
-                                      maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                      extraHeaders: extraHeaders, allowNonJSONStatuses: allowNonJSONStatuses,
-                                      dispatchGate: dispatchGate, isCurrent: isCurrent)
-        try requireActiveTask()
-        if acceptedStatuses.contains(first.status) { return first }
-        if first.status == 422, acceptsAssistantNameRefusal {
-            throw NativeDomainClientFailure.assistantName(try assistantNameRefusal(first.body))
+        var rejected: MatrixBearerRejection?
+        for attempt in 0..<2 {
+            let token = try await authorize(rejecting: rejected,
+                                            reportsAuthenticationFailure: reportsAuthenticationFailure,
+                                            isCurrent: isCurrent)
+            try requireActiveTask()
+            let reply = try await perform(url: url, token: token, method: method, body: body,
+                                          companyWire: companyWire,
+                                          maximumRequestBodyBytes: maximumRequestBodyBytes,
+                                          maximumResponseBodyBytes: maximumResponseBodyBytes,
+                                          extraHeaders: extraHeaders, allowNonJSONStatuses: allowNonJSONStatuses,
+                                          dispatchGate: dispatchGate, isCurrent: isCurrent)
+            try requireActiveTask()
+            if acceptedStatuses.contains(reply.status) { return reply }
+            if reply.status == 422, acceptsAssistantNameRefusal {
+                throw NativeDomainClientFailure.assistantName(try assistantNameRefusal(reply.body))
+            }
+            let httpError = try httpFailure(reply, requiresClosedFields: companyWire != nil)
+            // A domain 401 is the only automatic retry. The coordinator enforces
+            // single-flight rotation and persists the replacement before exposure.
+            if attempt == 0, httpError.response.error == .unauthenticated, retriesUnauthenticated {
+                rejected = MatrixBearerRejection(accessToken: token)
+                continue
+            }
+            let failure = NativeDomainClientFailure.http(httpError)
+            if attempt == 1, reportsAuthenticationFailure, isCurrent(), httpError.response.error == .unauthenticated {
+                reportTerminalRejection(token, error: failure)
+            }
+            throw failure
         }
-        let firstFailure = try httpFailure(first, requiresClosedFields: companyWire != nil)
-        guard firstFailure.response.error == .unauthenticated, retriesUnauthenticated else {
-            throw NativeDomainClientFailure.http(firstFailure)
-        }
-
-        // A domain 401 is the only automatic retry. The coordinator enforces
-        // single-flight rotation and persists the replacement before exposure.
-        try requireActiveTask()
-        let refreshedToken = try await authorize(rejecting: MatrixBearerRejection(accessToken: firstToken),
-                                                 reportsAuthenticationFailure: reportsAuthenticationFailure,
-                                                 isCurrent: isCurrent)
-        try requireActiveTask()
-        let second = try await perform(url: url, token: refreshedToken, method: method, body: body,
-                                       companyWire: companyWire,
-                                       maximumRequestBodyBytes: maximumRequestBodyBytes,
-                                       maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                       extraHeaders: extraHeaders, allowNonJSONStatuses: allowNonJSONStatuses,
-                                       dispatchGate: dispatchGate, isCurrent: isCurrent)
-        try requireActiveTask()
-        if acceptedStatuses.contains(second.status) { return second }
-        if second.status == 422, acceptsAssistantNameRefusal {
-            throw NativeDomainClientFailure.assistantName(try assistantNameRefusal(second.body))
-        }
-        let failure = NativeDomainClientFailure.http(
-            try httpFailure(second, requiresClosedFields: companyWire != nil)
-        )
-        if reportsAuthenticationFailure, isCurrent(),
-           case let .http(http) = failure, http.response.error == .unauthenticated {
-            reportTerminalRejection(refreshedToken, error: failure)
-        }
-        throw failure
+        throw NativeDomainClientFailure.authenticationRefused
     }
 
     /// `POST` with the same single-flight 401 refresh as `request`, but
@@ -2530,28 +2466,104 @@ public struct AgentsRead: Sendable {
                                    maximumResponseBodyBytes: Int = 262_144,
                                    canSend: DeskSendCheck? = nil,
                                    dispatchGate: NativeDispatchGate? = nil) async throws -> NativeDomainHTTPResponse {
-        do { try Task.checkCancellation() }
-        catch { throw NativeDomainClientFailure.cancelled }
-        let firstToken = try await authorize()
-        try requireActiveTask()
-        let first = try await perform(url: url, token: firstToken, method: "POST", body: body,
-                                      maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                      extraHeaders: extraHeaders, canSend: canSend, dispatchGate: dispatchGate)
-        try requireActiveTask()
-        guard first.status == 401 else { return first }
+        try await authorizedExchange(
+            url: url, method: "POST", body: body,
+            maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: extraHeaders, canSend: canSend, dispatchGate: dispatchGate
+        )
+    }
 
-        // A domain 401 is the only automatic retry. The coordinator enforces
-        // single-flight rotation and persists the replacement before exposure.
-        let refreshedToken = try await authorize(rejecting: MatrixBearerRejection(accessToken: firstToken))
+    /// Unified authorized exchange delegating single-flight 401 refresh,
+    /// bearer validation, redirect refusal, and dispatch-gate enforcement to
+    /// `AtumHTTPTransport.sendAuthorized`.
+    private func authorizedExchange(
+        url: URL, method: String, body: Data?,
+        companyWire: CompanyWire? = nil,
+        maximumRequestBodyBytes: Int,
+        maximumResponseBodyBytes: Int,
+        extraHeaders: [String: String] = [:],
+        allowNonJSONStatuses: Set<Int> = [],
+        canSend: DeskSendCheck? = nil,
+        dispatchGate: NativeDispatchGate? = nil,
+        precheckBlockedGate: NativeDispatchGate? = nil,
+        postResponseBlockedGate: NativeDispatchGate? = nil,
+        transientStatuses: Set<Int> = [],
+        workspaceAdminRoute: CompanyWorkspaceAdminRoute? = nil,
+        reportsAuthenticationFailure: Bool = true,
+        shouldRetryUnauthorized: (@MainActor (NativeDomainHTTPResponse) -> Bool)? = nil,
+        isCurrent: @MainActor () -> Bool = { true }
+    ) async throws -> NativeDomainHTTPResponse {
         try requireActiveTask()
-        let second = try await perform(url: url, token: refreshedToken, method: "POST", body: body,
-                                       maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                       extraHeaders: extraHeaders, canSend: canSend, dispatchGate: dispatchGate)
-        try requireActiveTask()
-        if second.status == 401 {
-            reportTerminalRejection(refreshedToken)
+        if let precheckBlockedGate, !precheckBlockedGate() { throw NativeDispatchBlocked() }
+        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
+        let policy = makeHTTPPolicy(
+            url: url, maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: extraHeaders, allowNonJSONStatuses: allowNonJSONStatuses
+        )
+        do {
+            let reply = try await AtumHTTPTransport.sendAuthorized(
+                policy: policy,
+                isCurrent: isCurrent,
+                authorize: { [self] rejected in
+                    if let precheckBlockedGate, rejected != nil, !precheckBlockedGate() {
+                        throw NativeDispatchBlocked()
+                    }
+                    return try await self.authorize(
+                        rejecting: rejected,
+                        reportsAuthenticationFailure: reportsAuthenticationFailure,
+                        isCurrent: { true }
+                    )
+                },
+                beforeSend: {
+                    guard !Task.isCancelled, canSend?() != false else {
+                        throw NativeDomainClientFailure.cancelled
+                    }
+                    if let precheckBlockedGate, !precheckBlockedGate() {
+                        throw NativeDispatchBlocked()
+                    }
+                    guard isCurrent() else {
+                        throw NativeDomainClientFailure.cancelled
+                    }
+                    if let dispatchGate, !dispatchGate() {
+                        throw NativeDispatchBlocked()
+                    }
+                },
+                shouldRetryUnauthorized: { response in
+                    if let postResponseBlockedGate, !postResponseBlockedGate() {
+                        return false
+                    }
+                    if transientStatuses.contains(response.status) {
+                        return false
+                    }
+                    return shouldRetryUnauthorized?(response) ?? (response.status == 401)
+                },
+                onRepeatedUnauthorized: { [self] token in
+                    if reportsAuthenticationFailure, isCurrent() {
+                        self.reportTerminalRejection(token)
+                    }
+                },
+                buildRequest: { token in
+                    try self.buildValidatedRequest(
+                        url: url, token: token, method: method, body: body,
+                        companyWire: companyWire,
+                        maximumRequestBodyBytes: maximumRequestBodyBytes,
+                        maximumResponseBodyBytes: maximumResponseBodyBytes,
+                        extraHeaders: extraHeaders,
+                        workspaceAdminRoute: workspaceAdminRoute
+                    )
+                }
+            )
+            try requireActiveTask()
+            if let postResponseBlockedGate, !postResponseBlockedGate() {
+                throw NativeDispatchBlocked()
+            }
+            if transientStatuses.contains(reply.status) {
+                throw NativeDomainClientFailure.transportUnavailable
+            }
+            return reply
+        } catch {
+            throw mapDomainTransportError(error)
         }
-        return second
     }
 
     func authorize(rejecting rejected: MatrixBearerRejection? = nil, reportsAuthenticationFailure: Bool = true,
@@ -2621,7 +2633,7 @@ public struct AgentsRead: Sendable {
                                                            isCurrent: isCurrent)
         guard result.status == 200 || (result.status == 201 && id == nil && request != nil) else {
             // A proxy's non-JSON 5xx page is an outage, not a refusal.
-            guard let failure = try? JSONDecoder().decode(PhoneRegistryError.self, from: result.body) else {
+            guard let failure = try? Self.jsonDecoder.decode(PhoneRegistryError.self, from: result.body) else {
                 throw result.status >= 500 ? NativeDomainClientFailure.transportUnavailable
                     : NativeDomainClientFailure.invalidResponse
             }
@@ -2644,32 +2656,21 @@ public struct AgentsRead: Sendable {
         var headers = method == "GET" && !controllerKeys ? [PhoneRegistryContract.versionHeader: listVersion] : [:]
         if workSelectionEffort { headers[WorkModelSelectionSnapshot.effortHeader] = "1" }
         if workSelectionDevice { headers[WorkSelectionPinSnapshot.deviceHeader] = "1" }
-        let token: String
+        let body = method == "GET" ? nil : (request ?? Data())
         if rotation {
-            token = try await authorize(isCurrent: isCurrent)
-        } else {
-            guard let stored = storedAuthorization() else { throw NativeDomainClientFailure.authenticationRefused }
-            token = stored
-        }
-        try requireActiveTask()
-        var result = try await perform(url: url, token: token, method: method,
-            body: method == "GET" ? nil : (request ?? Data()),
-            maximumRequestBodyBytes: 32_768, maximumResponseBodyBytes: 1_000_000,
-            extraHeaders: headers, isCurrent: isCurrent)
-        // Without rotation a 401 is final: no refresh, no replay, no report.
-        if result.status == 401, !rotation { throw NativeDomainClientFailure.authenticationRefused }
-        if result.status == 401 {
-            try requireActiveTask()
-            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token), isCurrent: isCurrent)
-            try requireActiveTask()
-            result = try await perform(url: url, token: refreshed, method: method,
-                body: method == "GET" ? nil : (request ?? Data()),
+            return try await authorizedExchange(
+                url: url, method: method, body: body,
                 maximumRequestBodyBytes: 32_768, maximumResponseBodyBytes: 1_000_000,
-                extraHeaders: headers, isCurrent: isCurrent)
-            if result.status == 401, isCurrent() {
-                reportTerminalRejection(refreshed)
-            }
+                extraHeaders: headers, isCurrent: isCurrent
+            )
         }
+        guard let token = storedAuthorization() else { throw NativeDomainClientFailure.authenticationRefused }
+        try requireActiveTask()
+        let result = try await perform(url: url, token: token, method: method, body: body,
+                                       maximumRequestBodyBytes: 32_768, maximumResponseBodyBytes: 1_000_000,
+                                       extraHeaders: headers, isCurrent: isCurrent)
+        // Without rotation a 401 is final: no refresh, no replay, no report.
+        if result.status == 401 { throw NativeDomainClientFailure.authenticationRefused }
         try requireActiveTask()
         return result
     }
@@ -2683,41 +2684,14 @@ public struct AgentsRead: Sendable {
         maximumResponseBodyBytes: Int = 262_144,
         dispatchGate: @escaping NativeDispatchGate = { true }
     ) async throws -> (status: Int, headers: [String: String], body: Data) {
-        do { try Task.checkCancellation() }
-        catch { throw NativeDomainClientFailure.cancelled }
-        guard dispatchGate() else { throw NativeDispatchBlocked() }
-        let headers = [MobileWorkContract.workPhoneHeader: MobileWorkContract.workPhoneHeaderValue]
-        let firstToken = try await authorize(isCurrent: dispatchGate)
-        try requireActiveTask()
-        let first = try await perform(
-            url: url, token: firstToken, method: method, body: body,
+        let result = try await authorizedExchange(
+            url: url, method: method, body: body,
             maximumRequestBodyBytes: maximumRequestBodyBytes,
             maximumResponseBodyBytes: maximumResponseBodyBytes,
-            extraHeaders: headers,
-            dispatchGate: dispatchGate, isCurrent: dispatchGate
+            extraHeaders: [MobileWorkContract.workPhoneHeader: MobileWorkContract.workPhoneHeaderValue],
+            dispatchGate: dispatchGate, precheckBlockedGate: dispatchGate, isCurrent: dispatchGate
         )
-        try requireActiveTask()
-        if first.status != 401 {
-            return (first.status, first.headers, first.body)
-        }
-        guard dispatchGate() else { throw NativeDispatchBlocked() }
-        let refreshedToken = try await authorize(
-            rejecting: MatrixBearerRejection(accessToken: firstToken),
-            isCurrent: dispatchGate
-        )
-        try requireActiveTask()
-        let second = try await perform(
-            url: url, token: refreshedToken, method: method, body: body,
-            maximumRequestBodyBytes: maximumRequestBodyBytes,
-            maximumResponseBodyBytes: maximumResponseBodyBytes,
-            extraHeaders: headers,
-            dispatchGate: dispatchGate, isCurrent: dispatchGate
-        )
-        try requireActiveTask()
-        if second.status == 401, dispatchGate() {
-            reportTerminalRejection(refreshedToken)
-        }
-        return (second.status, second.headers, second.body)
+        return (result.status, result.headers, result.body)
     }
 
     /// Fixed-origin, no-redirect, single-flight-401-refresh transport for
@@ -2745,40 +2719,13 @@ public struct AgentsRead: Sendable {
             method = "POST"
             maxRequestBytes = 4_096
         }
-        try requireActiveTask()
-        guard dispatchGate() else { throw NativeDispatchBlocked() }
-        let nonJSONStatuses = Set([400, 401, 403, 404, 409, 429]).union(500...599)
-        let firstToken = try await authorize(isCurrent: dispatchGate)
-        try requireActiveTask()
-        let first = try await perform(
-            url: url, token: firstToken, method: method, body: body,
-            maximumRequestBodyBytes: maxRequestBytes,
-            maximumResponseBodyBytes: 262_144,
-            allowNonJSONStatuses: nonJSONStatuses,
-            dispatchGate: dispatchGate, isCurrent: dispatchGate
+        let result = try await authorizedExchange(
+            url: url, method: method, body: body,
+            maximumRequestBodyBytes: maxRequestBytes, maximumResponseBodyBytes: 262_144,
+            allowNonJSONStatuses: Set([400, 401, 403, 404, 409, 429]).union(500...599),
+            dispatchGate: dispatchGate, precheckBlockedGate: dispatchGate, isCurrent: dispatchGate
         )
-        try requireActiveTask()
-        if first.status != 401 {
-            return (first.status, first.headers, first.body)
-        }
-        guard dispatchGate() else { throw NativeDispatchBlocked() }
-        let refreshedToken = try await authorize(
-            rejecting: MatrixBearerRejection(accessToken: firstToken),
-            isCurrent: dispatchGate
-        )
-        try requireActiveTask()
-        let second = try await perform(
-            url: url, token: refreshedToken, method: method, body: body,
-            maximumRequestBodyBytes: maxRequestBytes,
-            maximumResponseBodyBytes: 262_144,
-            allowNonJSONStatuses: nonJSONStatuses,
-            dispatchGate: dispatchGate, isCurrent: dispatchGate
-        )
-        try requireActiveTask()
-        if second.status == 401, dispatchGate() {
-            reportTerminalRejection(refreshedToken)
-        }
-        return (second.status, second.headers, second.body)
+        return (result.status, result.headers, result.body)
     }
 
     /// Owner-authenticated transport for `atum.chat-memory/1` (`GET`/`PUT /api/matrix/v1/chat-memory`).
@@ -2790,42 +2737,52 @@ public struct AgentsRead: Sendable {
         guard ["GET", "PUT"].contains(method), url.path == Self.chatMemoryURL.path else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-        let nonJSONStatuses = Set([401]).union(500...599)
-        let firstToken = try await authorize(isCurrent: isCurrent)
-        try requireActiveTask()
-        let first = try await perform(url: url, token: firstToken, method: method, body: body,
-                                      maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 1_048_576,
-                                      allowNonJSONStatuses: nonJSONStatuses,
-                                      dispatchGate: isCurrent, isCurrent: isCurrent)
-        try requireActiveTask()
-        guard first.status == 401 else {
-            return (first.status, first.headers, first.body)
-        }
-        let refreshedToken = try await authorize(rejecting: MatrixBearerRejection(accessToken: firstToken),
-                                                 isCurrent: isCurrent)
-        try requireActiveTask()
-        let second = try await perform(url: url, token: refreshedToken, method: method, body: body,
-                                       maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 1_048_576,
-                                       allowNonJSONStatuses: nonJSONStatuses,
-                                       dispatchGate: isCurrent, isCurrent: isCurrent)
-        try requireActiveTask()
-        if second.status == 401, isCurrent() {
-            reportTerminalRejection(refreshedToken)
-        }
-        return (second.status, second.headers, second.body)
+        let result = try await authorizedExchange(
+            url: url, method: method, body: body,
+            maximumRequestBodyBytes: 4_096, maximumResponseBodyBytes: 1_048_576,
+            allowNonJSONStatuses: Set([401]).union(500...599),
+            dispatchGate: isCurrent, isCurrent: isCurrent
+        )
+        return (result.status, result.headers, result.body)
     }
 
-    private func perform(url: URL, token: String, method: String,
-                         body: Data?, companyWire: CompanyWire? = nil, maximumRequestBodyBytes: Int,
-                         maximumResponseBodyBytes: Int,
-                         extraHeaders: [String: String] = [:],
-                         allowNonJSONStatuses: Set<Int> = [],
-                         canSend: DeskSendCheck? = nil,
-                         dispatchGate: NativeDispatchGate? = nil,
-                         workspaceAdminRoute: CompanyWorkspaceAdminRoute? = nil,
-                         isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
+    private func makeHTTPPolicy(
+        url: URL, maximumResponseBodyBytes: Int,
+        extraHeaders: [String: String], allowNonJSONStatuses: Set<Int>
+    ) -> AtumHTTPRequestPolicy {
+        let timeout: TimeInterval = url.path == CloudScheduleStop.path ? 40 : 15
+        let isMarketplaceRequest = extraHeaders[CompanyStoreContract.headerName] == CompanyStoreContract.headerValue
+        let isBoardRequest = extraHeaders[CompanyBoardContract.headerName] == CompanyBoardContract.headerValue
+        let onResponseHeaders: (@Sendable (Int, [String: String]) throws -> Void)?
+        if isMarketplaceRequest || isBoardRequest {
+            onResponseHeaders = { @Sendable status, _ in
+                // An interrupted error body must never turn an explicit access denial
+                // into a transport outage that would keep a cached Marketplace or Board visible.
+                if status == 403 || status == 404 {
+                    if isMarketplaceRequest { throw CompanyMarketplaceRefused() }
+                    if isBoardRequest { throw CompanyBoardRefused(accessDenied: true) }
+                }
+            }
+        } else {
+            onResponseHeaders = nil
+        }
+        return AtumHTTPRequestPolicy(
+            requestTimeout: timeout, resourceTimeout: max(30, timeout),
+            maximumBodyBytes: maximumResponseBodyBytes, expectedMediaType: "application/json",
+            allowNonJSONStatuses: allowNonJSONStatuses, refuseNonServerTrustChallenge: true,
+            protocolClasses: protocolClasses,
+            onResponseHeaders: onResponseHeaders
+        )
+    }
+
+    private func buildValidatedRequest(
+        url: URL, token: String, method: String,
+        body: Data?, companyWire: CompanyWire? = nil,
+        maximumRequestBodyBytes: Int,
+        maximumResponseBodyBytes: Int,
+        extraHeaders: [String: String] = [:],
+        workspaceAdminRoute: CompanyWorkspaceAdminRoute? = nil
+    ) throws -> URLRequest {
         guard isApprovedURL(url), isBearerToken(token), ["DELETE", "GET", "PATCH", "POST", "PUT"].contains(method),
               method != "PATCH" || isPersonalContactItemPath(url.path) || isCompanyMemberDescriptionPath(url.path),
               url.path != Self.personalContactsURL.path || ["GET", "POST"].contains(method),
@@ -2982,30 +2939,27 @@ public struct AgentsRead: Sendable {
         if let companyWire { request.setValue(companyWire.rawValue, forHTTPHeaderField: CompanyWire.headerName) }
         request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let timeout: TimeInterval = url.path == CloudScheduleStop.path ? 40 : 15
-        let isMarketplaceRequest = request.value(forHTTPHeaderField: CompanyStoreContract.headerName)
-            == CompanyStoreContract.headerValue
-        let isBoardRequest = request.value(forHTTPHeaderField: CompanyBoardContract.headerName)
-            == CompanyBoardContract.headerValue
-        let onResponseHeaders: (@Sendable (Int, [String: String]) throws -> Void)?
-        if isMarketplaceRequest || isBoardRequest {
-            onResponseHeaders = { @Sendable status, _ in
-                // An interrupted error body must never turn an explicit access denial
-                // into a transport outage that would keep a cached Marketplace or Board visible.
-                if status == 403 || status == 404 {
-                    if isMarketplaceRequest { throw CompanyMarketplaceRefused() }
-                    if isBoardRequest { throw CompanyBoardRefused(accessDenied: true) }
-                }
-            }
-        } else {
-            onResponseHeaders = nil
-        }
-        let policy = AtumHTTPRequestPolicy(
-            requestTimeout: timeout, resourceTimeout: max(30, timeout),
-            maximumBodyBytes: maximumResponseBodyBytes, expectedMediaType: "application/json",
-            allowNonJSONStatuses: allowNonJSONStatuses, refuseNonServerTrustChallenge: true,
-            protocolClasses: protocolClasses,
-            onResponseHeaders: onResponseHeaders
+        return request
+    }
+
+    private func perform(url: URL, token: String, method: String,
+                         body: Data?, companyWire: CompanyWire? = nil, maximumRequestBodyBytes: Int,
+                         maximumResponseBodyBytes: Int,
+                         extraHeaders: [String: String] = [:],
+                         allowNonJSONStatuses: Set<Int> = [],
+                         canSend: DeskSendCheck? = nil,
+                         dispatchGate: NativeDispatchGate? = nil,
+                         workspaceAdminRoute: CompanyWorkspaceAdminRoute? = nil,
+                         isCurrent: @MainActor () -> Bool = { true }) async throws -> NativeDomainHTTPResponse {
+        let request = try buildValidatedRequest(
+            url: url, token: token, method: method, body: body, companyWire: companyWire,
+            maximumRequestBodyBytes: maximumRequestBodyBytes,
+            maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: extraHeaders, workspaceAdminRoute: workspaceAdminRoute
+        )
+        let policy = makeHTTPPolicy(
+            url: url, maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: extraHeaders, allowNonJSONStatuses: allowNonJSONStatuses
         )
         do {
             return try await AtumHTTPTransport.send(request, policy: policy, beforeSend: {
@@ -3036,25 +2990,14 @@ public struct AgentsRead: Sendable {
         let headers = proposal ? [GoogleProposalsContract.contractHeader: GoogleProposalsContract.contractVersion] : [:]
         let requestLimit = proposal ? GoogleProposalsContract.maximumRequestBodyBytes : GoogleConnectionContract.maximumRequestBodyBytes
         let responseLimit = proposal ? GoogleProposalsContract.maximumResponseBytes : GoogleConnectionContract.maximumResponseBytes
-        var rejection: MatrixBearerRejection?
-        while true {
-            try requireActiveTask()
-            guard isCurrent() else { throw NativeDispatchBlocked() }
-            let token = try await authorize(rejecting: rejection, isCurrent: isCurrent)
-            try requireActiveTask()
-            let result = try await perform(url: url, token: token, method: method, body: body,
-                                           maximumRequestBodyBytes: requestLimit, maximumResponseBodyBytes: responseLimit,
-                                           extraHeaders: headers, allowNonJSONStatuses: Set([401, 403, 404, 409]).union(500...599),
-                                           isCurrent: isCurrent)
-            try requireActiveTask()
-            guard isCurrent() else { throw NativeDispatchBlocked() }
-            if result.status != 401 { return (result.status, result.body) }
-            if rejection != nil {
-                reportTerminalRejection(token)
-                return (result.status, result.body)
-            }
-            rejection = MatrixBearerRejection(accessToken: token)
-        }
+        let result = try await authorizedExchange(
+            url: url, method: method, body: body,
+            maximumRequestBodyBytes: requestLimit, maximumResponseBodyBytes: responseLimit,
+            extraHeaders: headers,
+            allowNonJSONStatuses: Set([401, 403, 404, 409]).union(500...599),
+            precheckBlockedGate: isCurrent, postResponseBlockedGate: isCurrent, isCurrent: isCurrent
+        )
+        return (result.status, result.body)
     }
 
     /// Internal (not private) so `NativeDomainClient+PersonalContacts.swift` reuses
@@ -3072,27 +3015,12 @@ public struct AgentsRead: Sendable {
         } else {
             url = Self.personalContactsURL
         }
-        try requireActiveTask()
-        let token = try await authorize(isCurrent: isCurrent)
-        try requireActiveTask()
-        var result = try await perform(url: url, token: token, method: method, body: body,
-                                       maximumRequestBodyBytes: PersonalContactsContract.maximumRequestBodyBytes,
-                                       maximumResponseBodyBytes: PersonalContactsContract.maximumResponseBodyBytes,
-                                       isCurrent: isCurrent)
-        try requireActiveTask()
-        if result.status == 401 {
-            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
-                                                isCurrent: isCurrent)
-            try requireActiveTask()
-            result = try await perform(url: url, token: refreshed, method: method, body: body,
-                                       maximumRequestBodyBytes: PersonalContactsContract.maximumRequestBodyBytes,
-                                       maximumResponseBodyBytes: PersonalContactsContract.maximumResponseBodyBytes,
-                                       isCurrent: isCurrent)
-            try requireActiveTask()
-            if result.status == 401, isCurrent() {
-                reportTerminalRejection(refreshed)
-            }
-        }
+        let result = try await authorizedExchange(
+            url: url, method: method, body: body,
+            maximumRequestBodyBytes: PersonalContactsContract.maximumRequestBodyBytes,
+            maximumResponseBodyBytes: PersonalContactsContract.maximumResponseBodyBytes,
+            isCurrent: isCurrent
+        )
         return (result.status, result.headers, result.body)
     }
 
@@ -3111,31 +3039,13 @@ public struct AgentsRead: Sendable {
               admitsAgentReachabilityMethod(path: url.path, method: method, body: body) else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-        let nonJSONStatuses = Set([401, 403, 404]).union(500...599)
-        let token = try await authorize(isCurrent: isCurrent)
-        try requireActiveTask()
-        var result = try await perform(url: url, token: token, method: method, body: body,
-                                       maximumRequestBodyBytes: maximumRequestBodyBytes,
-                                       maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
-                                       allowNonJSONStatuses: nonJSONStatuses,
-                                       dispatchGate: isCurrent, isCurrent: isCurrent)
-        try requireActiveTask()
-        if result.status == 401 {
-            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
-                                                isCurrent: isCurrent)
-            try requireActiveTask()
-            result = try await perform(url: url, token: refreshed, method: method, body: body,
-                                       maximumRequestBodyBytes: maximumRequestBodyBytes,
-                                       maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
-                                       allowNonJSONStatuses: nonJSONStatuses,
-                                       dispatchGate: isCurrent, isCurrent: isCurrent)
-            try requireActiveTask()
-            if result.status == 401, isCurrent() {
-                reportTerminalRejection(refreshed)
-            }
-        }
+        let result = try await authorizedExchange(
+            url: url, method: method, body: body,
+            maximumRequestBodyBytes: maximumRequestBodyBytes,
+            maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
+            allowNonJSONStatuses: Set([401, 403, 404]).union(500...599),
+            dispatchGate: isCurrent, isCurrent: isCurrent
+        )
         return (result.status, result.headers, result.body)
     }
 
@@ -3150,32 +3060,13 @@ public struct AgentsRead: Sendable {
         guard admitsPublicAgentStartRequest(url: url, method: "POST", body: body) else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-        let nonJSONStatuses = Set([401, 403, 404, 429]).union(500...599)
-        let token = try await authorize(isCurrent: isCurrent)
-        try requireActiveTask()
-        var result = try await perform(url: url, token: token, method: "POST", body: body,
-                                       maximumRequestBodyBytes: AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes,
-                                       maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
-                                       allowNonJSONStatuses: nonJSONStatuses,
-                                       dispatchGate: isCurrent, isCurrent: isCurrent)
-        try requireActiveTask()
-        if result.status == 401 {
-            guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
-                                                isCurrent: isCurrent)
-            try requireActiveTask()
-            result = try await perform(url: url, token: refreshed, method: "POST", body: body,
-                                       maximumRequestBodyBytes: AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes,
-                                       maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
-                                       allowNonJSONStatuses: nonJSONStatuses,
-                                       dispatchGate: isCurrent, isCurrent: isCurrent)
-            try requireActiveTask()
-            if result.status == 401, isCurrent() {
-                reportTerminalRejection(refreshed)
-            }
-        }
+        let result = try await authorizedExchange(
+            url: url, method: "POST", body: body,
+            maximumRequestBodyBytes: AssistantReachabilityContract.maximumPublicAgentStartRequestBodyBytes,
+            maximumResponseBodyBytes: AssistantReachabilityContract.maximumResponseBodyBytes,
+            allowNonJSONStatuses: Set([401, 403, 404, 429]).union(500...599),
+            dispatchGate: isCurrent, isCurrent: isCurrent
+        )
         return (result.status, result.headers, result.body)
     }
 
@@ -3209,28 +3100,12 @@ public struct AgentsRead: Sendable {
             }
             url = candidate
         }
-        let maxRequestBytes = method == "GET" ? 0 : CompanyPeopleRolesContract.maximumRequestBodyBytes
-        try requireActiveTask()
-        let token = try await authorize(isCurrent: isCurrent)
-        try requireActiveTask()
-        var result = try await perform(url: url, token: token, method: method, body: body,
-                                       maximumRequestBodyBytes: maxRequestBytes,
-                                       maximumResponseBodyBytes: CompanyPeopleRolesContract.maximumResponseBodyBytes,
-                                       isCurrent: isCurrent)
-        try requireActiveTask()
-        if result.status == 401 {
-            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
-                                                isCurrent: isCurrent)
-            try requireActiveTask()
-            result = try await perform(url: url, token: refreshed, method: method, body: body,
-                                       maximumRequestBodyBytes: maxRequestBytes,
-                                       maximumResponseBodyBytes: CompanyPeopleRolesContract.maximumResponseBodyBytes,
-                                       isCurrent: isCurrent)
-            try requireActiveTask()
-            if result.status == 401, isCurrent() {
-                reportTerminalRejection(refreshed)
-            }
-        }
+        let result = try await authorizedExchange(
+            url: url, method: method, body: body,
+            maximumRequestBodyBytes: method == "GET" ? 0 : CompanyPeopleRolesContract.maximumRequestBodyBytes,
+            maximumResponseBodyBytes: CompanyPeopleRolesContract.maximumResponseBodyBytes,
+            isCurrent: isCurrent
+        )
         return (result.status, result.headers, result.body)
     }
 
@@ -3281,32 +3156,13 @@ public struct AgentsRead: Sendable {
             maxRequestBytes = 0
         }
 
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDispatchBlocked() }
-        let token = try await authorize(isCurrent: isCurrent)
-        try requireActiveTask()
-        var result = try await perform(url: url, token: token, method: method, body: body,
-                                       maximumRequestBodyBytes: maxRequestBytes,
-                                       maximumResponseBodyBytes: CompanyBotProfileContract.maximumResponseBodyBytes,
-                                       allowNonJSONStatuses: [401, 403, 404],
-                                       dispatchGate: isCurrent,
-                                       isCurrent: isCurrent)
-        try requireActiveTask()
-        if result.status == 401 {
-            let refreshed = try await authorize(rejecting: MatrixBearerRejection(accessToken: token),
-                                                isCurrent: isCurrent)
-            try requireActiveTask()
-            result = try await perform(url: url, token: refreshed, method: method, body: body,
-                                       maximumRequestBodyBytes: maxRequestBytes,
-                                       maximumResponseBodyBytes: CompanyBotProfileContract.maximumResponseBodyBytes,
-                                       allowNonJSONStatuses: [401, 403, 404],
-                                       dispatchGate: isCurrent,
-                                       isCurrent: isCurrent)
-            try requireActiveTask()
-            if result.status == 401, isCurrent() {
-                reportTerminalRejection(refreshed)
-            }
-        }
+        let result = try await authorizedExchange(
+            url: url, method: method, body: body,
+            maximumRequestBodyBytes: maxRequestBytes,
+            maximumResponseBodyBytes: CompanyBotProfileContract.maximumResponseBodyBytes,
+            allowNonJSONStatuses: [401, 403, 404],
+            dispatchGate: isCurrent, precheckBlockedGate: isCurrent, isCurrent: isCurrent
+        )
         return (result.status, result.headers, result.body)
     }
 
@@ -3342,25 +3198,14 @@ public struct AgentsRead: Sendable {
         guard let url = try? companyURL(companyID, suffix: "theme"), isCompanyThemePath(url.path) else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDispatchBlocked() }
-        var token = try await authorize(isCurrent: isCurrent)
-        for attempt in 0..<2 {
-            try requireActiveTask()
-            let result = try await perform(url: url, token: token, method: method, body: body,
-                                           maximumRequestBodyBytes: maximumRequestBodyBytes,
-                                           maximumResponseBodyBytes: CompanyWorkspaceThemeContract.maximumResponseBodyBytes,
-                                           allowNonJSONStatuses: allowNonJSONStatuses,
-                                           dispatchGate: isCurrent, isCurrent: isCurrent)
-            try requireActiveTask()
-            guard result.status == 401 else { return (result.status, result.headers, result.body) }
-            if attempt == 1 {
-                if isCurrent() { reportTerminalRejection(token) }
-                return (result.status, result.headers, result.body)
-            }
-            token = try await authorize(rejecting: MatrixBearerRejection(accessToken: token), isCurrent: isCurrent)
-        }
-        throw NativeDomainClientFailure.invalidResponse
+        let result = try await authorizedExchange(
+            url: url, method: method, body: body,
+            maximumRequestBodyBytes: maximumRequestBodyBytes,
+            maximumResponseBodyBytes: CompanyWorkspaceThemeContract.maximumResponseBodyBytes,
+            allowNonJSONStatuses: allowNonJSONStatuses,
+            dispatchGate: isCurrent, precheckBlockedGate: isCurrent, isCurrent: isCurrent
+        )
+        return (result.status, result.headers, result.body)
     }
 
     /// Workspace settings: `GET /administration` and `POST /policy` under
@@ -3378,28 +3223,15 @@ public struct AgentsRead: Sendable {
               (route.method == "GET") == (body == nil),
               body.map({ !$0.isEmpty && $0.count <= CompanyWorkspaceAdminContract.maximumRequestBodyBytes }) ?? true
         else { throw NativeDomainClientFailure.invalidRequest }
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDispatchBlocked() }
-        var token = try await authorize(isCurrent: isCurrent)
-        for attempt in 0..<2 {
-            try requireActiveTask()
-            let result = try await perform(url: url, token: token, method: route.method, body: body,
-                                           companyWire: route.wire,
-                                           maximumRequestBodyBytes: body == nil ? 0
-                                               : CompanyWorkspaceAdminContract.maximumRequestBodyBytes,
-                                           maximumResponseBodyBytes: route.maximumResponseBodyBytes,
-                                           allowNonJSONStatuses: [401, 403, 404, 409],
-                                           dispatchGate: isCurrent, workspaceAdminRoute: route,
-                                           isCurrent: isCurrent)
-            try requireActiveTask()
-            guard result.status == 401 else { return (result.status, result.headers, result.body) }
-            if attempt == 1 {
-                if isCurrent() { reportTerminalRejection(token) }
-                return (result.status, result.headers, result.body)
-            }
-            token = try await authorize(rejecting: MatrixBearerRejection(accessToken: token), isCurrent: isCurrent)
-        }
-        throw NativeDomainClientFailure.invalidResponse
+        let result = try await authorizedExchange(
+            url: url, method: route.method, body: body, companyWire: route.wire,
+            maximumRequestBodyBytes: body == nil ? 0 : CompanyWorkspaceAdminContract.maximumRequestBodyBytes,
+            maximumResponseBodyBytes: route.maximumResponseBodyBytes,
+            allowNonJSONStatuses: [401, 403, 404, 409],
+            dispatchGate: isCurrent, precheckBlockedGate: isCurrent,
+            workspaceAdminRoute: route, isCurrent: isCurrent
+        )
+        return (result.status, result.headers, result.body)
     }
 
     /// P-4b: `GET /companies/{id}/store/catalog` and `GET /companies/{id}/agents`
@@ -3413,30 +3245,15 @@ public struct AgentsRead: Sendable {
             throw NativeDomainClientFailure.invalidRequest
         }
         let transient: Set<Int> = [408, 429, 500, 502, 503, 504]
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDispatchBlocked() }
-        var token = try await authorize(isCurrent: isCurrent)
-        for attempt in 0..<2 {
-            try requireActiveTask()
-            let result = try await perform(url: url, token: token, method: "GET", body: nil,
-                                           maximumRequestBodyBytes: 0,
-                                           maximumResponseBodyBytes: maximumResponseBodyBytes,
-                                           extraHeaders: [CompanyStoreContract.headerName: CompanyStoreContract.headerValue],
-                                           allowNonJSONStatuses: transient.union([401, 403, 404]),
-                                           dispatchGate: isCurrent, isCurrent: isCurrent)
-            try requireActiveTask()
-            guard isCurrent() else { throw NativeDispatchBlocked() }
-            if transient.contains(result.status) {
-                throw NativeDomainClientFailure.transportUnavailable
-            }
-            guard result.status == 401 else { return (result.status, result.headers, result.body) }
-            if attempt == 1 {
-                if isCurrent() { reportTerminalRejection(token) }
-                return (result.status, result.headers, result.body)
-            }
-            token = try await authorize(rejecting: MatrixBearerRejection(accessToken: token), isCurrent: isCurrent)
-        }
-        throw NativeDomainClientFailure.invalidResponse
+        let result = try await authorizedExchange(
+            url: url, method: "GET", body: nil,
+            maximumRequestBodyBytes: 0, maximumResponseBodyBytes: maximumResponseBodyBytes,
+            extraHeaders: [CompanyStoreContract.headerName: CompanyStoreContract.headerValue],
+            allowNonJSONStatuses: transient.union([401, 403, 404]),
+            dispatchGate: isCurrent, precheckBlockedGate: isCurrent,
+            postResponseBlockedGate: isCurrent, transientStatuses: transient, isCurrent: isCurrent
+        )
+        return (result.status, result.headers, result.body)
     }
 
     /// Team Space › Board 1.1 (`X-Atum-Company-Board: 1.1`): the page read, one
@@ -3456,30 +3273,16 @@ public struct AgentsRead: Sendable {
         components.queryItems = route.queryItems
         guard let url = components.url, isApprovedURL(url) else { throw NativeDomainClientFailure.invalidRequest }
         let transient: Set<Int> = [408, 429, 500, 502, 503, 504]
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDispatchBlocked() }
-        var token = try await authorize(isCurrent: isCurrent)
-        for attempt in 0..<2 {
-            try requireActiveTask()
-            let result = try await perform(url: url, token: token, method: route.method, body: body,
-                                           maximumRequestBodyBytes: CompanyBoardContract.maximumRequestBodyBytes,
-                                           maximumResponseBodyBytes: route.maximumResponseBodyBytes,
-                                           extraHeaders: [CompanyBoardContract.headerName: CompanyBoardContract.headerValue],
-                                           allowNonJSONStatuses: transient.union([400, 401, 403, 404, 409]),
-                                           dispatchGate: isCurrent, isCurrent: isCurrent)
-            try requireActiveTask()
-            guard isCurrent() else { throw NativeDispatchBlocked() }
-            if transient.contains(result.status) {
-                throw NativeDomainClientFailure.transportUnavailable
-            }
-            guard result.status == 401 else { return (result.status, result.headers, result.body) }
-            if attempt == 1 {
-                if isCurrent() { reportTerminalRejection(token) }
-                return (result.status, result.headers, result.body)
-            }
-            token = try await authorize(rejecting: MatrixBearerRejection(accessToken: token), isCurrent: isCurrent)
-        }
-        throw NativeDomainClientFailure.invalidResponse
+        let result = try await authorizedExchange(
+            url: url, method: route.method, body: body,
+            maximumRequestBodyBytes: CompanyBoardContract.maximumRequestBodyBytes,
+            maximumResponseBodyBytes: route.maximumResponseBodyBytes,
+            extraHeaders: [CompanyBoardContract.headerName: CompanyBoardContract.headerValue],
+            allowNonJSONStatuses: transient.union([400, 401, 403, 404, 409]),
+            dispatchGate: isCurrent, precheckBlockedGate: isCurrent,
+            postResponseBlockedGate: isCurrent, transientStatuses: transient, isCurrent: isCurrent
+        )
+        return (result.status, result.headers, result.body)
     }
 
     /// Fixed-origin, no-redirect, single-flight-401-refresh transport for
@@ -3507,51 +3310,20 @@ public struct AgentsRead: Sendable {
               url.absoluteString == "https://api.atumplatform.com" + url.path else {
             throw NativeDomainClientFailure.invalidRequest
         }
-        try requireActiveTask()
-        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-        let maxRequestBytes = method == "GET" ? 0 : 65_536
-        let nonJSONStatuses = Set([401]).union(500...599)
-        let firstToken = try await authorize(isCurrent: isCurrent)
-        try requireActiveTask()
-        var result = try await perform(
-            url: url,
-            token: firstToken,
-            method: method,
-            body: body,
-            maximumRequestBodyBytes: maxRequestBytes,
+        let result = try await authorizedExchange(
+            url: url, method: method, body: body,
+            maximumRequestBodyBytes: method == "GET" ? 0 : 65_536,
             maximumResponseBodyBytes: CompanyWorkContract.maximumResponseBytes,
             extraHeaders: extraHeaders,
-            allowNonJSONStatuses: nonJSONStatuses,
+            allowNonJSONStatuses: Set([401]).union(500...599),
             dispatchGate: isCurrent,
+            // Structured Company Work 401 refusals (`bad_host_proof`, `grant_superseded`)
+            // are contract refusals, not an expired OAuth bearer.
+            shouldRetryUnauthorized: { response in
+                response.status == 401 && (try? CompanyWorkPlatformErrorResponse.decode(response.body)) == nil
+            },
             isCurrent: isCurrent
         )
-        try requireActiveTask()
-        // Structured Company Work 401 refusals (`bad_host_proof`, `grant_superseded`)
-        // are contract refusals, not an expired OAuth bearer.
-        if result.status == 401, (try? CompanyWorkPlatformErrorResponse.decode(result.body)) == nil {
-            guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-            let refreshed = try await authorize(
-                rejecting: MatrixBearerRejection(accessToken: firstToken),
-                isCurrent: isCurrent
-            )
-            try requireActiveTask()
-            result = try await perform(
-                url: url,
-                token: refreshed,
-                method: method,
-                body: body,
-                maximumRequestBodyBytes: maxRequestBytes,
-                maximumResponseBodyBytes: CompanyWorkContract.maximumResponseBytes,
-                extraHeaders: extraHeaders,
-                allowNonJSONStatuses: nonJSONStatuses,
-                dispatchGate: isCurrent,
-                isCurrent: isCurrent
-            )
-            try requireActiveTask()
-            if result.status == 401, (try? CompanyWorkPlatformErrorResponse.decode(result.body)) == nil, isCurrent() {
-                reportTerminalRejection(refreshed)
-            }
-        }
         return (result.status, result.headers, result.body)
     }
 
@@ -3560,27 +3332,15 @@ public struct AgentsRead: Sendable {
     }
 
     private func agentLifecycleOperation<T: Encodable>(_ value: T) async throws -> AgentLifecycleSnapshot {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        return try await request(AgentLifecycleSnapshot.self,
-                                 url: Self.agentLifecycleURL,
-                                 method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: true,
-                                 maximumRequestBodyBytes: 4_096)
+        try await postJSON(AgentLifecycleSnapshot.self, url: Self.agentLifecycleURL, body: value,
+                           acceptsAssistantNameRefusal: true, maximumRequestBodyBytes: 4_096)
     }
 
     private func agentRoutineMutation<T: Encodable>(assistantID: NativeID,
                                                      value: T,
                                                      isCurrent: NativeDispatchGate = { true }) async throws -> AgentRoutineMutationResult {
-        let body: Data
-        do { body = try JSONEncoder().encode(value) }
-        catch { throw NativeDomainClientFailure.invalidRequest }
-        return try await request(AgentRoutineMutationResult.self,
-                                 url: try agentURL(assistantID, suffix: "routines"),
-                                 method: "POST", body: body,
-                                 acceptsAssistantNameRefusal: false,
-                                 isCurrent: isCurrent)
+        try await postJSON(AgentRoutineMutationResult.self, url: try agentURL(assistantID, suffix: "routines"),
+                           body: value, isCurrent: isCurrent)
     }
 
     private func agentRoutineRunsURL(_ assistantID: NativeID, _ routineID: NativeID) throws -> URL {
@@ -3789,11 +3549,7 @@ public struct AgentsRead: Sendable {
     }
 
     private func isCompanyPath(_ path: String) -> Bool {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard let first = parts.first, (try? NativeID(first)) != nil else { return false }
+        guard let parts = companyPathParts(path) else { return false }
         if parts.count == 1 { return true }
         if parts.count == 2 {
             return ["accept", "leave", "channels", "conversations", "private-cos", "onboarding", "invite", "invitations",
@@ -3849,78 +3605,57 @@ public struct AgentsRead: Sendable {
         return parts.count == 4 && ["expand", "hidden", "convert"].contains(parts[3])
     }
 
-    private func isCompanyWorkPath(_ path: String) -> Bool {
+    private func companyPathParts(_ path: String) -> [String]? {
         let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
+        guard path.hasPrefix(prefix) else { return nil }
         let parts = path.dropFirst(prefix.count)
             .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count >= 2, (try? NativeID(parts[0])) != nil, parts[1] == "work" else { return false }
-        if parts.count == 2 { return true }
-        return parts.count == 3 && ["assertion", "tickets"].contains(parts[2])
+        guard let first = parts.first, (try? NativeID(first)) != nil else { return nil }
+        return parts
+    }
+
+    private func isCompanyWorkPath(_ path: String) -> Bool {
+        guard let parts = companyPathParts(path), parts.count >= 2, parts[1] == "work" else { return false }
+        return parts.count == 2 || (parts.count == 3 && ["assertion", "tickets"].contains(parts[2]))
     }
 
     private func isCompanyPeopleRolesPath(_ path: String) -> Bool {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "people-roles"
+        guard let parts = companyPathParts(path) else { return false }
+        return parts.count == 2 && parts[1] == "people-roles"
     }
 
     private func isCompanyMemberDescriptionPath(_ path: String) -> Bool {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        return parts.count == 4 && (try? NativeID(parts[0])) != nil
-            && parts[1] == "people"
-            && (try? CompanyMemberRef.checked(parts[2])) != nil
-            && parts[3] == "description"
+        guard let parts = companyPathParts(path) else { return false }
+        return parts.count == 4 && parts[1] == "people"
+            && (try? CompanyMemberRef.checked(parts[2])) != nil && parts[3] == "description"
     }
 
     private func isCompanyBotProfilePath(_ path: String) -> Bool {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "bot-profile"
+        guard let parts = companyPathParts(path) else { return false }
+        return parts.count == 2 && parts[1] == "bot-profile"
     }
 
     /// Workspace settings: exactly `companies/{id}/administration`, `/policy`, `/set-avatar`,
     /// `/role-change` and `/ownership/transfer`.
     private func companyWorkspaceAdminRoute(_ path: String) -> CompanyWorkspaceAdminRoute? {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return nil }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard (2...3).contains(parts.count), (try? NativeID(parts[0])) != nil else { return nil }
+        guard let parts = companyPathParts(path), (2...3).contains(parts.count) else { return nil }
         return CompanyWorkspaceAdminRoute(rawValue: parts.dropFirst().joined(separator: "/"))
     }
 
     private func isCompanyThemePath(_ path: String) -> Bool {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "theme"
+        guard let parts = companyPathParts(path) else { return false }
+        return parts.count == 2 && parts[1] == "theme"
     }
 
     private func isCompanyOnboardingPath(_ path: String) -> Bool {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        return parts.count == 2 && (try? NativeID(parts[0])) != nil && parts[1] == "onboarding"
+        guard let parts = companyPathParts(path) else { return false }
+        return parts.count == 2 && parts[1] == "onboarding"
     }
 
     /// Board 1.1: exactly `companies/{id}/board`, `companies/{id}/board/cards/{cardId}`
     /// and `companies/{id}/board/commands`.
     private func isCompanyBoardPath(_ path: String) -> Bool {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count >= 2, (try? NativeID(parts[0])) != nil, parts[1] == "board" else { return false }
+        guard let parts = companyPathParts(path), parts.count >= 2, parts[1] == "board" else { return false }
         switch parts.count {
         case 2: return true
         case 3: return parts[2] == "commands"
@@ -3931,30 +3666,18 @@ public struct AgentsRead: Sendable {
 
     /// P-4b: exactly `companies/{id}/store/catalog` and `companies/{id}/agents`.
     private func isCompanyStorePath(_ path: String) -> Bool {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard let first = parts.first, (try? NativeID(first)) != nil else { return false }
-        return parts == [first, "store", "catalog"] || parts == [first, "agents"]
+        guard let parts = companyPathParts(path) else { return false }
+        return parts == [parts[0], "store", "catalog"] || parts == [parts[0], "agents"]
     }
 
     private func isCompanyBotHandlePath(_ path: String) -> Bool {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        return parts.count == 3 && (try? NativeID(parts[0])) != nil
-            && parts[1] == "bot-profile" && parts[2] == "handle"
+        guard let parts = companyPathParts(path) else { return false }
+        return parts.count == 3 && parts[1] == "bot-profile" && parts[2] == "handle"
     }
 
     private func isCompanyBotHandleCheckPath(_ path: String) -> Bool {
-        let prefix = Self.companiesURL.path + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        return parts.count == 4 && (try? NativeID(parts[0])) != nil
-            && parts[1] == "bot-profile" && parts[2] == "handle" && parts[3] == "check"
+        guard let parts = companyPathParts(path) else { return false }
+        return parts.count == 4 && parts[1] == "bot-profile" && parts[2] == "handle" && parts[3] == "check"
     }
 
     private func isAgentPath(_ path: String) -> Bool {

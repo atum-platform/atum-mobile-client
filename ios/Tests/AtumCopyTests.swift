@@ -347,4 +347,11 @@ final class AtumCopyTests: XCTestCase {
             XCTAssertEqual(try preferred.text(key, locale: locale), try full.text(key, locale: locale), locale)
         }
     }
+
+    func testBinaryCacheRoundTripPreservesAllKeysAndSubstitutionsAcrossAllLocales() throws {
+        let catalogData = try AtumDesign.data(for: "Localizable.xcstrings")
+        for locale in try AtumDesign.manifest().locales {
+            XCTAssertTrue(try AtumCopy.binaryCacheRoundTripCheck(catalogData: catalogData, locale: locale), locale)
+        }
+    }
 }

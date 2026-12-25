@@ -1,3 +1,5 @@
+import CoreGraphics
+import UniformTypeIdentifiers
 import XCTest
 import AtumExtensionCore
 
@@ -68,5 +70,42 @@ final class AtumExtensionCoreTests: XCTestCase {
         let secondValue = try await second.value
         XCTAssertEqual(firstValue, 1)
         XCTAssertEqual(secondValue, 2)
+    }
+
+    func testExtensionMonogramRendererAndImageThumbnailBoundedDecode() throws {
+        let png = try XCTUnwrap(ExtensionMonogramRenderer.pngData(for: "mai anh", side: 96))
+        XCTAssertTrue(ExtensionImageThumbnail.isValidImage(
+            png, typeIdentifier: UTType.png.identifier, width: 96, height: 96, maximumBytes: 64 * 1_024
+        ))
+        XCTAssertFalse(ExtensionImageThumbnail.isValidImage(
+            png, typeIdentifier: UTType.png.identifier, width: 168, height: 168, maximumBytes: 64 * 1_024
+        ))
+
+        let image = try XCTUnwrap(ExtensionImageThumbnail.cgImage(data: png, maxPixelSize: 96))
+        XCTAssertEqual(image.width, 96)
+        XCTAssertEqual(image.height, 96)
+
+        // Verify circular clip (corner alpha == 0) and top-to-bottom light gradient (top.red > bottom.red).
+        func pixel(_ cg: CGImage, x: Int, y: Int) throws -> (red: UInt8, alpha: UInt8) {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            let context = try XCTUnwrap(CGContext(
+                data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.draw(cg, in: CGRect(x: -x, y: -(cg.height - 1 - y), width: cg.width, height: cg.height))
+            return (bytes[0], bytes[3])
+        }
+        XCTAssertEqual(try pixel(image, x: 1, y: 1).alpha, 0)
+        let top = try pixel(image, x: 48, y: 6)
+        let bottom = try pixel(image, x: 48, y: 90)
+        XCTAssertEqual(top.alpha, 255)
+        XCTAssertGreaterThan(top.red, bottom.red)
+
+        let downsampled = try XCTUnwrap(ExtensionImageThumbnail.normalizedData(from: png, maxPixelSize: 48))
+        let small = try XCTUnwrap(ExtensionImageThumbnail.cgImage(data: downsampled, maxPixelSize: 96))
+        XCTAssertLessThanOrEqual(max(small.width, small.height), 48)
+        XCTAssertNil(ExtensionImageThumbnail.normalizedData(from: Data("not an image".utf8), maxPixelSize: 48))
+        XCTAssertNil(ExtensionImageThumbnail.normalizedData(from: png, maxPixelSize: 48, maximumBytes: 10))
     }
 }

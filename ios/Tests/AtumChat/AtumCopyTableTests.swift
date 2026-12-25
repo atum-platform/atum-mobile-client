@@ -149,7 +149,7 @@ final class AtumCopyTableTests: XCTestCase {
             ("AppleSourcesPurposeStrings", 3, 15, fullFiveLocales),
             ("MediaDropPendingCopy", 2, 10, fullFiveLocales),
             ("AppChatMediaPendingCopy", 2, 10, fullFiveLocales),
-            ("AgentScreenPhonePendingCopy", 2, 10, fullFiveLocales),
+            ("AgentScreenPhonePendingCopy", 3, 15, fullFiveLocales),
             ("MessageFoldPendingCopy", 2, 10, fullFiveLocales),
             ("GroupThreadsPendingCopy", 1, 5, fullFiveLocales),
             ("DrivePendingCopy", 1, 5, fullFiveLocales),

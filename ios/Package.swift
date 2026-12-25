@@ -13,7 +13,6 @@ let package = Package(
                .library(name: "AtumVoiceNote", targets: ["AtumVoiceNote"]),
                .library(name: "AtumTelemetry", targets: ["AtumTelemetry"])],
     dependencies: [
-        .package(url: "https://github.com/element-hq/swift-ogg.git", exact: "0.0.4"),
         .package(url: "https://github.com/vector-im/opus-swift", exact: "0.8.4"),
         .package(url: "https://github.com/vector-im/ogg-swift.git", exact: "0.8.3"),
         // Matrix `org.matrix.custom.html` parsing for the chat (AtumRichText only, MIT).
@@ -40,8 +39,7 @@ let package = Package(
             .product(name: "YbridOpus", package: "opus-swift"),
             .product(name: "YbridOgg", package: "ogg-swift")
         ]),
-        .target(name: "AtumVoiceNote", dependencies: ["AtumChat", "AtumVoiceNoteOpus",
-            .product(name: "SwiftOGG", package: "swift-ogg")]),
+        .target(name: "AtumVoiceNote", dependencies: ["AtumChat", "AtumVoiceNoteOpus"]),
         .target(name: "AtumTelemetry", path: "Sources/AtumTelemetry"),
         .testTarget(name: "AtumDesignTests", dependencies: ["AtumDesign", "AtumExtensionCore", "AtumNativeAPI", "AtumChat"], path: "Tests",
                     exclude: ["AtumChat", "AtumDrive", "AtumExtensionCore", "AtumRichText", "AtumTelemetry", "AtumVoiceNote"],

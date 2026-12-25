@@ -1,6 +1,5 @@
 import AtumExtensionCore
 import Foundation
-import ImageIO
 import UIKit
 import WidgetKit
 
@@ -141,15 +140,6 @@ enum WidgetFaceLoader {
     }
 
     static func downsample(_ url: URL, maximumPixels: Int) -> UIImage? {
-        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
-        let thumbnailOptions = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(1, maximumPixels),
-        ] as CFDictionary
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions) else { return nil }
-        return UIImage(cgImage: image)
+        ExtensionImageThumbnail.cgImage(url: url, maxPixelSize: maximumPixels).map(UIImage.init(cgImage:))
     }
 }

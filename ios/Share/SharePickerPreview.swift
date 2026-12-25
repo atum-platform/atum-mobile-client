@@ -1,6 +1,5 @@
 import AVFoundation
 import AtumExtensionCore
-import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -152,24 +151,11 @@ enum ShareThumbnail {
     }
 
     static func still(url: URL, pixelSide: Int) -> UIImage? {
-        let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
-        return still(source: source, pixelSide: pixelSide)
+        ExtensionImageThumbnail.cgImage(url: url, maxPixelSize: pixelSide).map(UIImage.init(cgImage:))
     }
 
     static func still(data: Data, pixelSide: Int) -> UIImage? {
-        let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
-        return still(source: source, pixelSide: pixelSide)
-    }
-
-    private static func still(source: CGImageSource?, pixelSide: Int) -> UIImage? {
-        guard let source,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: pixelSide,
-                  kCGImageSourceShouldCacheImmediately: true,
-              ] as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
+        ExtensionImageThumbnail.cgImage(data: data, maxPixelSize: pixelSide).map(UIImage.init(cgImage:))
     }
 
     static func video(url: URL, typeIdentifier: String?, pixelSide: Int) async -> UIImage? {

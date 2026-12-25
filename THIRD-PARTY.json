@@ -34,8 +34,6 @@
     "ios/Vendor/AtumDesign/ATTRIBUTION.md",
     "sdk/background-backup/LICENSE",
     "sdk/custody/LICENSE",
-    "sdk/phone-26.10.15/LICENSE",
-    "sdk/phone-26.10.15-founder/LICENSE",
     "sdk/phone-26.12.17/LICENSE"
   ],
   "swiftPackages": [
@@ -84,15 +82,6 @@
           "state": {
             "revision": "5fa253428866f2360c3754e88537f700ed2656b5",
             "version": "1.4.1"
-          }
-        },
-        {
-          "identity": "swift-ogg",
-          "kind": "remoteSourceControl",
-          "location": "https://github.com/element-hq/swift-ogg.git",
-          "state": {
-            "revision": "a00a22b90f6230d2d3a75a18adef97a3603d9d28",
-            "version": "0.0.4"
           }
         },
         {

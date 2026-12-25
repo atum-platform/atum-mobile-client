@@ -32,21 +32,16 @@ public enum AgentScreenAsk {
 }
 
 public enum AgentScreenPendingCopy {
-    /// Desktop wave 4m's key (pinned since desktop `a0e27fd7`). The table
-    /// below is the same five values, kept only as a defensive fallback.
+    /// Desktop wave 4m's key (pinned since desktop `a0e27fd7`). The bundled
+    /// JSON entry holds the same five values as a defensive fallback.
     public static let exportKey = AgentScreenCopyKey.continueMessage.exportKey
+
+    private static let table = AtumCopyTable.load(
+        named: "AgentScreenPhonePendingCopy", bundle: AtumCopyTable.resourceBundle
+    )
 
     public static func continueMessage(locale: String, exported: String? = nil) -> String {
         if let exported, !exported.isEmpty { return exported }
-        let language = Locale(identifier: locale).identifier.replacingOccurrences(of: "_", with: "-").lowercased()
-        switch language.split(separator: "-").first {
-        case "vi": return "Xong rồi, bạn làm tiếp nhé."
-        case "ja": return "終わりました。続けてください。"
-        case "zh":
-            let parts = language.split(separator: "-")
-            return parts.contains(where: { ["hant", "tw", "hk", "mo"].contains($0) })
-                ? "好了，請繼續。" : "好了，请继续。"
-        default: return "Done, carry on."
-        }
+        return table.text("continueMessage", locale: locale)
     }
 }
