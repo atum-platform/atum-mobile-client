@@ -68,6 +68,10 @@ class InfoPlistLocalizationTests(unittest.TestCase):
         plist = (ROOT / "ios/App/Info.plist").read_text()
         project = (ROOT / "ios/project.yml").read_text()
         swift = (ROOT / "ios/Sources/AtumChat/AppleSourcesPendingCopy.swift").read_text()
+        self.assertIn('named: "AppleSourcesPurposeStrings"', swift)
+        purpose_strings = json.loads(
+            (ROOT / "ios/Sources/AtumChat/Resources/AppleSourcesPurposeStrings.json").read_text()
+        )
         self.assertEqual(set(MODULE.APPLE_PENDING), {"NSCalendarsFullAccessUsageDescription",
                                                      "NSRemindersFullAccessUsageDescription",
                                                      "NSContactsUsageDescription"})
@@ -80,8 +84,7 @@ class InfoPlistLocalizationTests(unittest.TestCase):
             self.assertEqual(set(values), {"en", "vi", "ja", "zh", "zh-Hant"})
             self.assertIn(f"<key>{plist_key}</key>\n\t<string>{values['vi']}</string>", plist)
             self.assertIn(f"{plist_key}: {values['vi']}", project)
-            for value in values.values():
-                self.assertIn(f'"{value}"', swift)
+            self.assertEqual(purpose_strings[plist_key], values)
 
     def test_camera_prompt_is_the_locked_drive_scan_copy_in_every_locale(self):
         # RD-9: Scan document needs the camera. Five locales in the catalog,
