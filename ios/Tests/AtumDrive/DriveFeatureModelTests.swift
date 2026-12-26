@@ -611,33 +611,4 @@ private actor AsyncGate {
     }
 }
 
-@MainActor private final class FakeDriveReader: DriveReading {
-    var rootResults: [Result<DrivePage, any Error>]
-    var rootCalls = 0
-    var childrenResult: Result<DrivePage, any Error>?
-    var lastChildDriveID: String?
-    var download: (DriveItem, URL, @escaping @Sendable (Int64, Int64) -> Void) async throws -> Void = {
-        item, url, progress in
-        progress(item.size, item.size)
-        try Data(repeating: 1, count: Int(item.size)).write(to: url)
-    }
-
-    init(rootResults: [Result<DrivePage, any Error>]) { self.rootResults = rootResults }
-
-    func rootPage() async throws -> DrivePage {
-        rootCalls += 1
-        guard !rootResults.isEmpty else { throw DriveFailure.invalidResponse }
-        return try rootResults.removeFirst().get()
-    }
-
-    func children(driveID: String, parentID: String) async throws -> DrivePage {
-        lastChildDriveID = driveID
-        guard let childrenResult else { throw DriveFailure.invalidResponse }
-        return try childrenResult.get()
-    }
-
-    func download(_ item: DriveItem, to destination: URL,
-                  progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
-        try await download(item, destination, progress)
-    }
-}
+private typealias FakeDriveReader = StubDriveReader

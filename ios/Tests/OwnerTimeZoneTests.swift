@@ -183,46 +183,4 @@ import XCTest
     }
 }
 
-private final class OwnerTimeZoneProtocol: URLProtocol, @unchecked Sendable {
-    struct Reply: @unchecked Sendable {
-        var status = 200
-        var headers = ["Content-Type": "application/json"]
-        var chunks: [Data] = []
-        static func json(_ data: Data,
-                         headers: [String: String] = ["Content-Type": "application/json"]) -> Self {
-            .init(headers: headers, chunks: [data])
-        }
-    }
-
-    final class State: @unchecked Sendable {
-        private let lock = NSLock()
-        private var block: ((URLRequest) -> Reply)?
-        private var observed: [URLRequest] = []
-        var handler: ((URLRequest) -> Reply)? {
-            get { lock.withLock { block } }
-            set { lock.withLock { block = newValue } }
-        }
-        var requests: [URLRequest] { lock.withLock { observed } }
-        func receive(_ request: URLRequest) -> Reply {
-            let action = lock.withLock { observed.append(request); return block }
-            return action?(request) ?? .init()
-        }
-        func reset() { lock.withLock { block = nil; observed = [] } }
-    }
-
-    static let state = State()
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == "api.atumplatform.com"
-    }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let reply = Self.state.receive(request)
-        let response = HTTPURLResponse(url: request.url!, statusCode: reply.status,
-                                       httpVersion: nil, headerFields: reply.headers)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        for data in reply.chunks { client?.urlProtocol(self, didLoad: data) }
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
-}
+private typealias OwnerTimeZoneProtocol = StubURLProtocol

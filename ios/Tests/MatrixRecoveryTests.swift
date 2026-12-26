@@ -4,55 +4,39 @@ import Security
 @testable import AtumNativeAPI
 
 final class MatrixRecoveryTests: XCTestCase {
-    @MainActor private final class Operations: OIDCKeychainOperations {
-        var items: [[String: Any]] = []
+    private final class RecoveryTracker: @unchecked Sendable {
+        let keychain: FixtureSignOutKeychain
         var failure: String?
         var additions = 0, replacements = 0, secretReads = 0
-        var recoveryItems: [[String: Any]] { items.filter { $0[kSecAttrService as String] as? String == MatrixRecoveryKeychain.service } }
-        func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
-            let recovery = query[kSecAttrService as String] as? String == MatrixRecoveryKeychain.service
-            if recovery && (
-                failure == "copy" ||
-                    (failure == "readback" && !recoveryItems.isEmpty) ||
-                    (failure == "replaceReadback" && replacements > 0)
-            ) { return (errSecInteractionNotAllowed, nil) }
-            let matches = items.filter { item in
-                for key in [kSecAttrService, kSecAttrAccessGroup, kSecAttrAccount] {
-                    if let expected = query[key as String] as? String, item[key as String] as? String != expected { return false }
-                }
-                return true
+        var items: [[String: Any]] { get { keychain.items } set { keychain.items = newValue } }
+        var recoveryItems: [[String: Any]] { keychain.values(service: MatrixRecoveryKeychain.service) }
+
+        @MainActor init() {
+            let keychain = FixtureSignOutKeychain()
+            self.keychain = keychain
+            keychain.stripValueDataOnLimitAll = true
+            keychain.copyOverride = { [weak self] query in
+                guard let self, query[kSecAttrService as String] as? String == MatrixRecoveryKeychain.service else { return nil }
+                if self.failure == "copy" || (self.failure == "readback" && !self.recoveryItems.isEmpty)
+                    || (self.failure == "replaceReadback" && self.replacements > 0) { return (errSecInteractionNotAllowed, nil) }
+                if query[kSecMatchLimit as String] as? String != kSecMatchLimitAll as String, !self.recoveryItems.isEmpty { self.secretReads += 1 }
+                return nil
             }
-            if matches.isEmpty { return (errSecItemNotFound, nil) }
-            if query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String {
-                return (errSecSuccess, matches.map { item in
-                    var value = item; value.removeValue(forKey: kSecValueData as String); return value
-                } as CFArray)
+            keychain.addOverride = { [weak self] attrs in
+                guard let self, attrs[kSecAttrService as String] as? String == MatrixRecoveryKeychain.service else { return nil }
+                self.additions += 1
+                return self.failure == "add" ? errSecInteractionNotAllowed : nil
             }
-            if recovery { secretReads += 1 }
-            return (errSecSuccess, matches[0] as CFDictionary)
-        }
-        func add(_ attributes: [String: Any]) -> OSStatus {
-            let recovery = attributes[kSecAttrService as String] as? String == MatrixRecoveryKeychain.service
-            if recovery { additions += 1; if failure == "add" { return errSecInteractionNotAllowed } }
-            if items.contains(where: {
-                $0[kSecAttrService as String] as? String == attributes[kSecAttrService as String] as? String &&
-                $0[kSecAttrAccount as String] as? String == attributes[kSecAttrAccount as String] as? String
-            }) { return errSecDuplicateItem }
-            items.append(attributes); return errSecSuccess
-        }
-        func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
-            let recovery = query[kSecAttrService as String] as? String == MatrixRecoveryKeychain.service
-            if recovery {
-                replacements += 1
-                if failure == "update" { return errSecInteractionNotAllowed }
+            keychain.updateOverride = { [weak self] query, _ in
+                guard let self, query[kSecAttrService as String] as? String == MatrixRecoveryKeychain.service else { return nil }
+                self.replacements += 1
+                return self.failure == "update" ? errSecInteractionNotAllowed : nil
             }
-            guard let index = items.firstIndex(where: { $0[kSecAttrService as String] as? String == query[kSecAttrService as String] as? String }) else { return errSecItemNotFound }
-            items[index].merge(attributes) { _, new in new }; return errSecSuccess
+            keychain.deleteOverride = { _ in XCTFail("Root and session must survive"); return errSecParam }
         }
-        func delete(_ query: [String: Any]) -> OSStatus { XCTFail("Root and session must survive"); return errSecParam }
     }
     @MainActor private struct Context {
-        let operations: Operations, session: MatrixCustodyTicket, sessions: MatrixSessionKeychain
+        let operations: RecoveryTracker, session: MatrixCustodyTicket, sessions: MatrixSessionKeychain
         let marker: OIDCInstallationMarker, directory: URL
         let clients: MASPublicClients, metadata: MASMetadata
     }
@@ -65,9 +49,9 @@ final class MatrixRecoveryTests: XCTestCase {
             "token_endpoint": "https://auth.atum.test/token", "jwks_uri": "https://auth.atum.test/keys",
             "revocation_endpoint": "https://auth.atum.test/revoke", "id_token_signing_alg_values_supported": ["ES256"],
             "code_challenge_methods_supported": ["S256"]]), expectedIssuer: "https://auth.atum.test/")
-        let operations = Operations(), clients = try MASPublicClients(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5Z", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5Z")
+        let operations = RecoveryTracker(), clients = try MASPublicClients(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5Z", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5Z")
         let sessions = MatrixSessionKeychain(generation: generation, clients: clients, metadata: metadata,
-            operations: operations, refreshLockURL: directory.appendingPathComponent("refresh.lock"))
+            operations: operations.keychain, refreshLockURL: directory.appendingPathComponent("refresh.lock"))
         let whoami = try JSONSerialization.data(withJSONObject: ["user_id": "@p2-synthetic:atum.invalid", "device_id": "P2-SYNTHETIC", "is_guest": false])
         let device = try MatrixAuthenticatedDevice.delivered(whoami, grant: MatrixCustodyTests.grant(), requested: "P2-SYNTHETIC")
         let prepared = try sessions.prepare(device: device, marker: marker, requestStartedAt: Date(timeIntervalSince1970: 100))
@@ -89,14 +73,14 @@ final class MatrixRecoveryTests: XCTestCase {
     }
     @MainActor func testPreparedRootIsPrivateDeviceOnlyAndFreshProcessUsesIdenticalInput() throws {
         let c = try setup(); defer { try? FileManager.default.removeItem(at: c.directory) }
-        let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations)
+        let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations.keychain)
         let ticket = try prepare(journal, c) { input }
         let item = try XCTUnwrap(c.operations.recoveryItems.first)
         XCTAssertTrue(item[kSecAttrAccessGroup as String] as? String == OIDCDomainKeychain.accessGroup)
         XCTAssertTrue(item[kSecAttrAccessGroup as String] as? String != MatrixSessionKeychain.accessGroup)
         XCTAssertTrue(item[kSecAttrAccessible as String] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
         XCTAssertEqual(item[kSecAttrSynchronizable as String] as? Bool, false)
-        let fresh = MatrixRecoveryKeychain(operations: c.operations)
+        let fresh = MatrixRecoveryKeychain(operations: c.operations.keychain)
         let resumed = try fresh.resumeForExplicitReconciliation(session: c.session, sessionStore: c.sessions, marker: c.marker)
         XCTAssertEqual(resumed.preparedInput, ticket.preparedInput)
         XCTAssertEqual(resumed.preparedInput, input)
@@ -110,7 +94,7 @@ final class MatrixRecoveryTests: XCTestCase {
     @MainActor func testUnrelatedRecoveryKeySurvivesTransactionalAndContextlessSignOut() throws {
         let old = try setup()
         defer { try? FileManager.default.removeItem(at: old.directory) }
-        _ = try prepare(MatrixRecoveryKeychain(operations: old.operations), old) { try input() }
+        _ = try prepare(MatrixRecoveryKeychain(operations: old.operations.keychain), old) { try input() }
         let oldKey = try XCTUnwrap(old.operations.recoveryItems.first)
         let oldData = try XCTUnwrap(oldKey[kSecValueData as String] as? Data)
 
@@ -152,7 +136,7 @@ final class MatrixRecoveryTests: XCTestCase {
 
     @MainActor func testBoundInputCanBeSavedBeforeRuntimeButNeverCrossesInstallations() throws {
         let c = try setup(); defer { try? FileManager.default.removeItem(at: c.directory) }
-        let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations)
+        let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations.keychain)
         _ = try prepare(journal, c) { input }
         let installation = try XCTUnwrap(c.marker.load())
 
@@ -167,7 +151,7 @@ final class MatrixRecoveryTests: XCTestCase {
 
     @MainActor func testMatrixRefreshPreservesRecoveryBindingAndPreparedInput() async throws {
         let c = try setup(); defer { try? FileManager.default.removeItem(at: c.directory) }
-        let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations)
+        let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations.keychain)
         let recovery = try prepare(journal, c) { input }
         let refresh = try OIDCGrantRefresh(resuming: c.sessions.resumeGrantForRefresh(marker: c.marker))
         let scope = "openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:P2-SYNTHETIC"
@@ -189,7 +173,7 @@ final class MatrixRecoveryTests: XCTestCase {
 
     @MainActor func testVerifiedRecoveryAtomicallyReplacesOnlyTheBoundDeviceRoot() throws {
         let c = try setup(); defer { try? FileManager.default.removeItem(at: c.directory) }
-        let journal = MatrixRecoveryKeychain(operations: c.operations)
+        let journal = MatrixRecoveryKeychain(operations: c.operations.keychain)
         let original = try input()
         _ = try prepare(journal, c) { original }
         let imported = try MatrixRecoveryInput(
@@ -222,7 +206,7 @@ final class MatrixRecoveryTests: XCTestCase {
     @MainActor func testVerifiedRecoveryReplacementFailsClosedOnUpdateOrReadbackFailure() throws {
         for failure in ["update", "replaceReadback"] {
             let c = try setup(); defer { try? FileManager.default.removeItem(at: c.directory) }
-            let journal = MatrixRecoveryKeychain(operations: c.operations)
+            let journal = MatrixRecoveryKeychain(operations: c.operations.keychain)
             let original = try input()
             _ = try prepare(journal, c) { original }
             let imported = try MatrixRecoveryInput(
@@ -249,7 +233,7 @@ final class MatrixRecoveryTests: XCTestCase {
 
     @MainActor func testFreshInstallRecoveryInventoryRefusesSurvivorWithoutGenerating() throws {
         let c = try setup(); defer { try? FileManager.default.removeItem(at: c.directory) }
-        let journal = MatrixRecoveryKeychain(operations: c.operations)
+        let journal = MatrixRecoveryKeychain(operations: c.operations.keychain)
         XCTAssertNoThrow(try journal.requireAbsentForExplicitSignIn())
         let input = try input()
         _ = try prepare(journal, c) { input }
@@ -263,13 +247,13 @@ final class MatrixRecoveryTests: XCTestCase {
     @MainActor func testWriteReadbackFailureNeverReleasesInputOrRegeneratesSurvivor() throws {
         for failure in ["copy", "add", "readback"] {
             let c = try setup(); defer { try? FileManager.default.removeItem(at: c.directory) }
-            let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations)
+            let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations.keychain)
             c.operations.failure = failure; var generated = 0
             XCTAssertThrowsError(try prepare(journal, c) { generated += 1; return input })
             XCTAssertEqual(generated, failure == "copy" ? 0 : 1)
             c.operations.failure = nil
             if failure == "readback" {
-                let fresh = MatrixRecoveryKeychain(operations: c.operations)
+                let fresh = MatrixRecoveryKeychain(operations: c.operations.keychain)
                 let resumed = try fresh.resumeForExplicitReconciliation(session: c.session, sessionStore: c.sessions, marker: c.marker)
                 XCTAssertEqual(resumed.preparedInput, input)
                 XCTAssertThrowsError(try prepare(fresh, c) { generated += 1; return input })
@@ -280,7 +264,7 @@ final class MatrixRecoveryTests: XCTestCase {
     @MainActor func testWeakSyncedLegacyAndCoexistingSurvivorsRefuseBeforeSecretRead() throws {
         for failure in ["weak", "sync", "legacy", "two"] {
             let c = try setup(); defer { try? FileManager.default.removeItem(at: c.directory) }
-            let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations)
+            let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations.keychain)
             _ = try prepare(journal, c) { input }
             let index = try XCTUnwrap(c.operations.items.firstIndex { $0[kSecAttrService as String] as? String == MatrixRecoveryKeychain.service })
             switch failure {
@@ -299,7 +283,7 @@ final class MatrixRecoveryTests: XCTestCase {
     @MainActor func testMissingMarkerCorruptionChangedBindingAndCachedTicketPreserveRoot() throws {
         for failure in ["marker", "corrupt", "foreign"] {
             let c = try setup(); defer { try? FileManager.default.removeItem(at: c.directory) }
-            let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations)
+            let input = try input(), journal = MatrixRecoveryKeychain(operations: c.operations.keychain)
             let ticket = try prepare(journal, c) { input }
             let index = try XCTUnwrap(c.operations.items.firstIndex { $0[kSecAttrService as String] as? String == MatrixRecoveryKeychain.service })
             if failure == "marker" { try c.marker.remove(try XCTUnwrap(c.marker.load())) }
