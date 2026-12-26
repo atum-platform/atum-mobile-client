@@ -272,13 +272,6 @@
     "zh": "将提醒标记为已完成？",
     "zh-Hant": "將提醒標記為已完成？"
   },
-  "confirm.title.updateEvent": {
-    "en": "Update event in Calendar?",
-    "vi": "Cập nhật sự kiện trong Lịch?",
-    "ja": "カレンダーの予定を更新しますか？",
-    "zh": "更新日历中的日程？",
-    "zh-Hant": "更新行事曆中的活動？"
-  },
   "field.title": {
     "en": "Title",
     "vi": "Tên",
@@ -376,13 +369,6 @@
     "ja": "このカレンダーまたはリストが非公開かどうか確認できませんでした。保存前に詳細を確認してください。",
     "zh": "Atum 无法确认此日历或列表是否为私人专用。保存前请核对详细信息。",
     "zh-Hant": "Atum 無法確認此行事曆或列表是否為私人專用。儲存前請核對詳細資訊。"
-  },
-  "reason.destinationShared": {
-    "en": "This calendar or list is shared with other people. Review the details before saving.",
-    "vi": "Lịch hoặc danh sách này đang chia sẻ với người khác. Hãy xem lại thông tin trước khi lưu.",
-    "ja": "このカレンダーまたはリストは他の人と共有されています。保存前に詳細を確認してください。",
-    "zh": "此日历或列表已与他人共享。保存前请核对详细信息。",
-    "zh-Hant": "此行事曆或列表已與他人共享。儲存前請核對詳細資訊。"
   },
   "confirm.save": {
     "en": "Save",
@@ -502,12 +488,5 @@
     "ja": "いまこの iPhone でこのソースにアクセスできませんでした。しばらくしてからもう一度お試しください。",
     "zh": "暂时无法在这台 iPhone 上访问此来源，请稍后再试。",
     "zh-Hant": "暫時無法在這台 iPhone 上存取此來源，請稍後再試。"
-  },
-  "error.notNowSuppressed": {
-    "en": "You chose Not now for this source. You can turn it on anytime in Settings › Connections.",
-    "vi": "Bạn đã chọn Để sau cho nguồn này. Bạn có thể bật lại bất cứ lúc nào trong Cài đặt › Kết nối.",
-    "ja": "このソースは「あとで」を選んでいます。設定 › 接続からいつでもオンにできます。",
-    "zh": "你已为此来源选择了“暂不”。随时可在“设置 › 连接”中开启。",
-    "zh-Hant": "你已為此來源選擇了「暫不」。隨時可在「設定 › 連接」中開啟。"
   }
 }

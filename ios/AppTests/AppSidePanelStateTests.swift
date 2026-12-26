@@ -170,7 +170,7 @@ final class AppSidePanelStateTests: XCTestCase {
     /// every legacy alias target is in `PhosphorSymbols.curatedNames`, and unknown
     /// names fall back deterministically to `"app-window"`.
     func testAppPanelGlyphResolvesCuratedNamesAliasesAndFallback() {
-        XCTAssertEqual(PhosphorSymbols.curatedNames.count, 287)
+        XCTAssertEqual(PhosphorSymbols.curatedNames.count, 283)
         for (alias, target) in AppPanelGlyph.aliases {
             XCTAssertTrue(
                 PhosphorSymbols.curatedNames.contains(target),

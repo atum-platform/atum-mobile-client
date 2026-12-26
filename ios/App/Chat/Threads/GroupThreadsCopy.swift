@@ -4,11 +4,7 @@ import AtumNativeAPI
 import Foundation
 
 /// The words of group threads and shared pins (chat parity S4/S5). Every
-/// value is an exported desktop key except `allThreads`, which desktop #156
-/// (`56d4483c`, `apps/desktop/src/matrix/thread-copy.ts`) added after the
-/// pinned export: it reads the export first and falls back to
-/// `GroupThreadsPendingCopy` (verbatim desktop values), like
-/// `CompanyThreadsCopy`.
+/// value is an exported desktop key in `ios/Vendor/AtumDesign/Localizable.xcstrings`.
 @MainActor
 struct GroupThreadsCopy {
     let design: LiveDesign
@@ -25,17 +21,12 @@ struct GroupThreadsCopy {
     var unread: String { threads.unread }
     var noThreads: String { threads.noThreads }
     var threadUnavailable: String { threads.threadUnavailable }
-    var threadOptions: String { threads.text("src.matrix.thread-copy.copy.threadOptions") }
+    var threadOptions: String { threads.threadOptions }
     /// M2 thread composer: "Reply in thread".
     var replyInThread: String { design.text("src.matrix.thread-copy.copy.replyInThread") }
     /// "N replies", the exported plural.
     func replies(_ count: Int) -> String { threads.panelReplies(count) }
-    var allThreads: String {
-        let key = "src.matrix.thread-copy.copy.allThreads"
-        if design.copy.contains(key) { return design.text(key) }
-        let table = GroupThreadsPendingCopy.tables[key]
-        return table?[design.locale] ?? table?["en"] ?? key
-    }
+    var allThreads: String { design.text("src.matrix.thread-copy.copy.allThreads") }
     var loadMore: String { threads.loadMore }
 
     // MARK: Pins
@@ -54,14 +45,4 @@ struct GroupThreadsCopy {
     var tryAgain: String { design.text("src.matrix.person-info-copy.copy.tryAgain") }
     var errorGeneric: String { design.text("src.matrix.chat-copy.copies.errorGeneric") }
     var dismiss: String { ChatCopy.text(design, .dismiss) }
-}
-
-// GENERATED from atum-desktop PR #156 head 56d4483ce2173faae5a2e9393cc0843b5e2e8fca
-// (`apps/desktop/src/matrix/thread-copy.ts`, verbatim). PENDING-COPY: not in the
-// pinned design export yet; `GroupThreadsCopy` reads the export first, so the next
-// repin replaces it with no wording change. Never hand-edit a value.
-enum GroupThreadsPendingCopy {
-    static let tables: [String: [String: String]] = AtumCopyTable.load(
-        named: "GroupThreadsPendingCopy", bundle: AtumCopyTable.resourceBundle
-    ).entries
 }

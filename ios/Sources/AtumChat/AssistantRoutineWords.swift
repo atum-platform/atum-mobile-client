@@ -1,12 +1,7 @@
 import Foundation
 
-/// The routine words AS-6 adds that the pinned design export does not carry
-/// yet, with the exact values of desktop's `assistantCardCopies`
-/// (`apps/desktop/src/matrix/assistant-card/copy.ts`) in every locale the pin
-/// supports. Desktop's function values are written as `%1$@` / `%2$@`
-/// templates in their argument order. The app asks the pin first
-/// (`AssistantCardCopy.polish`); these answer only until the next
-/// `export:mobile` pin carries the keys (PENDING-COPY, docs/ports/w3-assistants.md).
+/// Export key identifiers for AS-6 routine polish copy (`assistantCardCopies`).
+/// All 16 keys are pinned in `ios/Vendor/AtumDesign/Localizable.xcstrings`.
 public enum AssistantRoutinePolishCopy {
     public enum Key: String, CaseIterable, Sendable {
         case routineDialogSubtitle
@@ -26,29 +21,10 @@ public enum AssistantRoutinePolishCopy {
         case routineNextDate
         case routineNextZone
 
-        /// The export key the pin will carry.
+        /// The export key carried in the pinned design catalog.
         public var exportKey: String {
             "src.matrix.assistant-card.copy.assistantCardCopies." + rawValue
         }
-    }
-
-    public static let locales = ["en", "ja", "vi", "zh", "zh-Hant"]
-
-    private static let tables: [String: [Key: String]] = AtumCopyTable.load(
-        named: "AssistantRoutinePolishCopy", bundle: AtumCopyTable.resourceBundle
-    ).byLocale()
-
-    /// The pending value in `locale` (English for a locale without a table),
-    /// with `arguments` in place of `%1$@`, `%2$@`.
-    public static func text(_ key: Key, locale: String, arguments: [String] = []) -> String {
-        if key == .routineWeeklyWords, locale == "vi", arguments.first == "CN" {
-            return "Chủ nhật lúc " + (arguments.count > 1 ? arguments[1] : "")
-        }
-        var value = tables[locale]?[key] ?? tables["en"]?[key] ?? key.rawValue
-        for (index, argument) in arguments.enumerated() {
-            value = value.replacingOccurrences(of: "%\(index + 1)$@", with: argument)
-        }
-        return value
     }
 }
 

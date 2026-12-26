@@ -48,13 +48,6 @@
     "zh": "状态",
     "zh-Hant": "狀態"
   },
-  "allMacs": {
-    "en": "All Macs",
-    "vi": "Mọi máy Mac",
-    "ja": "すべての Mac",
-    "zh": "所有 Mac",
-    "zh-Hant": "所有 Mac"
-  },
   "hostsSectionTitle": {
     "en": "Your Macs",
     "vi": "Máy Mac của bạn",
@@ -104,13 +97,6 @@
     "zh": "需要你处理",
     "zh-Hant": "需要你處理"
   },
-  "statusActive": {
-    "en": "Active",
-    "vi": "Đang hoạt động",
-    "ja": "進行中",
-    "zh": "进行中",
-    "zh-Hant": "進行中"
-  },
   "statusWaitingApproval": {
     "en": "Waiting for approval",
     "vi": "Đang chờ bạn duyệt",
@@ -145,13 +131,6 @@
     "ja": "キャンセル済み",
     "zh": "已取消",
     "zh-Hant": "已取消"
-  },
-  "statusUnknown": {
-    "en": "Status unknown",
-    "vi": "Không rõ trạng thái",
-    "ja": "状態不明",
-    "zh": "状态未知",
-    "zh-Hant": "狀態未知"
   },
   "pendingCountOne": {
     "en": "1 item needs you",
@@ -328,13 +307,6 @@
     "zh": "清除筛选",
     "zh-Hant": "清除篩選"
   },
-  "listGroupPartialNotice": {
-    "en": "Couldn’t load every section. Pull to refresh to try again.",
-    "vi": "Chưa tải được toàn bộ mục. Kéo xuống để làm mới và thử lại.",
-    "ja": "一部のセクションを読み込めませんでした。下に引いて更新してください。",
-    "zh": "未能加载全部区块。下拉刷新以重试。",
-    "zh-Hant": "無法載入所有區塊。下拉重新整理即可再試一次。"
-  },
   "listRefreshingNotice": {
     "en": "Updating list from your Mac…",
     "vi": "Đang cập nhật danh sách từ máy Mac…",
@@ -362,13 +334,6 @@
     "ja": "スレッドを更新中…",
     "zh": "正在更新会话…",
     "zh-Hant": "正在更新工作串…"
-  },
-  "detailReconnectingNotice": {
-    "en": "Reconnecting… updates may be behind.",
-    "vi": "Đang kết nối lại… nội dung có thể chưa mới nhất.",
-    "ja": "再接続中… 表示が遅れている場合があります。",
-    "zh": "正在重新连接… 显示内容可能略有延迟。",
-    "zh-Hant": "正在重新連線… 顯示內容可能稍有延遲。"
   },
   "detailOfflineNotice": {
     "en": "You’re offline. Thread content is hidden until you reconnect.",
@@ -404,20 +369,6 @@
     "ja": "以前のメッセージや詳細の一部は iPhone では表示されません。",
     "zh": "部分较早的消息或详情未在 iPhone 上显示。",
     "zh-Hant": "部分較早的訊息或詳細內容未在 iPhone 上顯示。"
-  },
-  "detailTruncatedNotice": {
-    "en": "Showing the most recent activity. Open this thread on your Mac for the full view.",
-    "vi": "Đang hiển thị hoạt động gần nhất. Mở luồng này trên máy Mac để xem đầy đủ.",
-    "ja": "最新のアクティビティを表示しています。全体を見るには Mac でこのスレッドを開いてください。",
-    "zh": "仅显示最近动态。请在 Mac 上打开此会话以查看完整内容。",
-    "zh-Hant": "僅顯示最近動態。請在 Mac 上開啟此工作串以檢視完整內容。"
-  },
-  "detailRedactedNotice": {
-    "en": "Some details are hidden on iPhone. Open this thread on your Mac to inspect them.",
-    "vi": "Một số chi tiết được ẩn trên iPhone. Mở luồng này trên máy Mac để kiểm tra chi tiết.",
-    "ja": "一部の詳細は iPhone では非表示になっています。確認するには Mac でこのスレッドを開いてください。",
-    "zh": "部分详情已在 iPhone 上隐藏。请在 Mac 上打开此会话以查看。",
-    "zh-Hant": "部分詳細資料已在 iPhone 上隱藏。請在 Mac 上開啟此工作串以檢視。"
   },
   "detailOlderHistoryButton": {
     "en": "Load earlier activity",
@@ -558,41 +509,6 @@
     "ja": "タスクを開始",
     "zh": "开始任务",
     "zh-Hant": "開始任務"
-  },
-  "actionStartingTask": {
-    "en": "Starting…",
-    "vi": "Đang bắt đầu…",
-    "ja": "開始中…",
-    "zh": "正在开始…",
-    "zh-Hant": "正在開始…"
-  },
-  "actionStopTask": {
-    "en": "Stop task",
-    "vi": "Dừng tác vụ",
-    "ja": "タスクを停止",
-    "zh": "停止任务",
-    "zh-Hant": "停止任務"
-  },
-  "actionStoppingTask": {
-    "en": "Stopping…",
-    "vi": "Đang dừng…",
-    "ja": "停止中…",
-    "zh": "正在停止…",
-    "zh-Hant": "正在停止…"
-  },
-  "stopConfirmTitle": {
-    "en": "Stop this task?",
-    "vi": "Dừng tác vụ này?",
-    "ja": "このタスクを停止しますか？",
-    "zh": "要停止此任务吗？",
-    "zh-Hant": "要停止此任務嗎？"
-  },
-  "stopConfirmBody": {
-    "en": "The assistant will stop its current work on your Mac. You can send a follow-up message later.",
-    "vi": "Trợ lý sẽ dừng phần việc đang chạy trên máy Mac. Bạn vẫn có thể gửi hướng dẫn tiếp theo sau đó.",
-    "ja": "アシスタントは Mac で進行中の作業を停止します。あとから続けてメッセージを送れます。",
-    "zh": "助手将停止在你的 Mac 上正在进行的工作。之后你仍可继续发送消息。",
-    "zh-Hant": "助理將停止在你的 Mac 上正在進行的工作。之後你仍可繼續傳送訊息。"
   },
   "replyPlaceholder": {
     "en": "Reply to this thread",

@@ -110,7 +110,7 @@ struct ScriptedChatHost: View {
         _scriptedModelBox = State(initialValue: modelBox)
         _scriptedPresentation = State(initialValue: Self.presentation())
         if Self.appStoreCapture {
-            _scriptedRoutines = State(initialValue: Self.routines(rows: Self.appStoreRoutines(locale: design.locale)))
+            _scriptedRoutines = State(initialValue: Self.routines(rows: Self.appStoreRoutines(design: design)))
         } else {
             _scriptedRoutines = State(initialValue: Self.routines())
         }
@@ -1394,7 +1394,9 @@ struct ScriptedChatHost: View {
         }
     }
 
-    private static func appStoreRoutines(locale: String) -> [AgentRoutine] {
+    @MainActor
+    private static func appStoreRoutines(design: LiveDesign) -> [AgentRoutine] {
+        let locale = design.locale
         let zone = TimeZone.current.identifier
         let weeklyTitle: String
         let weeklyInstruction: String
@@ -1432,8 +1434,8 @@ struct ScriptedChatHost: View {
         return [
             routine(
                 id: "22800000-0000-4000-8000-000000000003",
-                title: AssistantRoutinePolishCopy.text(.routineSuggestBrief, locale: locale),
-                instruction: AssistantRoutinePolishCopy.text(.routineSuggestBriefInstruction, locale: locale),
+                title: design.text(AssistantRoutinePolishCopy.Key.routineSuggestBrief.exportKey),
+                instruction: design.text(AssistantRoutinePolishCopy.Key.routineSuggestBriefInstruction.exportKey),
                 schedule: morningSchedule,
                 timezone: zone,
                 enabled: true,

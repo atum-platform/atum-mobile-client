@@ -67,8 +67,39 @@ final class AgentHandleRulesTests: XCTestCase {
 
 /// AS-6: desktop's routine sentences and next-run line.
 final class AssistantRoutineWordsTests: XCTestCase {
+    private static let templates: [String: [AssistantRoutinePolishCopy.Key: String]] = [
+        "en": [
+            .routineDailyWords: "Every day at %1$@",
+            .routineWeeklyWords: "%1$@ at %2$@",
+            .routineMonthlyWords: "Monthly on day %1$@ at %2$@",
+            .routineOnceWords: "Once, %1$@ %2$@",
+            .routineUnsupported: "Other schedule",
+            .routineNextToday: "Next run: today %1$@",
+            .routineNextTomorrow: "Next run: tomorrow %1$@",
+            .routineNextDate: "Next run: %1$@ %2$@",
+            .routineNextZone: "%1$@ (%2$@)",
+        ],
+        "vi": [
+            .routineWeeklyWords: "Thứ %1$@ lúc %2$@",
+            .routineOnceWords: "Một lần, %1$@ %2$@",
+            .routineNextTomorrow: "Lần tới: ngày mai %1$@",
+            .routineNextDate: "Lần tới: %1$@ %2$@",
+        ],
+        "ja": [.routineWeeklyWords: "%1$@ %2$@"],
+        "zh": [.routineUnsupported: "其他计划"],
+    ]
+
     private func resolve(_ locale: String) -> AssistantRoutineWords.Resolve {
-        { AssistantRoutinePolishCopy.text($0, locale: locale, arguments: $1) }
+        { key, arguments in
+            if key == .routineWeeklyWords, locale == "vi", arguments.first == "CN" {
+                return "Chủ nhật lúc " + (arguments.count > 1 ? arguments[1] : "")
+            }
+            var value = Self.templates[locale]?[key] ?? Self.templates["en"]?[key] ?? key.rawValue
+            for (index, argument) in arguments.enumerated() {
+                value = value.replacingOccurrences(of: "%\(index + 1)$@", with: argument)
+            }
+            return value
+        }
     }
 
     func testScheduleSentencesFollowDesktop() {
@@ -139,26 +170,12 @@ final class AssistantRoutineWordsTests: XCTestCase {
         XCTAssertEqual(AssistantRoutineWords.title(fromInstruction: String(repeating: "x", count: 200)).count, 120)
     }
 
-    func testEveryPolishWordIsWrittenInEveryLocale() {
-        let vietnamese = CharacterSet(charactersIn: "ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ")
-        for locale in AssistantRoutinePolishCopy.locales {
-            for key in AssistantRoutinePolishCopy.Key.allCases {
-                let value = AssistantRoutinePolishCopy.text(key, locale: locale, arguments: ["1", "2"])
-                XCTAssertNotEqual(value, key.rawValue, "\(locale) \(key)")
-                XCTAssertFalse(value.contains("%1$@") || value.contains("%2$@"), "\(locale) \(key)")
-                if locale != "vi" {
-                    XCTAssertNil(value.lowercased().rangeOfCharacter(from: vietnamese), "\(locale): \(value)")
-                }
-                if ["ja", "zh", "zh-Hant"].contains(locale) {
-                    XCTAssertNil(value.rangeOfCharacter(from: .init(charactersIn: "abcdefghijklmnopqrstuvwxyz")),
-                                 "\(locale): \(value)")
-                }
-            }
-        }
-        XCTAssertEqual(AssistantRoutinePolishCopy.text(.routineQuotaReached, locale: "en", arguments: ["64"]),
-                       "You have 64 routines. Delete one to add another.")
+    func testPolishKeysExposePinnedExportPaths() {
         XCTAssertEqual(AssistantRoutinePolishCopy.Key.routineSaveAndRun.exportKey,
                        "src.matrix.assistant-card.copy.assistantCardCopies.routineSaveAndRun")
+        for key in AssistantRoutinePolishCopy.Key.allCases {
+            XCTAssertTrue(key.exportKey.hasPrefix("src.matrix.assistant-card.copy.assistantCardCopies."), key.rawValue)
+        }
     }
 
     func testWeekdayChipsAreDesktopsWords() {
@@ -170,23 +187,14 @@ final class AssistantRoutineWordsTests: XCTestCase {
     }
 }
 
-/// AS-4: desktop's delete wording and who may be deleted.
+/// AS-4: desktop's delete wording export keys (all 6 pinned under mobileScreensCopy.shell.*).
 final class AssistantShellPendingCopyTests: XCTestCase {
-    func testEveryRetireWordIsDesktopsInEveryLocale() {
-        for locale in AssistantShellPendingCopy.locales {
-            for key in AssistantShellPendingCopy.Key.allCases {
-                let value = AssistantShellPendingCopy.text(key, locale: locale, name: "Mai")
-                XCTAssertNotEqual(value, key.rawValue, "\(locale) \(key)")
-                XCTAssertFalse(value.contains("%1$@"), "\(locale) \(key)")
-            }
-        }
-        XCTAssertEqual(AssistantShellPendingCopy.text(.agentRetireTitle, locale: "en", name: "Mai"),
-                       "Delete Mai permanently?")
-        XCTAssertEqual(AssistantShellPendingCopy.text(.agentRetireBody, locale: "vi", name: "Mai")
-            .components(separatedBy: "Mai").count - 1, 2)
-        XCTAssertEqual(AssistantShellPendingCopy.text(.agentRetireConfirm, locale: "ja"), "削除")
+    func testRetireKeysPointToPinnedShellExportKeys() {
         XCTAssertEqual(AssistantShellPendingCopy.Key.agentRetireBody.exportKey,
-                       "desktop.matrixShell.agentRetireBody")
+                       "src.matrix.mobile-copy.mobileScreensCopy.shell.agentRetireBody")
+        for key in AssistantShellPendingCopy.Key.allCases {
+            XCTAssertTrue(key.exportKey.hasPrefix("src.matrix.mobile-copy.mobileScreensCopy.shell."), key.rawValue)
+        }
     }
 }
 

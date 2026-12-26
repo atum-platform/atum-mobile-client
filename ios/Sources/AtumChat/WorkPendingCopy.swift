@@ -15,7 +15,6 @@ public enum WorkPendingCopy {
         case filterAccessibilityHint
         case filterByMac
         case filterByStatus
-        case allMacs
         case hostsSectionTitle
         case hostOnline
         case hostAsleep
@@ -25,13 +24,11 @@ public enum WorkPendingCopy {
         /// Placeholders: {count} (%1$lld)
         case tabBadgeApprovalsCount
         case groupNeedsYou
-        case statusActive
         case statusWaitingApproval
         case statusWaitingQuestion
         case statusQueued
         case statusIdle
         case statusCancelled
-        case statusUnknown
         case pendingCountOne
         /// Placeholders: {count} (%1$lld)
         case pendingCountMany
@@ -65,13 +62,11 @@ public enum WorkPendingCopy {
         case emptyFilteredTitle
         case emptyFilteredBody
         case clearFiltersAction
-        case listGroupPartialNotice
         case listRefreshingNotice
         /// Placeholders: {time} (%1$@)
         case detailLastUpdated
         case detailLiveStatus
         case detailRefreshing
-        case detailReconnectingNotice
         case detailOfflineNotice
         /// Placeholders: {host} (%1$@)
         case detailMacDisconnectedNotice
@@ -80,8 +75,6 @@ public enum WorkPendingCopy {
         case detailWithdrawnBody
         case detailReadOnlyBanner
         case detailPartialHistoryNotice
-        case detailTruncatedNotice
-        case detailRedactedNotice
         case detailOlderHistoryButton
         case workItemCommand
         case workItemCommandRunning
@@ -102,11 +95,6 @@ public enum WorkPendingCopy {
         case roleOwner
         case roleAssistant
         case actionStartTask
-        case actionStartingTask
-        case actionStopTask
-        case actionStoppingTask
-        case stopConfirmTitle
-        case stopConfirmBody
         case replyPlaceholder
         case replySendAccessibilityLabel
         case replySending

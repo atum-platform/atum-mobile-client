@@ -1924,22 +1924,14 @@ struct AssistantCardCopy {
         design.text(key.rawValue, arguments: arguments)
     }
 
-    /// A routine word the pin may not carry yet: the pin first, then
-    /// desktop's own value in the app language (`AssistantRoutinePendingCopy`).
+    /// A pinned routine status word (`assistantCardCopies`).
     func routine(_ key: AssistantRoutinePendingCopy.Key, name: String? = nil) -> String {
-        if design.copy.contains(key.exportKey) {
-            return design.text(key.exportKey, words: name.map { [$0] } ?? [])
-        }
-        return AssistantRoutinePendingCopy.text(key, locale: design.locale, name: name)
+        design.text(key.exportKey, words: name.map { [$0] } ?? [])
     }
 
-    /// An AS-6 routine word: the pin first, then desktop's own value in the
-    /// app language (`AssistantRoutinePolishCopy`).
+    /// A pinned AS-6 routine polish word (`assistantCardCopies`).
     func polish(_ key: AssistantRoutinePolishCopy.Key, _ arguments: [String] = []) -> String {
-        if design.copy.contains(key.exportKey) {
-            return design.text(key.exportKey, words: arguments)
-        }
-        return AssistantRoutinePolishCopy.text(key, locale: design.locale, arguments: arguments)
+        design.text(key.exportKey, words: arguments)
     }
 
     /// Desktop `matrixRoutineScheduleWords`: "Every day at 8:00".
@@ -1968,9 +1960,7 @@ struct AssistantCardCopy {
 
     /// The value beside "Routines": "3 routines", "None yet", "Chưa có".
     func routineCount(_ count: Int) -> String {
-        let key = AssistantCardCopyKey.routineCount.rawValue
-        if design.copy.contains(key) { return design.text(key, arguments: [.number(Int64(max(0, count)))]) }
-        return AssistantRoutinePendingCopy.count(count, locale: design.locale)
+        design.text(AssistantCardCopyKey.routineCount.rawValue, arguments: [.number(Int64(max(0, count)))])
     }
 }
 
@@ -1982,17 +1972,13 @@ struct AssistantRetireActions {
     let retire: @MainActor () async -> AssistantRetireResult
 }
 
-/// Desktop's delete and name-refusal words: the pin first, then desktop's
-/// own `t.matrixShell` values in the app language (`AssistantShellPendingCopy`).
+/// Pinned shell words for retiring an assistant and name refusals.
 @MainActor
 struct AssistantRetireCopy {
     let design: LiveDesign
 
     func text(_ key: AssistantShellPendingCopy.Key, name: String? = nil) -> String {
-        if design.copy.contains(key.exportKey) {
-            return design.text(key.exportKey, words: name.map { [$0] } ?? [])
-        }
-        return AssistantShellPendingCopy.text(key, locale: design.locale, name: name)
+        design.text(key.exportKey, words: name.map { [$0] } ?? [])
     }
 }
 

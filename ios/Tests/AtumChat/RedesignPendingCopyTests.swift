@@ -8,12 +8,12 @@ import XCTest
 /// byte the lock.
 final class RedesignPendingCopyTests: XCTestCase {
     func testEveryKeyHasAllFiveLocalesNonEmptyAndNFC() {
-        XCTAssertEqual(RedesignPendingCopy.Key.allCases.count, 43)
+        XCTAssertEqual(RedesignPendingCopy.Key.allCases.count, 27)
         XCTAssertEqual(RedesignPendingCopy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
         var count = 0
         for locale in RedesignPendingCopy.locales {
             let table = RedesignPendingCopy.tables[locale] ?? [:]
-            XCTAssertEqual(table.count, 43, locale)
+            XCTAssertEqual(table.count, 27, locale)
             for key in RedesignPendingCopy.Key.allCases {
                 let value = table[key] ?? ""
                 XCTAssertFalse(value.isEmpty, "\(locale) \(key)")
@@ -27,7 +27,7 @@ final class RedesignPendingCopyTests: XCTestCase {
                 count += 1
             }
         }
-        XCTAssertEqual(count, 215)
+        XCTAssertEqual(count, 135)
     }
 
     func testTableMatchesTheLockByteForByte() {
@@ -48,8 +48,6 @@ final class RedesignPendingCopyTests: XCTestCase {
         XCTAssertEqual(RedesignPendingCopy.text(.screenPreferences, locale: "vi"), "Tùy chọn")
         XCTAssertEqual(RedesignPendingCopy.text(.spaceSwitcherTitle, locale: "zh_TW"), "切換空間")
         XCTAssertEqual(RedesignPendingCopy.text(.spaceSwitcherTitle, locale: "zh-Hans"), "切换空间")
-        XCTAssertEqual(RedesignPendingCopy.text(.spacePersonalSubtitle, locale: "en"),
-                       "Your chats, assistants, and Drive")
         XCTAssertEqual(RedesignPendingCopy.text(.voiceMarkHintSingle, locale: "ko"), "Starts a recording.")
         XCTAssertEqual(RedesignPendingCopy.text(.captureAccessoryByteProgress, locale: "en",
                                                 values: ["sent": "1.2 MB", "total": "4 MB"]),
@@ -87,9 +85,9 @@ final class RedesignPendingCopyTests: XCTestCase {
                        "Cài đặt SKINEXA")
     }
 
-    func testWorkIsNeverClaimedOutsideTheWithWorkKey() {
+    func testWorkIsNeverClaimedInRemainingKeys() {
         for locale in RedesignPendingCopy.locales {
-            for key in RedesignPendingCopy.Key.allCases where key != .spacePersonalSubtitleWithWork {
+            for key in RedesignPendingCopy.Key.allCases {
                 XCTAssertFalse(RedesignPendingCopy.tables[locale]?[key]?.contains("Work") ?? true, "\(locale) \(key)")
             }
         }

@@ -58,7 +58,6 @@ public enum AppleSourcesPendingCopy {
         case confirmTitleCreateEvent = "confirm.title.createEvent"
         case confirmTitleCreateReminder = "confirm.title.createReminder"
         case confirmTitleCompleteReminder = "confirm.title.completeReminder"
-        case confirmTitleUpdateEvent = "confirm.title.updateEvent"
         case fieldTitle = "field.title"
         case fieldWhen = "field.when"
         case fieldAllDay = "field.allDay"
@@ -73,7 +72,6 @@ public enum AppleSourcesPendingCopy {
         case repeatYearly = "repeat.yearly"
         case reasonExternalContent = "reason.externalContent"
         case reasonDestinationUnverified = "reason.destinationUnverified"
-        case reasonDestinationShared = "reason.destinationShared"
         case confirmSave = "confirm.save"
         case confirmCancel = "confirm.cancel"
         case confirmTimedOut = "confirm.timedOut"
@@ -94,7 +92,6 @@ public enum AppleSourcesPendingCopy {
         case errorOsDeniedContacts = "error.osDenied.contacts"
         case errorRestricted = "error.restricted"
         case errorUnavailable = "error.unavailable"
-        case errorNotNowSuppressed = "error.notNowSuppressed"
 
         public static let namespace = "shared.matrix-phone-apple-sources-copy.copy."
         public var exportKey: String { Self.namespace + rawValue }
@@ -116,15 +113,6 @@ public enum AppleSourcesPendingCopy {
             "zh-Hant": "隨時可在「設定 › 連接」中關閉，也可以在 iOS 設定中管理存取權限。",
         ],
     ])
-
-    /// Section A: the three iOS permission purpose strings
-    /// (`src.matrix.mobile-copy.mobilePhoneCopy.{calendarsFullAccessUsage,
-    /// remindersFullAccessUsage, contactsUsage}`), projected into
-    /// `ios/App/InfoPlist.xcstrings` by `scripts/generate-info-plist-localization.py`
-    /// and mirrored here so a test can hold the two tables together.
-    public static let purposeStrings: [String: [String: String]] = AtumCopyTable.load(
-        named: "AppleSourcesPurposeStrings", bundle: AtumCopyTable.resourceBundle
-    ).entries
 
     /// The pending value in `locale` (any spelling; English for a locale
     /// without a table).

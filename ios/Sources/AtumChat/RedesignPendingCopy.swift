@@ -29,39 +29,23 @@ public enum RedesignPendingCopy {
         case captureAccessorySendingOne
         case captureAccessorySendingCount
         case captureAccessoryByteProgress
-        case captureAccessoryOfflineWaitingOne
         case captureAccessoryOfflineWaitingCount
-        case captureAccessoryOfflineWaitingShort
         case captureAccessoryHeldOne
         case captureAccessoryHeldCount
         case captureAccessorySentTo
-        case captureAccessoryResultInChat
         case captureAccessoryOpenRecordingsHint
-        case captureTrackUpload
-        case captureTrackProcessing
-        case captureProcessingNotStarted
-        case captureProcessingNotReported
         case captureUploadNextTryInSeconds
         case spaceSwitcherTitle
-        case spacePersonalSubtitle
-        case spacePersonalSubtitleWithWork
         case spaceTeamSpacesHeading
-        case spaceRoleEmployee
-        case spaceConfirmedCompaniesFootnote
         case spaceSwitchedToCompany
-        case spacePersonalChatsHidden
         case spaceBackInPersonal
         case spaceAvatarSwitchLabel
-        case spaceAppSettingsRowTitle
-        case spaceSettingsRowSubtitle
         case spaceMembershipRevokedNotice
         case spaceMembershipRevokedFallback
         case spaceCreateNewTeam
         case spaceRowOpenSettingsLabel
         case spaceCompanyOpenSettingsLabel
         case captureHardwarePersonalDestination
-        case captureHardwarePersonalOnly
-        case captureHardwareControlDescription
 
         public var exportKey: String { "src.matrix.mobile-redesign.copy.copies." + rawValue }
 
@@ -85,7 +69,7 @@ public enum RedesignPendingCopy {
 
     /// FNV-1a 64 of the locked table (key, locale, value in spec order), so a
     /// test proves the table still matches the lock byte for byte.
-    static let lockDigest: UInt64 = 0xd0e988bab9c8212b
+    static let lockDigest: UInt64 = 0x53c6343f316d4443
 
     /// The value in `locale` (English for a locale without a table), with each
     /// `{name}` replaced by `values[name]` in a single pass.

@@ -16,63 +16,27 @@ import Foundation
 /// `%1$lld`, `%2$lld`). `format(_:arguments:)` resolves tokens in a single pass
 /// so filled argument values are never re-scanned as format tokens.
 public enum ContactsDiscoveryReachPendingCopy {
-    public static let canonicalTableSHA256 = "e0e1df18ececaf4e5447ba8d49ab8132b123561cfd4dcc704738cea30aefc1f1"
+    public static let canonicalTableSHA256 = "3f28bf9e7008a5e43952bdc50f8357988f26ad9470811e6cffcdc1ecf1a99224"
 
     public enum Key: String, CaseIterable, Sendable {
         // 1. `D0` / `M1` — Invitation Accept Auto-Connect Disclosure (Track 1A)
-        case inviteAcceptTitle
         case inviteAcceptFromTitle
-        case inviteAcceptDisclosureHeading
         case inviteAcceptDisclosureBody
-        case inviteAcceptDisclosureGenericBody
-        case inviteAcceptDisclosureReachNote
-        case inviteAcceptConfirmAction
-        case inviteAcceptAcceptingAction
-        case inviteAcceptDeclineAction
         case inviteAcceptPostBanner
-        case inviteAcceptPostBannerGeneric
         case inviteAcceptedByInviteeBanner
-        case inviteAcceptPostOpenContactAction
-        case inviteAcceptProvenanceBadge
-        case inviteAcceptProvenanceHint
         case inviteAcceptAutoConnectSkippedNotice
-        case inviteAcceptBookFullNotice
-        case inviteAcceptErrorExpired
-        case inviteAcceptErrorUnavailable
         // 2A. Invite-Origin Contacts ("From invitations"), Keep / Remove, & Suggestions (`D1`, `M1`)
-        case fromInvitationsSectionTitle
-        case fromInvitationsSectionSubtitle
-        case fromInvitationsEmptyTitle
-        case fromInvitationsEmptyBody
-        case keepAction
-        case keepingAction
         case keepConfirmTitle
         case keepConfirmBodyReachOff
         case keepConfirmBodyReachOn
         case keepSuccessToast
         case keepSuccessWithReachToast
-        case keepConflictReloadNotice
-        case keepAlreadyKeptNotice
-        case keepErrorUnavailable
-        case dismissInviteContactAction
         case dismissInviteContactConfirmTitle
-        case dismissInviteContactConfirmBody
         case dismissInviteContactSuccessToast
-        case suggestionsSectionTitle
-        case suggestionsSectionSubtitle
-        case suggestionsEmptyTitle
-        case suggestionsEmptyBody
-        case suggestionsLoading
-        case suggestionsLoadError
-        case suggestionsSaveOneAction
-        case suggestionsSaveAllAction
         case suggestionsSaveAllProgress
         case suggestionsSaveAllDone
         case suggestionsSaveAllPartialRateLimit
         case suggestionsSaveAllPartialCapReached
-        case suggestionsDismissAction
-        case suggestionsSourceDirectChat
-        case suggestionsSourceTeamSpace
         // 2B. Single-Contact Discovery Picker & Privacy-Safe Lookup (`M2`, `D1`)
         case pickerEntryAction
         case pickerDisclosureTitle
@@ -82,12 +46,9 @@ public enum ContactsDiscoveryReachPendingCopy {
         case pickerSearching
         case pickerHitTitle
         case pickerHitSaveAction
-        case pickerHitMessageAction
         case pickerUnavailableFallback
         case lookupNeutralMissTitle
         case lookupNeutralMissBody
-        case lookupInviteAction
-        case lookupRateLimited
         case lookupRateLimitedWithWait
         case lookupServiceUnavailable
         // 3A. Assistant Reachability Settings, Onboarding Prompt, Ceilings & Billing Honesty
@@ -95,10 +56,7 @@ public enum ContactsDiscoveryReachPendingCopy {
         case reachToggleTitle
         case reachToggleSubtitleOff
         case reachToggleSubtitleOn
-        case reachOnboardingTitle
         case reachOnboardingBody
-        case reachOnboardingEnableAction
-        case reachOnboardingNotNowAction
         case reachConfirmTitle
         case reachConfirmBudgetLine
         case reachConfirmBillingLine
@@ -133,10 +91,8 @@ public enum ContactsDiscoveryReachPendingCopy {
         case personCardReachNeedsKeepBadge
         case personCardReachDisabledBadge
         case personCardReachBlockedBadge
-        case personCardReachToggleLabel
         case personCardReachCapDetail
         case personCardBlockAssistantAction
-        case personCardBlockContactAction
         case personCardUnblockAction
         case blockAssistantConfirmTitle
         case blockAssistantConfirmBody
@@ -155,10 +111,6 @@ public enum ContactsDiscoveryReachPendingCopy {
         case unblockSuccessToast
         case blockActionError
         // 3C. Visitor-Facing Action, Preparing State & Privacy-Preserving Refusals
-        case visitorMessageAssistantAction
-        case visitorStartingChat
-        case visitorPreparingTitle
-        case visitorPreparingBody
         case visitorRefusalUnavailable
         case visitorRefusalTryLater
         case visitorRateLimited
@@ -196,15 +148,11 @@ public enum ContactsDiscoveryReachPendingCopy {
         case strangersPromoteConfirmTitle
         case strangersPromoteConfirmBody
         case strangersPromoteConfirmAction
-        case strangersDeclineAction
-        case strangersPauseAction
-        case strangersResumeAction
         case strangersApprovedToast
         case strangersPromotedToast
         case strangersActionError
         // 4C. Stranger Chat Warning, Report, Block & Leave Sheet
         case strangerChatBanner
-        case strangerPendingBanner
         case strangerSafetyMenuAction
         case strangerReportSheetTitle
         case strangerReportSheetSubtitle

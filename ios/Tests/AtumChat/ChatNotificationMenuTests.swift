@@ -175,18 +175,4 @@ final class ChatNotificationMenuTests: XCTestCase {
         XCTAssertNil(state.legacyChannel)
         XCTAssertEqual(state.selected, .all)
     }
-
-    func testPendingCopyCoversEveryKeyInEveryPhoneLocale() {
-        XCTAssertEqual(Set(ChatNotificationPendingCopy.tables.keys),
-                       Set(ChatNotificationCopyKey.allCases.map(\.rawValue)))
-        for key in ChatNotificationCopyKey.allCases {
-            for locale in ["en", "vi", "ja", "zh", "zh-Hant"] {
-                XCTAssertFalse(ChatNotificationPendingCopy.tables[key.rawValue]?[locale]?.isEmpty ?? true,
-                               "\(locale) \(key.rawValue)")
-            }
-        }
-        XCTAssertEqual(ChatNotificationPendingCopy.text(.modeMentions, locale: "en"), "Mentions & keywords")
-        XCTAssertEqual(ChatNotificationPendingCopy.text(.modeOff, locale: "vi"), "Tắt")
-        XCTAssertEqual(ChatNotificationPendingCopy.text(.modeRestoreDefault, locale: "fr"), "Restore default")
-    }
 }
