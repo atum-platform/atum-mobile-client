@@ -3,6 +3,7 @@ import XCTest
 @testable import AtumNativeAPI
 
 final class GoogleConnectionsAndProposalsTests: XCTestCase {
+    override func tearDown() { StubURLProtocol.state.reset(); super.tearDown() }
 
     // MARK: - B-S1: Forward-Compatible AccountConnections + Google Projection
 
@@ -198,7 +199,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
 
         let statusReq = try XCTUnwrap(GoogleCoreTestURLProtocol.recorded.last)
         XCTAssertEqual(statusReq.method, "GET")
-        XCTAssertEqual(statusReq.url.absoluteString, "https://api.atumplatform.com/api/matrix/v1/google/status")
+        XCTAssertEqual(statusReq.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/google/status")
         XCTAssertEqual(statusReq.headers["Authorization"], "Bearer fixture-bearer-refreshed")
         XCTAssertNil(statusReq.headers["Cookie"])
         XCTAssertNil(statusReq.headers["x-atum-principal"])
@@ -220,7 +221,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
 
         let connectReq = try XCTUnwrap(GoogleCoreTestURLProtocol.recorded.first)
         XCTAssertEqual(connectReq.method, "POST")
-        XCTAssertEqual(connectReq.url.absoluteString, "https://api.atumplatform.com/api/matrix/v1/google/connect")
+        XCTAssertEqual(connectReq.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/google/connect")
         XCTAssertEqual(connectReq.headers["Authorization"], "Bearer fixture-bearer-initial")
         XCTAssertNil(connectReq.headers["Cookie"])
         XCTAssertNil(connectReq.headers["x-atum-principal"])
@@ -242,7 +243,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
 
         let disconnectReq = try XCTUnwrap(GoogleCoreTestURLProtocol.recorded.first)
         XCTAssertEqual(disconnectReq.method, "POST")
-        XCTAssertEqual(disconnectReq.url.absoluteString, "https://api.atumplatform.com/api/matrix/v1/google/disconnect")
+        XCTAssertEqual(disconnectReq.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/google/disconnect")
         XCTAssertEqual(disconnectReq.headers["Authorization"], "Bearer fixture-bearer-initial")
         XCTAssertNil(disconnectReq.headers["Cookie"])
         XCTAssertNil(disconnectReq.headers["x-atum-principal"])
@@ -551,7 +552,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         // Verify GET headers (mandatory X-Atum-Host-Bridge-Contract + Bearer, no query, no cookies)
         let getReq = try XCTUnwrap(GoogleCoreTestURLProtocol.recorded.last)
         XCTAssertEqual(getReq.method, "GET")
-        XCTAssertEqual(getReq.url.absoluteString, "https://api.atumplatform.com/api/connections/google/proposals")
+        XCTAssertEqual(getReq.url?.absoluteString, "https://api.atumplatform.com/api/connections/google/proposals")
         XCTAssertEqual(getReq.headers["Authorization"], "Bearer fixture-owner-jwt")
         XCTAssertEqual(getReq.headers["X-Atum-Host-Bridge-Contract"], "atum.s2.host-bridge/1.0.0")
         XCTAssertNil(getReq.headers["Cookie"])
@@ -586,8 +587,8 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         ]
         for (recorded, expected) in zip(GoogleCoreTestURLProtocol.recorded, expectedActions) {
             XCTAssertEqual(recorded.method, expected.2)
-            XCTAssertEqual(recorded.url.path, expected.0)
-            XCTAssertNil(recorded.url.query)
+            XCTAssertEqual(recorded.url?.path, expected.0)
+            XCTAssertNil(recorded.url?.query)
             XCTAssertNil(recorded.headers["Cookie"])
             XCTAssertNil(recorded.headers["x-atum-principal"])
             XCTAssertEqual(recorded.headers["X-Atum-Host-Bridge-Contract"], "atum.s2.host-bridge/1.0.0")
@@ -821,150 +822,6 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
 }
 
 // MARK: - Test Doubles
-
-private final class DelayedOutcome<T: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var started = false
-    private var startedWaiter: CheckedContinuation<Void, Never>?
-    private var resultWaiter: CheckedContinuation<Result<T, any Error>, Never>?
-    private var bufferedResult: Result<T, any Error>?
-
-    func waitUntilStarted() async {
-        await withCheckedContinuation { continuation in
-            let alreadyStarted: Bool = lock.withLock {
-                if started { return true }
-                startedWaiter = continuation
-                return false
-            }
-            if alreadyStarted { continuation.resume() }
-        }
-    }
-
-    func waitForResult() async throws -> T {
-        let result: Result<T, any Error> = await withCheckedContinuation { continuation in
-            let immediate: (CheckedContinuation<Void, Never>?, Result<T, any Error>?) = lock.withLock {
-                started = true
-                let sw = startedWaiter
-                startedWaiter = nil
-                if let buffered = bufferedResult {
-                    bufferedResult = nil
-                    return (sw, buffered)
-                }
-                resultWaiter = continuation
-                return (sw, nil)
-            }
-            immediate.0?.resume()
-            if let buffered = immediate.1 {
-                continuation.resume(with: .success(buffered))
-            }
-        }
-        return try result.get()
-    }
-
-    func resume(with result: Result<T, any Error>) {
-        let waiter: CheckedContinuation<Result<T, any Error>, Never>? = lock.withLock {
-            if let w = resultWaiter {
-                resultWaiter = nil
-                return w
-            }
-            bufferedResult = result
-            return nil
-        }
-        waiter?.resume(with: .success(result))
-    }
-}
-
-@MainActor
-private final class StubGoogleConnectionAPI: GoogleConnectionAPI {
-    var statusCalls = 0
-    var lastConnectRequestID: NativeID?
-    var lastDisconnectExpectedRevision: Int?
-    var nextStatus: Result<GoogleConnectionStatus, any Error> = .success(GoogleConnectionStatus(revision: 0, state: .disconnected))
-    var nextConnect: Result<GoogleConnectAuthorization, any Error>?
-    var nextDisconnect: Result<GoogleDisconnectResponse, any Error>?
-    var delayedStatus: DelayedOutcome<GoogleConnectionStatus>?
-    var delayedConnect: DelayedOutcome<GoogleConnectAuthorization>?
-
-    func googleConnectionStatus(isCurrent: @escaping NativeDispatchGate) async throws -> GoogleConnectionStatus {
-        statusCalls += 1
-        if let delayed = delayedStatus {
-            delayedStatus = nil
-            return try await delayed.waitForResult()
-        }
-        return try nextStatus.get()
-    }
-
-    func beginGoogleConnection(requestID: NativeID,
-                               isCurrent: @escaping NativeDispatchGate) async throws -> GoogleConnectAuthorization {
-        lastConnectRequestID = requestID
-        if let delayed = delayedConnect {
-            delayedConnect = nil
-            return try await delayed.waitForResult()
-        }
-        return try nextConnect!.get()
-    }
-
-    func disconnectGoogleConnection(requestID: NativeID,
-                                    expectedRevision: Int,
-                                    isCurrent: @escaping NativeDispatchGate) async throws -> GoogleDisconnectResponse {
-        lastDisconnectExpectedRevision = expectedRevision
-        return try nextDisconnect!.get()
-    }
-}
-
-@MainActor
-private final class StubGoogleProposalsAPI: GoogleProposalsAPI {
-    var nextList: Result<GoogleProposalsResponse, any Error> = .success(GoogleProposalsResponse(proposals: []))
-    var delayedList: DelayedOutcome<GoogleProposalsResponse>?
-    var delayedDelivery: DelayedOutcome<GoogleProposalReceipt>?
-    var delayedApprove: DelayedOutcome<GoogleProposalReceipt>?
-    var nextDeclineError: GoogleProposalsFailure?
-
-    var deliveredCalls: [(String, String)] = []
-    var approveCalls: [(String, String)] = []
-    var declineCalls: [(String, String)] = []
-
-    func googleProposals(isCurrent: @escaping NativeDispatchGate) async throws -> GoogleProposalsResponse {
-        if let delayed = delayedList {
-            delayedList = nil
-            return try await delayed.waitForResult()
-        }
-        return try nextList.get()
-    }
-
-    func markGoogleProposalDelivered(proposalId: String,
-                                     digest: String,
-                                     isCurrent: @escaping NativeDispatchGate) async throws -> GoogleProposalReceipt {
-        deliveredCalls.append((proposalId, digest))
-        if let delayed = delayedDelivery {
-            delayedDelivery = nil
-            return try await delayed.waitForResult()
-        }
-        return GoogleProposalReceipt(proposalId: proposalId, digest: digest, status: .delivered)
-    }
-
-    func approveGoogleProposal(proposalId: String,
-                               digest: String,
-                               isCurrent: @escaping NativeDispatchGate) async throws -> GoogleProposalReceipt {
-        approveCalls.append((proposalId, digest))
-        if let delayed = delayedApprove {
-            delayedApprove = nil
-            return try await delayed.waitForResult()
-        }
-        return GoogleProposalReceipt(proposalId: proposalId, digest: digest, status: .confirmed)
-    }
-
-    func declineGoogleProposal(proposalId: String,
-                               digest: String,
-                               isCurrent: @escaping NativeDispatchGate) async throws -> GoogleProposalReceipt {
-        declineCalls.append((proposalId, digest))
-        if let err = nextDeclineError {
-            nextDeclineError = nil
-            throw err
-        }
-        return GoogleProposalReceipt(proposalId: proposalId, digest: digest, status: .declined)
-    }
-}
 
 private enum GoogleCoreTestURLProtocol {
     static var recorded: [StubURLProtocol.CapturedRequest] { StubURLProtocol.state.captured }

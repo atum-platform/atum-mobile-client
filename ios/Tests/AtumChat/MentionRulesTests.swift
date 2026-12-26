@@ -205,31 +205,5 @@ final class MentionRulesTests: XCTestCase {
         XCTAssertFalse(ComposerRules.offersMentions(kind: .appBot))
     }
 
-    final class PayloadSource: ChatTimelineSource, @unchecked Sendable {
-        struct Sent { let text: String; let mentions: OutgoingMentions }
-        private let lock = NSLock()
-        private var _sent = [Sent]()
-        let outputs = AsyncStream<ChatTimelineOutput> { $0.finish() }
-        var sent: [Sent] { lock.lock(); defer { lock.unlock() }; return _sent }
-        private func add(_ item: Sent) { lock.lock(); _sent.append(item); lock.unlock() }
-
-        func start() async {}
-        func stop() async {}
-        func send(text: String, replyTo eventID: String?) async throws {
-            add(Sent(text: text, mentions: .none))
-        }
-        func send(text: String, replyTo eventID: String?, mentions: OutgoingMentions) async throws {
-            add(Sent(text: text, mentions: mentions))
-        }
-        func edit(_ item: ChatEventRef, text: String) async throws {}
-        func redact(_ item: ChatEventRef) async throws {}
-        func toggleReaction(_ item: ChatEventRef, key: String) async throws {}
-        func isSendQueueEnabled() async -> Bool { true }
-        func enableSendQueue() async {}
-        func retrySend(_ item: ChatEventRef) async throws {}
-        func abortSend(_ item: ChatEventRef) async throws {}
-        func paginateBackwards(numEvents: UInt16) async throws -> Bool { false }
-        func sendReceipt(_ receipt: ChatReceipt) async throws {}
-        func fetchReplyDetails(eventID: String) async {}
-    }
+    typealias PayloadSource = StubChatTimelineSource
 }

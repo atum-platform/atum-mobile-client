@@ -27,6 +27,7 @@ final class MASHTTPTests: XCTestCase {
         object["id_token"] = id
         return try JSONSerialization.data(withJSONObject: object)
     }
+    override func setUp() { super.setUp(); MASProtocol.state.reset() }
     override func tearDown() { MASProtocol.state.reset(); super.tearDown() }
 
     func testPublicDiscoveryUsesExactIssuerAndNoAmbientCredentials() async throws {

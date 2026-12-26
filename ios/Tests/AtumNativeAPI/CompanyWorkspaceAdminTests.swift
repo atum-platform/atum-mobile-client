@@ -374,7 +374,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     // MARK: - Client
 
     @MainActor
-    private func makeClient(rejected: AdminLockedBox<Int>? = nil) -> NativeDomainClient {
+    private func makeClient(rejected: TestLockedBox<Int>? = nil) -> NativeDomainClient {
         NativeDomainClient(testAuthorization: { refresh in refresh ? "bearer-token-2" : "bearer-token-1" },
                            protocolClasses: [StubURLProtocol.self],
                            onAuthenticationFailure: { _ in rejected?.mutate { $0 += 1 } })
@@ -1335,7 +1335,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     func testCompanySwitchClosesDispatchGateAndIsolatesLateAnswer() async throws {
         let (store, api, a) = try await readyOwnerStore()
         let b = try NativeID(Self.companyB)
-        let selection = AdminLockedBox(a)
+        let selection = TestLockedBox(a)
         let active: NativeDispatchGate = { selection.value == a }
         let change = Task { await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin,
                                                          isActive: active) }

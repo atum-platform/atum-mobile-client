@@ -311,7 +311,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         store.select(companyID: a)
         var previous: CompanyWorkspaceThemeColor?
         for (index, hex) in ["#112233", "#445566"].enumerated() {
-            let changed = ThemeLockedBox(false)
+            let changed = TestLockedBox(false)
             let accent = withObservationTracking {
                 store.activeTokens?.light.accent
             } onChange: { changed.mutate { $0 = true } }

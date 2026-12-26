@@ -263,27 +263,4 @@ private actor AsyncGate {
     }
 }
 
-@MainActor
-private final class BridgeMockClient: ChatMemoryClientProtocol {
-    var fetchCount = 0
-    var setCount = 0
-    var fetch: ChatMemoryRoom?
-    var set: (@MainActor (ChatMemorySetRequest) async throws -> ChatMemoryRoom)?
-
-    func listRooms(isCurrent: @escaping NativeDispatchGate) async throws -> ChatMemoryListResponse {
-        throw ChatMemoryFailure.unknown
-    }
-
-    func fetchRoom(roomID: String, isCurrent: @escaping NativeDispatchGate) async throws -> ChatMemoryRoom {
-        fetchCount += 1
-        guard isCurrent(), let fetch else { throw ChatMemoryFailure.unknown }
-        return fetch
-    }
-
-    func setRoomMemory(_ request: ChatMemorySetRequest,
-                       isCurrent: @escaping NativeDispatchGate) async throws -> ChatMemoryRoom {
-        setCount += 1
-        guard isCurrent(), let set else { throw ChatMemoryFailure.unknown }
-        return try await set(request)
-    }
-}
+private typealias BridgeMockClient = StubChatMemoryClient

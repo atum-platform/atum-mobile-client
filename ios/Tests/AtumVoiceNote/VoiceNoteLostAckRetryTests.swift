@@ -629,20 +629,4 @@ private final class FakeHomeserver {
     }
 }
 
-@MainActor
-private final class StubRecorder: VoiceNoteRecording {
-    var file: VoiceNoteFile?
-    private var update: (@MainActor (VoiceNoteCaptureUpdate) -> Void)?
-
-    func requestPermission() async -> Bool { true }
-    func start(update: @escaping @MainActor (VoiceNoteCaptureUpdate) -> Void) throws { self.update = update }
-    func stop() {
-        let callback = update, capture = file
-        cancel()
-        if let capture { callback?(.stopped(capture)) }
-    }
-    func cancel() {
-        file = nil
-        update = nil
-    }
-}
+private typealias StubRecorder = StubVoiceNoteRecorder

@@ -13,6 +13,7 @@ import XCTest
 ///    account pre-warm, Slice 3B `fetchBootstrap`/`applyBootstrap` seam, and 4 s / 0 s cold hold cap.
 @available(macOS 14.0, *)
 @MainActor final class SubscriptionRelay10xBootstrapTests: XCTestCase {
+    override func tearDown() { StubURLProtocol.state.reset(); super.tearDown() }
     private struct TransientNetworkError: Error {}
 
     private let agentA = try! NativeID("11111111-1111-4111-8111-1111111111a1")

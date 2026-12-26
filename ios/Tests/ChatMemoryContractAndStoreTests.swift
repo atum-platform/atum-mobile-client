@@ -1125,41 +1125,4 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
 
 // MARK: - Test Doubles
 
-@MainActor
-private final class MockChatMemoryClient: ChatMemoryClientProtocol {
-    var listRoomsCallCount = 0
-    var fetchRoomCalls: [String] = []
-    var setRoomMemoryCalls: [ChatMemorySetRequest] = []
-
-    var nextListRooms: (@MainActor () async throws -> ChatMemoryListResponse)?
-    var nextFetchRoom: (@MainActor (String) async throws -> ChatMemoryRoom)?
-    var nextFetchRoomWithGate: (@MainActor (String, @escaping NativeDispatchGate) async throws -> ChatMemoryRoom)?
-    var nextSetRoomMemory: (@MainActor (ChatMemorySetRequest) async throws -> ChatMemoryRoom)?
-
-    func listRooms(isCurrent: @escaping NativeDispatchGate) async throws -> ChatMemoryListResponse {
-        listRoomsCallCount += 1
-        guard isCurrent() else { throw ChatMemoryFailure.cancelled }
-        guard let nextListRooms else { throw ChatMemoryFailure.unknown }
-        return try await nextListRooms()
-    }
-
-    func fetchRoom(roomID: String, isCurrent: @escaping NativeDispatchGate) async throws -> ChatMemoryRoom {
-        fetchRoomCalls.append(roomID)
-        guard isCurrent() else { throw ChatMemoryFailure.cancelled }
-        if let nextFetchRoomWithGate {
-            let handler = nextFetchRoomWithGate
-            self.nextFetchRoomWithGate = nil
-            return try await handler(roomID, isCurrent)
-        }
-        guard let nextFetchRoom else { throw ChatMemoryFailure.unknown }
-        return try await nextFetchRoom(roomID)
-    }
-
-    func setRoomMemory(_ request: ChatMemorySetRequest,
-                       isCurrent: @escaping NativeDispatchGate) async throws -> ChatMemoryRoom {
-        setRoomMemoryCalls.append(request)
-        guard isCurrent() else { throw ChatMemoryFailure.cancelled }
-        guard let nextSetRoomMemory else { throw ChatMemoryFailure.unknown }
-        return try await nextSetRoomMemory(request)
-    }
-}
+private typealias MockChatMemoryClient = StubChatMemoryClient

@@ -5,6 +5,7 @@ import XCTest
 
 @available(macOS 14.0, *)
 @MainActor final class PhoneWorkSelectionTests: XCTestCase {
+    override func tearDown() { StubURLProtocol.state.reset(); super.tearDown() }
     private let agent = try! NativeID("7ad4a8b3-58fa-40b9-9f68-d595bbff618e")
     private let otherAgent = try! NativeID("7ad4a8b3-58fa-40b9-9f68-d595bbff618f")
     private let pick = WorkModelSelection(plan: .codex, model: "gpt-5.4")!

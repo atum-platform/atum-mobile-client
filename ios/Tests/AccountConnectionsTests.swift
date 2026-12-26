@@ -8,6 +8,8 @@ import XCTest
 /// phone reads and draws them, ported from the desktop's `view.ts` and its
 /// tests (`apps/desktop/src/app/connections/view.test.ts`, #106).
 final class AccountConnectionsTests: XCTestCase {
+    override func tearDown() { StubURLProtocol.state.reset(); super.tearDown() }
+
     /// The desktop's typed example (`ACCOUNT_CONNECTIONS_FIXTURE`), on the wire.
     static let fixture = Data("""
     {"profile":"atum.account-connections/1","connections":[

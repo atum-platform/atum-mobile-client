@@ -4,36 +4,22 @@ import CryptoKit
 @testable import AtumNativeAPI
 
 final class OIDCKeychainTests: XCTestCase {
-    @MainActor private final class Operations: OIDCKeychainOperations {
-        var item: [String: Any]?
-        var calls: [String] = []
-        var queries: [[String: Any]] = []
-        var failure: String?
-        var badReadback = false
-        func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
-            calls.append("read"); queries.append(query)
-            if failure == "read" { return (errSecInteractionNotAllowed, nil) }
-            guard var item else { return (errSecItemNotFound, nil) }
-            if badReadback, calls.contains("update") { item[kSecValueData as String] = Data("broken".utf8) }
-            return (errSecSuccess, item as CFDictionary)
-        }
-        func add(_ attributes: [String: Any]) -> OSStatus {
-            calls.append("add"); queries.append(attributes)
-            if failure == "add" { return errSecDuplicateItem }
-            guard item == nil else { return errSecDuplicateItem }
-            item = attributes; return errSecSuccess
-        }
-        func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
-            calls.append("update"); queries.append(query)
-            if failure == "update" { return errSecInteractionNotAllowed }
-            guard item != nil else { return errSecItemNotFound }
-            item?.merge(attributes) { _, new in new }; return errSecSuccess
-        }
-        func delete(_ query: [String: Any]) -> OSStatus {
-            calls.append("delete"); queries.append(query)
-            if failure == "delete" { return errSecInteractionNotAllowed }
-            item = nil; return errSecSuccess
-        }
+    private typealias Operations = FixtureSignOutKeychain
+
+    @MainActor private func makeOperations() -> FixtureSignOutKeychain {
+        let keychain = FixtureSignOutKeychain(); keychain.matchAttributes = false; return keychain
+    }
+
+    @MainActor private func setFailure(_ operations: FixtureSignOutKeychain, _ failure: String?) {
+        operations.copyOverride = failure == "read" ? { _ in (errSecInteractionNotAllowed, nil) }
+            : failure == "readback" ? { [weak operations] _ in
+                guard let operations, var item = operations.item else { return (errSecItemNotFound, nil) }
+                if operations.calls.contains("update") { item[kSecValueData as String] = Data("broken".utf8) }
+                return (errSecSuccess, item as CFDictionary)
+            } : nil
+        operations.addOverride = failure == "add" ? { _ in errSecDuplicateItem } : nil
+        operations.updateOverride = failure == "update" ? { _, _ in errSecInteractionNotAllowed } : nil
+        operations.deleteOverride = failure == "delete" ? { _ in errSecInteractionNotAllowed } : nil
     }
     private func clients() throws -> MASPublicClients { try .init(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5Z", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5Z") }
     private func metadata() throws -> MASMetadata {
@@ -99,7 +85,7 @@ final class OIDCKeychainTests: XCTestCase {
     }
 
     @MainActor func testFreshInstallDomainInventoryRefusesEverySurvivorBeforeSignIn() throws {
-        let generation = UUID(), operations = Operations(), store = try store(generation, operations)
+        let generation = UUID(), operations = makeOperations(), store = try store(generation, operations)
         XCTAssertNoThrow(try store.requireAbsentForExplicitSignIn())
         let query = try XCTUnwrap(operations.queries.last)
         XCTAssertNil(query[kSecAttrAccount as String])
@@ -123,7 +109,7 @@ final class OIDCKeychainTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let marker = OIDCInstallationMarker(directory: directory), generation = UUID()
         let installation = try marker.createForExplicitSignIn(generation: generation)
-        let domainOperations = Operations(), driveOperations = Operations()
+        let domainOperations = makeOperations(), driveOperations = makeOperations()
         let domain = try store(generation, domainOperations)
         try installBound(domain, installation: installation)
         let account = try domain.resume(installation: marker).account
@@ -142,7 +128,7 @@ final class OIDCKeychainTests: XCTestCase {
     }
 
     @MainActor func testForcedDriveWithdrawalTargetsOnlyTheExactGeneration() throws {
-        let generation = UUID(), operations = Operations()
+        let generation = UUID(), operations = makeOperations()
         operations.item = [kSecValueData as String: Data("drive-token-envelope".utf8)]
         try OIDCDriveKeychain.forceWithdraw(generation: generation, operations: operations)
         XCTAssertNil(operations.item)
@@ -181,7 +167,7 @@ final class OIDCKeychainTests: XCTestCase {
     @MainActor func testBoundRecordResumesWithoutInitialGrantAndRotationPreservesBinding() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = Operations()
+        let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = makeOperations()
         let installation = try marker.createForExplicitSignIn(generation: generation), store = try store(generation, operations)
         try store.save(record(generation))
         XCTAssertThrowsError(try store.resume(installation: marker)) // Raw persisted facts are not provenance.
@@ -213,7 +199,7 @@ final class OIDCKeychainTests: XCTestCase {
         for sameGeneration in [true, false] {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: directory) }
-            let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = Operations()
+            let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = makeOperations()
             let installation = try marker.createForExplicitSignIn(generation: generation), store = try store(generation, operations)
             try installBound(store, installation: installation)
             let controller = try OIDCGrantRefresh(resuming: store.resume(installation: marker))
@@ -233,7 +219,7 @@ final class OIDCKeychainTests: XCTestCase {
     @MainActor func testBindingWriteFailureWrongClientsAndIdentitySwitchCannotAuthorizeResume() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = Operations()
+        let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = makeOperations()
         let installation = try marker.createForExplicitSignIn(generation: generation), store = try store(generation, operations)
         let initial = try record(generation)
         let otherClients = try MASPublicClients(matrix: "01JPHNMXPQ7R8S9T0V2W3X4Y5X", domain: "01JPHNDXPQ7R8S9T0V2W3X4Y5X")
@@ -243,9 +229,9 @@ final class OIDCKeychainTests: XCTestCase {
         }
         XCTAssertThrowsError(try store.resume(installation: marker))
         try store.stageBinding(initial, authorization: proof(), installation: installation, matrixSubject: initial.subject)
-        operations.failure = "update"
+        setFailure(operations, "update")
         XCTAssertThrowsError(try store.completeBinding(initial, me: me(), installation: installation, matrixSubject: initial.subject))
-        operations.failure = nil; XCTAssertThrowsError(try store.resume(installation: marker))
+        setFailure(operations, nil); XCTAssertThrowsError(try store.resume(installation: marker))
         _ = try store.completeBinding(initial, me: me(), installation: installation, matrixSubject: initial.subject)
         let before = operations.item![kSecValueData as String] as! Data
         XCTAssertThrowsError(try store.completeBinding(initial, me: me(principal: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
@@ -260,7 +246,7 @@ final class OIDCKeychainTests: XCTestCase {
     @MainActor func testInterruptedSpendCannotResumeOrBeReboundAndMeMustMatch() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = Operations()
+        let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = makeOperations()
         let installation = try marker.createForExplicitSignIn(generation: generation), store = try store(generation, operations)
         try installBound(store, installation: installation)
         let resume = try store.resume(installation: marker)
@@ -298,7 +284,7 @@ final class OIDCKeychainTests: XCTestCase {
     @MainActor func testMarkerRemovalDuringRefreshCannotRestoreAccessOrOverwriteSurvivors() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = Operations()
+        let marker = OIDCInstallationMarker(directory: directory), generation = UUID(), operations = makeOperations()
         let installation = try marker.createForExplicitSignIn(generation: generation), store = try store(generation, operations)
         try installBound(store, installation: installation)
         let controller = try OIDCGrantRefresh(resuming: store.resume(installation: marker))
@@ -322,7 +308,7 @@ final class OIDCKeychainTests: XCTestCase {
     }
 
     @MainActor func testAtomicReplacementRecreatedAdapterAndExactPrivateAttributes() throws {
-        let generation = UUID(), operations = Operations(), first = try record(generation)
+        let generation = UUID(), operations = makeOperations(), first = try record(generation)
         let store = try store(generation, operations)
         try store.save(first)
         let spending = try record(generation, phase: .spending)
@@ -346,7 +332,7 @@ final class OIDCKeychainTests: XCTestCase {
 
     @MainActor func testWrongAttributesAndCorruptRecordsArePreserved() throws {
         for variant in ["weak", "sync", "shared", "foreign-generation", "corrupt", "unknown-version"] {
-            let generation = UUID(), operations = Operations(), record = try record(generation)
+            let generation = UUID(), operations = makeOperations(), record = try record(generation)
             let store = try store(generation, operations)
             try store.save(record)
             switch variant {
@@ -371,11 +357,11 @@ final class OIDCKeychainTests: XCTestCase {
 
     @MainActor func testWriteFailuresAndFailedReadbackNeverReportSuccessOrRetry() throws {
         for failure in ["read", "add", "update", "readback"] {
-            let generation = UUID(), operations = Operations(), record = try record(generation)
+            let generation = UUID(), operations = makeOperations(), record = try record(generation)
             let store = try store(generation, operations)
             if failure == "update" || failure == "readback" { try store.save(record) }
             let before = operations.item?[kSecValueData as String] as? Data
-            operations.calls = []; operations.failure = failure; operations.badReadback = failure == "readback"
+            operations.calls = []; setFailure(operations, failure)
             XCTAssertThrowsError(try store.save(self.record(generation, phase: .spending))) {
                 XCTAssertEqual($0 as? OIDCGrantFailure, .storageUnavailable)
             }
@@ -386,11 +372,11 @@ final class OIDCKeychainTests: XCTestCase {
     }
 
     @MainActor func testRemovalTargetsOnlyItsExactGenerationAndChecksReadback() throws {
-        let generation = UUID(), operations = Operations(), store = try store(generation, operations)
-        try store.save(record(generation)); operations.calls = []; operations.failure = "delete"
+        let generation = UUID(), operations = makeOperations(), store = try store(generation, operations)
+        try store.save(record(generation)); operations.calls = []; setFailure(operations, "delete")
         XCTAssertThrowsError(try store.remove()); XCTAssertNotNil(operations.item)
         XCTAssertEqual(operations.calls, ["read", "delete"])
-        operations.failure = nil; operations.calls = []
+        setFailure(operations, nil); operations.calls = []
         try store.remove(); XCTAssertEqual(operations.calls, ["read", "delete", "read"])
         XCTAssertNil(try store.load())
         try store.remove() // Idempotent exact-record removal.
@@ -401,7 +387,7 @@ final class OIDCKeychainTests: XCTestCase {
     }
 
     @MainActor func testWrongGrantBindingOrInvalidJournalMakesNoSecurityCall() throws {
-        let generation = UUID(), operations = Operations(), store = try store(generation, operations)
+        let generation = UUID(), operations = makeOperations(), store = try store(generation, operations)
         let good = try record(generation)
         let bad = [try record(UUID()), OIDCStoredGrant(generation: generation, issuer: good.issuer, clientID: try clients().matrix,
             subject: good.subject, accessToken: good.accessToken, refreshToken: good.refreshToken, expiresAt: good.expiresAt,
