@@ -48,6 +48,13 @@ token request and checked commit. A matching token-endpoint invalid grant
 under the lease can return `sessionRejected`. Unavailability throws and
 preserves the live account. The extension retains its separate bounded path.
 
+Only a published runtime has an authority that follows custody. Before
+publication the legacy domain continuation and the recovery-key operations
+still require the exact stored record, unexpired and without a journal. A
+rotated record gets a new client, as before this contract. Sign-out leaves
+the runtime unpaused until `pause()`, after the second recovery receipt
+check, so an unfinished recovery setup can still store its key.
+
 The **refresher must not call authenticated SDK APIs**. That can deadlock
 on the SDK refresh lock. Never wait for sync shutdown, sign-out or a
 synchronous main-actor hop inside the callback. Deliver terminal events

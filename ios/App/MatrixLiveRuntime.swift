@@ -1194,8 +1194,13 @@ final class MatrixLiveRuntime {
         guard !securityPaused, !oldHistoryUnavailable, !Task.isCancelled else {
             throw MatrixSecurityFailure.sessionUnavailable
         }
-        do { try requireCurrent() }
-        catch { throw MatrixSecurityFailure.sessionUnavailable }
+        do {
+            try requireCurrent()
+            // Before publication no authority follows custody. A rotated,
+            // journaled or expired record leaves this client's bearer stale,
+            // so it must not present or confirm a recovery key.
+            if refreshAuthority == nil { try reader.recheck(ticket) }
+        } catch { throw MatrixSecurityFailure.sessionUnavailable }
     }
 
     private func currentRecoveryStorageKeyID() async throws -> String? {

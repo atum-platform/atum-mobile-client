@@ -1682,7 +1682,9 @@ final class LiveAppModel {
             signOutInProgress = false
             return .failed
         }
-        current.runtime.retireRefresh()
+        // The suspended authority already refuses every pull. Leave the
+        // runtime unpaused until `pause()` below, so an unfinished recovery
+        // setup can still store its key for the receipt check that precedes it.
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
         clearChatMemoryAccountScope()
@@ -9921,9 +9923,13 @@ final class LiveAppModel {
     private func restoreMatrixForDomainAuthorization(_ current: Context, clients: MASPublicClients,
                                                      metadata: MASMetadata) async throws -> Context {
         try requireDomainInstallation(current)
-        if (try? current.runtime.requireCurrent()) != nil,
-           let ready = try? current.sessionStore.readyTicket(matching: current.runtime.ticket, marker: marker),
-           ready.session.expiresAt > Date() { return current }
+        // Reuse only a client that was never published and still holds the
+        // exact stored grant. No authority follows custody for it, so a
+        // rotated, journaled or expired record needs a new client. A published
+        // client may carry a suspended authority and is reopened as well.
+        if current.runtime.refreshAuthority == nil, (try? current.runtime.requireCurrent()) != nil,
+           (try? current.sessionStore.recheck(current.runtime.ticket, marker: marker)) != nil,
+           current.runtime.ticket.session.expiresAt > Date() { return current }
 
         let store = current.sessionStore
         try store.validateLocalTeardown(current.runtime.ticket, marker: marker)
