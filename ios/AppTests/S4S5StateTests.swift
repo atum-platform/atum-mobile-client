@@ -312,6 +312,14 @@ final class S4S5StateTests: XCTestCase {
         let replacement = LiveConversationStore(info: info, localMediaDraft: draft)
         XCTAssertEqual(replacement.localMediaFiles, matched)
         XCTAssertEqual(draft.match(rows: [secondRow, firstRow]), matched)
+
+        var remote = secondRow
+        remote.item.isLocalEcho = false
+        XCTAssertEqual(draft.match(rows: [remote, firstRow]), matched, "join is still pending")
+        draft.didJoin(second)
+        XCTAssertEqual(draft.match(rows: [remote, firstRow]), [firstRow.id: URL(fileURLWithPath: first.filePath)])
+        draft.removePending(ids: [first.id])
+        XCTAssertTrue(draft.filesByDisplayID.isEmpty)
     }
 
     private func localEcho(id: String, attachment: OutgoingChatAttachment) -> ChatRow {
@@ -541,5 +549,94 @@ final class S4S5StateTests: XCTestCase {
         XCTAssertEqual(store.draft, "Please read this")
         XCTAssertEqual(media.items.map(\.id), ["img-1"])
         XCTAssertEqual(media.refusal, .textOnly)
+    }
+
+    @MainActor
+    func testImportImagesFallbackStagesPastedUIImagesAndRespectsScope() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 18), format: format).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 18))
+        }
+        let closed = ChatMediaComposerState()
+        XCTAssertFalse(closed.importImages([image], acceptsMedia: true, scope: .none))
+        XCTAssertTrue(closed.items.isEmpty)
+
+        let state = ChatMediaComposerState()
+        XCTAssertTrue(state.importImages([image], acceptsMedia: true, scope: .photosOnly))
+        for _ in 0..<200 where !state.canSend { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(state.items.count, 1)
+        let outgoing = try XCTUnwrap(state.items.first?.outgoing)
+        XCTAssertEqual(outgoing.kind, .image(width: 24, height: 18, isAnimated: false))
+        XCTAssertEqual(outgoing.mimetype, "image/jpeg")
+        state.discardAll()
+    }
+
+    @MainActor
+    func testImportItemProvidersDownsamplesRawPhotoExceedingUploadLimit() async throws {
+        // Make the source larger than the limit independently of display
+        // scale and PNG compression. ImageIO ignores bytes after IEND.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 200, height: 150), format: format).pngData { context in
+            UIColor.orange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 200, height: 150))
+        }
+        let tightLimit: UInt64 = 64 * 1_024
+        let largeImage = png + Data(count: Int(tightLimit))
+        XCTAssertGreaterThan(UInt64(largeImage.count), tightLimit)
+        let state = ChatMediaComposerState()
+        state.setUploadLimit(tightLimit)
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+            completion(largeImage, nil)
+            return nil
+        }
+        XCTAssertTrue(state.importItemProviders([provider], acceptsMedia: true, scope: .all))
+        for _ in 0..<200 where state.isPreparing { try await Task.sleep(for: .milliseconds(25)) }
+        let outgoing = try XCTUnwrap(state.items.first?.outgoing,
+                                     "raw PNG exceeding uploadLimit should be downsampled to JPEG instead of pre-rejected")
+        XCTAssertLessThanOrEqual(outgoing.byteSize, tightLimit)
+        XCTAssertEqual(outgoing.mimetype, "image/jpeg")
+        XCTAssertNil(state.refusal)
+        state.discardAll()
+    }
+
+    @MainActor
+    func testFailedBatchRestorationNeverTruncatesTheNewDraft() {
+        let state = ChatMediaComposerState()
+        let batch = (0...MediaAttachmentPolicy.maximumItems).map { index in
+            OutgoingChatAttachment(id: String(index), kind: .file, filePath: "/tmp/fixture-\(index)",
+                                   filename: "fixture", mimetype: "text/plain", byteSize: 1)
+        }
+        state.restore(Array(batch.dropFirst()))
+        state.restore([batch[0], batch[0]])
+        XCTAssertEqual(state.items.compactMap(\.outgoing), batch)
+        XCTAssertEqual(state.refusal, .tooMany(limit: MediaAttachmentPolicy.maximumItems))
+    }
+
+    @MainActor
+    func testMultiItemImportPreservesEarlierRefusalWhenClearExistingRefusalIsFalse() {
+        let state = ChatMediaComposerState()
+        let pdf = NSItemProvider()
+        pdf.registerDataRepresentation(forTypeIdentifier: UTType.pdf.identifier, visibility: .all) { completion in
+            completion(nil, nil)
+            return nil
+        }
+        let png = NSItemProvider()
+        png.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+            completion(nil, nil)
+            return nil
+        }
+        XCTAssertTrue(state.importItemProviders([pdf], acceptsMedia: true, scope: .photosOnly,
+                                                clearExistingRefusal: true))
+        XCTAssertEqual(state.refusal, .photosOnly)
+        XCTAssertTrue(state.importItemProviders([png], acceptsMedia: true, scope: .photosOnly,
+                                                clearExistingRefusal: false))
+        XCTAssertEqual(state.refusal, .photosOnly,
+                       "subsequent items in the same paste/drop batch must not erase earlier refusals")
+        state.discardAll()
     }
 }

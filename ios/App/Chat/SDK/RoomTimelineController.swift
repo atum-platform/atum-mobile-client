@@ -681,8 +681,12 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
 
     func send(attachment: OutgoingChatAttachment, caption: String?, replyTo eventID: String?) async throws {
         let handle = try timeline.sendPreparedAttachment(attachment, caption: caption, mentions: nil, replyTo: eventID)
-        let paths = [attachment.filePath, attachment.thumbnailPath].compactMap { $0 }
-        Task.detached { if (try? await handle.join()) != nil { paths.forEach { try? FileManager.default.removeItem(atPath: $0) } } }
+        // Wait for the SDK's SendQueue to ingest the attachment and emit its local echo.
+        // Propagate enqueue errors so ConversationStore restores the unsent item honestly.
+        // Remove only the thumbnail file after ingestion; keep `filePath` in the disposable
+        // launch-cleaned staging folder so local-echo previews and QuickLook never race ENOENT.
+        try await handle.join()
+        await AttachmentPreparer.shared.removeThumbnail(attachment)
     }
 
     func edit(_ item: ChatEventRef, text: String) async throws {
@@ -759,7 +763,8 @@ extension Timeline {
                     height: height, width: width, mimetype: attachment.mimetype, size: attachment.byteSize,
                     thumbnailInfo: attachment.thumbnailPath.flatMap { path in
                         (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)
-                            .map { ThumbnailInfo(height: nil, width: nil, mimetype: "image/jpeg", size: $0.uint64Value) }
+                            .map { ThumbnailInfo(height: attachment.thumbnailHeight, width: attachment.thumbnailWidth,
+                                                 mimetype: "image/jpeg", size: $0.uint64Value) }
                     },
                     thumbnailSource: nil, blurhash: nil, isAnimated: isAnimated
                 ),

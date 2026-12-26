@@ -15,8 +15,22 @@ struct ChatMediaAccess: Sendable {
     static func live(_ model: @escaping @MainActor @Sendable () -> LiveAppModel?) -> Self {
         Self(
             thumbnail: { media, width, height in
-                await model()?.mediaThumbnail(sourceHandle: media.thumbnailSourceHandle ?? media.sourceHandle,
-                                              pixelWidth: width, pixelHeight: height)
+                guard let model = model() else { return nil }
+                // Encrypted rooms carry `thumbnail_file` as an already-sized encrypted
+                // blob; read it via `getMediaContent` rather than asking the homeserver
+                // to thumbnail ciphertext. For unthumbnailed images, try server thumbnail
+                // first and fall back to full `getMediaContent` (decrypt + local cache).
+                if let thumb = media.thumbnailSourceHandle,
+                   let data = await model.mediaContent(sourceHandle: thumb) {
+                    return data
+                }
+                guard !Task.isCancelled else { return nil }
+                if let data = await model.mediaThumbnail(sourceHandle: media.sourceHandle,
+                                                         pixelWidth: width, pixelHeight: height) {
+                    return data
+                }
+                guard !Task.isCancelled, media.thumbnailSourceHandle != media.sourceHandle else { return nil }
+                return await model.mediaContent(sourceHandle: media.sourceHandle)
             },
             content: { media in await model()?.mediaContent(sourceHandle: media.sourceHandle) },
             file: { media in
@@ -154,7 +168,7 @@ struct ChatMediaPickers: ViewModifier {
                         maxSelectionCount: max(1, MediaAttachmentPolicy.maximumItems - mediaComposer.items.count),
                         selectionBehavior: .ordered,
                         matching: .images,
-                        preferredItemEncoding: .compatible
+                        preferredItemEncoding: .current
                     )
             }
             .background {
@@ -205,27 +219,84 @@ struct ChatMediaPickers: ViewModifier {
             return (id, item, name)
         }
         guard !jobs.isEmpty else { return }
-        Task { [mediaComposer] in
-            for (id, item, name) in jobs {
-                guard mediaComposer.items.contains(where: { $0.id == id }) else { continue }
-                let data = (try? await item.loadTransferable(type: Data.self)) ?? Data()
-                guard mediaComposer.items.contains(where: { $0.id == id }) else { continue }
-                await mediaComposer.finishPhoto(id: id, data: data, filename: name, type: item.supportedContentTypes.first)
-            }
+        ChatMediaComposerState.runImports(count: jobs.count) { [mediaComposer] index in
+            let (id, item, name) = jobs[index]
+            await Self.loadPickedPhoto(id: id, item: item, reservedName: name, into: mediaComposer)
         }
         presenter.requestComposerFocus()
     }
 
-    private func importFiles(_ result: Result<[URL], any Error>) {
-        guard case let .success(urls) = result else { return }
-        mediaComposer.beginSelection()
-        let slots = max(0, MediaAttachmentPolicy.maximumItems - mediaComposer.items.count)
-        if urls.count > slots { mediaComposer.showTooMany() }
-        for url in urls.prefix(slots) {
-            guard let id = mediaComposer.reserve(.file, name: url.lastPathComponent) else { break }
-            Task { await mediaComposer.finishFile(id: id, url: url) }
+    private static func loadPickedPhoto(id: String, item: PhotosPickerItem, reservedName: String,
+                                        into mediaComposer: ChatMediaComposerState) async {
+        guard mediaComposer.items.contains(where: { $0.id == id }) else { return }
+        if let picked = try? await item.loadTransferable(type: PickedPhotoFile.self) {
+            defer { try? FileManager.default.removeItem(at: picked.url) }
+            guard mediaComposer.items.contains(where: { $0.id == id }) else { return }
+            await mediaComposer.finishPhoto(id: id, url: picked.url, filename: picked.filename,
+                                            type: picked.type ?? item.supportedContentTypes.first)
+            return
         }
-        presenter.requestComposerFocus()
+        let data = (try? await item.loadTransferable(type: Data.self)) ?? Data()
+        guard mediaComposer.items.contains(where: { $0.id == id }) else { return }
+        // PHAsset local identifiers look like "<UUID>/L0/001" — never pass them as filenames.
+        let cleanName = reservedName.contains("/") ? nil : reservedName
+        await mediaComposer.finishPhoto(id: id, data: data, filename: cleanName, type: item.supportedContentTypes.first)
+    }
+
+    private func importFiles(_ result: Result<[URL], any Error>) {
+        switch result {
+        case let .failure(error):
+            let nsError = error as NSError
+            if error is CancellationError
+                || (nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) {
+                return
+            }
+            mediaComposer.beginSelection()
+            mediaComposer.showImportFailure(.unreadable)
+        case let .success(urls):
+            guard !urls.isEmpty else { return }
+            mediaComposer.beginSelection()
+            let slots = max(0, MediaAttachmentPolicy.maximumItems - mediaComposer.items.count)
+            if urls.count > slots { mediaComposer.showTooMany() }
+            // Acquire security-scoped grants synchronously before `onCompletion`
+            // returns so FileProvider tokens cannot expire while queued.
+            let jobs = urls.prefix(slots).compactMap { url -> (String, URL, Bool)? in
+                guard let id = mediaComposer.reserve(.file, name: url.lastPathComponent) else { return nil }
+                return (id, url, url.startAccessingSecurityScopedResource())
+            }
+            guard !jobs.isEmpty else { return }
+            ChatMediaComposerState.runImports(count: jobs.count) { [mediaComposer] index in
+                let (id, url, secured) = jobs[index]
+                defer { if secured { url.stopAccessingSecurityScopedResource() } }
+                guard mediaComposer.items.contains(where: { $0.id == id }) else { return }
+                await mediaComposer.finishFile(id: id, url: url)
+            }
+            presenter.requestComposerFocus()
+        }
+    }
+}
+
+/// Streams a `PhotosPickerItem` directly to a disposable temp file via PhotosUI's
+/// native `FileRepresentation` so large HEIC/RAW/iCloud photos never buffer full
+/// uncompressed bytes into Swift `Data` heap memory.
+private struct PickedPhotoFile: Transferable, Sendable {
+    let url: URL
+    let filename: String?
+    let type: UTType?
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            let fm = FileManager()
+            let ext = received.file.pathExtension
+            let copy = fm.temporaryDirectory.appendingPathComponent(
+                "atum-picked-" + UUID().uuidString + (ext.isEmpty ? "" : "." + ext)
+            )
+            try fm.copyItem(at: received.file, to: copy)
+            let name = received.file.lastPathComponent
+            let cleanName = name.isEmpty ? nil : name
+            let utType = ext.isEmpty ? nil : UTType(filenameExtension: ext)
+            return PickedPhotoFile(url: copy, filename: cleanName, type: utType)
+        }
     }
 }
 
@@ -325,7 +396,7 @@ private struct ChatMediaDropDelegate: DropDelegate {
 
     func validateDrop(info: DropInfo) -> Bool {
         accepts && MediaAttachmentIntakePolicy.hasAttachableItem(
-            info.itemProviders(for: [.item]).map(\.registeredTypeIdentifiers), scope: scope)
+            info.itemProviders(for: ChatMediaDropTarget.types).map(\.registeredTypeIdentifiers), scope: scope)
     }
 
     func dropEntered(info: DropInfo) { targeted = validateDrop(info: info) }
@@ -341,7 +412,7 @@ private struct ChatMediaDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         targeted = false
         guard accepts else { return false }
-        return importProviders(info.itemProviders(for: [.item]))
+        return importProviders(info.itemProviders(for: ChatMediaDropTarget.types))
     }
 }
 
@@ -454,7 +525,18 @@ final class ComposerTextView: UITextView {
 
     override func paste(_ sender: Any?) {
         // A user paste: reading the providers here raises no banner.
-        if pasteRoute(for: .general) == .media, pasteHandler.claim(UIPasteboard.general.itemProviders) { return }
+        if pasteRoute(for: .general) == .media {
+            let board = UIPasteboard.general
+            let providers = board.itemProviders
+            // UIKit may expose an opaque object instead of image bytes. For
+            // an all-private board ask UIKit for the images directly.
+            if board.hasImages, providers.allSatisfy({
+                MediaAttachmentIntakePolicy.classify(typeIdentifiers: $0.registeredTypeIdentifiers)
+                    == .photo(typeIdentifier: MediaAttachmentIntakePolicy.uiKitImageIdentifier)
+            }), let images = board.images, pasteHandler.claimImages(images) { return }
+            if pasteHandler.claim(providers) { return }
+            if board.hasImages, let images = board.images, pasteHandler.claimImages(images) { return }
+        }
         super.paste(sender)
     }
 
@@ -490,6 +572,9 @@ final class ComposerMediaPasteHandler: NSObject, UITextPasteDelegate {
     var accepts = false
     var scope: MediaAttachmentIntakeScope = .all
     var claim: @MainActor ([NSItemProvider]) -> Bool = { _ in false }
+    var claimTransform: (@MainActor (NSItemProvider, Bool) -> Bool)?
+    var claimImages: @MainActor ([UIImage]) -> Bool = { _ in false }
+    private var transformBatchActive = false
     /// The delegate the text view had before (none on the composer's own): every
     /// method this handler does not implement is forwarded to it.
     nonisolated(unsafe) private weak var forwarded: AnyObject?
@@ -555,9 +640,17 @@ final class ComposerMediaPasteHandler: NSObject, UITextPasteDelegate {
 
     func textPasteConfigurationSupporting(_ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting,
                                           transform item: any UITextPasteItem) {
-        if accepts, claim([item.itemProvider]) {
-            item.setNoResult()
-            return
+        if accepts {
+            let isFirstInTurn = !transformBatchActive
+            if isFirstInTurn {
+                transformBatchActive = true
+                DispatchQueue.main.async { [weak self] in self?.transformBatchActive = false }
+            }
+            let claimed = claimTransform?(item.itemProvider, isFirstInTurn) ?? claim([item.itemProvider])
+            if claimed {
+                item.setNoResult()
+                return
+            }
         }
         let transform = #selector(UITextPasteDelegate.textPasteConfigurationSupporting(_:transform:))
         if let next = forwarded as? any UITextPasteDelegate, next.responds(to: transform) {

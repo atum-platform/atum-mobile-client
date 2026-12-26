@@ -1849,11 +1849,20 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertEqual(model.stage, .signedOut(nil))
         XCTAssertEqual(cleanupCalls, scenario == .approvalCleanupRequired ? 2 : 1)
         let draftAfterSignOut = model.savedDraft(for: draftRoom)
-        let file = directory.appendingPathComponent("staged-attachment")
-        let thumbnail = directory.appendingPathComponent("staged-thumbnail")
+        let stagedID = UUID().uuidString.lowercased()
+        let stagingFolder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("atum-chat-attachments", isDirectory: true)
+        let stagedDir = stagingFolder.appendingPathComponent(stagedID, isDirectory: true)
+        try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+        let file = stagedDir.appendingPathComponent("photo.jpg")
+        let thumbnail = stagingFolder.appendingPathComponent(stagedID + "-thumbnail.jpg")
         try Data([0]).write(to: file)
         try Data([0]).write(to: thumbnail)
-        let attachment = OutgoingChatAttachment(id: "stale", kind: .image(width: 1, height: 1, isAnimated: false),
+        defer {
+            try? FileManager.default.removeItem(at: stagedDir)
+            try? FileManager.default.removeItem(at: thumbnail)
+        }
+        let attachment = OutgoingChatAttachment(id: stagedID, kind: .image(width: 1, height: 1, isAnimated: false),
             filePath: file.path, thumbnailPath: thumbnail.path, filename: "photo.jpg",
             mimetype: "image/jpeg", byteSize: 1)
         restoreUnsent(.init(text: "Delayed refusal", replyToEventID: "$stale", attachments: [attachment]))

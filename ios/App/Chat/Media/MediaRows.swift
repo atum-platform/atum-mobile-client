@@ -19,6 +19,7 @@ struct MediaImageContent: View {
     @State private var phase = MediaImagePhase.loading
     @State private var retryGeneration = 0
     @State private var activeLoadID: LoadID?
+    @State private var retainedImage: (rowID: String, scope: AtumAvatarArtMemo.Scope, image: UIImage)?
 
     private var theme: ChatTheme? { chat.theme }
     private var access: ChatMediaAccess { chat.mediaAccess }
@@ -63,18 +64,20 @@ struct MediaImageContent: View {
         memoKey.flatMap { ChatMediaDecodedMemo.shared.image(for: $0) }
     }
 
-    /// The one image the box shows, if any: the memo's, else this load's.
-    /// One branch for both, so a warm photo is never cross-faded into itself,
-    /// and a refresh that fails offline does not take a shown photo away.
+    /// The one image the box shows, if any: the memo's, else this load's, else
+    /// the previously shown image for the exact same row during local-echo → remote
+    /// handover (zero gray flicker while the remote handle warms).
     private var shownImage: UIImage? {
         if let warm = warmImage { return warm }
-        if case let .loaded(media) = presentationPhase { return media.image }
+        if case let .loaded(media) = presentationPhase, let image = media.image { return image }
+        if let retained = retainedImage, retained.rowID == row.id,
+           retained.scope == AtumAvatarArtMemo.shared.scope { return retained.image }
         return nil
     }
 
     /// Failed with nothing to show: the retry glyph, its hint and words.
     private var showsFailure: Bool {
-        presentationPhase == .failed && warmImage == nil
+        presentationPhase == .failed && shownImage == nil
     }
 
     var body: some View {
@@ -103,17 +106,16 @@ struct MediaImageContent: View {
         .clipShape(shape)
         .contentShape(shape)
         .onTapGesture { tapped() }
-        .onChange(of: loadID) { _, _ in
-            activeLoadID = nil
-            phase = .loading
-        }
         .task(id: loadID) {
             let identity = loadID
-            activeLoadID = identity
+            if activeLoadID?.rowID != identity.rowID || activeLoadID?.scope != identity.scope {
+                retainedImage = nil
+            }
             phase = .loading
+            activeLoadID = identity
             await load(identity)
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: image != nil)
+        .animation(reduceMotion || image == nil ? nil : .easeInOut(duration: 0.15), value: image != nil)
         .accessibilityElement()
         .accessibilityLabel(accessibilityLabel)
         .accessibilityHint(showsFailure ? "" : copy(.mediaOpenPhotoHint))
@@ -148,15 +150,16 @@ struct MediaImageContent: View {
     }
 
     private func load(_ identity: LoadID) async {
-        let targetWidth = width
-        let targetHeight = height
+        let pixelWidth = identity.width
+        let pixelHeight = identity.height
         if let local = identity.localFileURL {
             let decoded = await Task.detached(priority: .userInitiated) { () -> (Data, UIImage?)? in
                 guard let data = try? Data(contentsOf: local, options: [.mappedIfSafe]) else { return nil }
-                return (data, Self.decode(data: data, width: targetWidth, height: targetHeight))
+                return (data, Self.decode(data: data, pixelWidth: pixelWidth, pixelHeight: pixelHeight))
             }.value
             guard isCurrent(identity) else { return }
             if let (data, image) = decoded {
+                if let image { retainedImage = (identity.rowID, identity.scope, image) }
                 phase = .loaded(DecodedMedia(data: data, image: image))
                 return
             }
@@ -167,16 +170,19 @@ struct MediaImageContent: View {
             return
         }
         // Read bytes through the current session’s SDK media repository.
-        guard let data = await access.thumbnail(media, identity.width, identity.height) else {
+        guard let data = await access.thumbnail(media, pixelWidth, pixelHeight) else {
             if isCurrent(identity) { phase = .failed }
             return
         }
         guard isCurrent(identity) else { return }
         let image = await Task.detached(priority: .userInitiated) {
-            Self.decode(data: data, width: targetWidth, height: targetHeight)
+            Self.decode(data: data, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
         }.value
         guard isCurrent(identity) else { return }
-        if let image { remember(image, identity: identity) }
+        if let image {
+            retainedImage = (identity.rowID, identity.scope, image)
+            remember(image, identity: identity)
+        }
         phase = .loaded(DecodedMedia(data: data, image: image))
     }
 
@@ -209,12 +215,13 @@ struct MediaImageContent: View {
         return ChatCopy.text(theme.design, key)
     }
 
-    nonisolated private static func decode(data: Data, width: CGFloat, height: CGFloat) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+    nonisolated private static func decode(data: Data, pixelWidth: Int, pixelHeight: Int) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData,
+                                                       [kCGImageSourceShouldCache: false] as CFDictionary),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: Int(max(width, height)),
+                kCGImageSourceThumbnailMaxPixelSize: max(1, max(pixelWidth, pixelHeight)),
                 kCGImageSourceShouldCacheImmediately: true,
               ] as CFDictionary) else { return nil }
         return UIImage(cgImage: image)

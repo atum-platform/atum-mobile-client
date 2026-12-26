@@ -204,6 +204,28 @@ final class AIConsentDispatchFenceTests: XCTestCase {
         XCTAssertEqual(sent, [])
     }
 
+    func testCapabilityChangeDuringConsentCheckRestoresBlockedFile() async {
+        let store = LiveConversationStore(info: info(RoomContext(kind: .person, ownUserID: own)))
+        let source = FenceRecordingSource()
+        await store.attach(source: source)
+        defer { store.close() }
+        let file = OutgoingChatAttachment(id: "file", kind: .file, filePath: "/tmp/file.pdf",
+                                          filename: "file.pdf", mimetype: "application/pdf", byteSize: 1)
+        store.attachmentCapability = { .all }
+        store.aiConsentDispatch = { [weak store] _ in
+            store?.attachmentCapability = { .resolve(kind: .appBot, isConversation: false, appTransport: .botAPI) }
+            return .admit
+        }
+        store.mediaComposer.restore([file])
+        store.draft = "caption"
+        store.send()
+        await eventually { store.mediaComposer.refusal == .photosOnly }
+        let sent = await source.sent
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(store.mediaComposer.items.compactMap(\.outgoing), [file])
+        XCTAssertEqual(store.draft, "caption")
+    }
+
     func testConsentRevokedDuringMediaBatchRestoresOnlyUnsentAttachments() async {
         let store = LiveConversationStore(info: info(RoomContext(kind: .assistant, ownUserID: own,
                                                                  agentUserIDs: [agent])))

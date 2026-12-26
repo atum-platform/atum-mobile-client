@@ -94,7 +94,7 @@ struct MediaViewer: View {
         .task(id: request.id) { await load() }
         .task(id: decodeRequest) {
             let key = decodeRequest
-            decoded = nil
+            if decoded?.request.id != key.id { decoded = nil }
             guard let data = key.data,
                   let image = await decoder.image(for: data, animated: key.animated),
                   !Task.isCancelled, key == decodeRequest else { return }
@@ -104,7 +104,7 @@ struct MediaViewer: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let decoded, decoded.request == decodeRequest {
+        if let decoded, decoded.request.id == decodeRequest.id {
             ZoomableMediaImage(image: decoded.image, zoomScale: $zoomScale,
                                controlsVisible: $controlsVisible)
                 .ignoresSafeArea()
@@ -230,11 +230,11 @@ struct MediaViewer: View {
         }
 
         if let mediaFile = await access.file(request.media), !Task.isCancelled {
-            shareFile = mediaFile
             let url = mediaFile.url
             if let data = await Task.detached(priority: .userInitiated, operation: {
                 try? Data(contentsOf: url, options: [.mappedIfSafe])
             }).value, !Task.isCancelled {
+                shareFile = mediaFile
                 imageData = data
                 failed = false
                 return
@@ -244,6 +244,18 @@ struct MediaViewer: View {
         if let data = await access.content(request.media), !Task.isCancelled {
             imageData = data
             failed = false
+            if shareFile == nil {
+                let fallbackURL = URL(fileURLWithPath: request.media.filename ?? "photo.jpg")
+                if let retained = await Self.retainedShareFile(data: data, sourceURL: fallbackURL) {
+                    guard !Task.isCancelled else {
+                        try? FileManager.default.removeItem(at: retained.directory)
+                        return
+                    }
+                    removeOwnedShareFile()
+                    ownedShareDirectory = retained.directory
+                    shareFile = LiveMediaFile(scriptedURL: retained.file)
+                }
+            }
             return
         }
         if !Task.isCancelled { failed = imageData == nil }
@@ -304,7 +316,8 @@ actor ViewerImageDecoder {
     }
 
     private static func decode(_ data: Data, animated: Bool) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        guard let source = CGImageSourceCreateWithData(data as CFData,
+                                                       [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         let count = CGImageSourceGetCount(source)
         guard animated, count > 1, animatedDecodeIsBounded(source: source, count: count) else {
             return thumbnail(source: source, maximumPixelSize: 4_096)
