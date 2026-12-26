@@ -174,6 +174,26 @@ final class OIDCTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    @MainActor func testRefusalEvidenceRequiresTheSamePendingAttempt() async throws {
+        for replaced in [true, false] {
+            let store = MemoryGrantStore()
+            let refresh = try OIDCGrantRefresh(store: store, metadata: metadata(), grant: initialGrant(),
+                generation: UUID(), kind: .domain, clients: clients())
+            try refresh.install(now: .now)
+            var observed: UUID?
+            refresh.onVerifiedRefusal = { observed = $0 }
+            do {
+                _ = try await refresh.refresh(now: .now) { _ in
+                    if replaced { store.record = nil }
+                    throw OIDCRefreshFailure(.responded, status: 400, oauthCode: .invalidGrant)
+                }
+                XCTFail("Unexpected success")
+            } catch {}
+            XCTAssertEqual(observed, store.record?.attempt)
+            XCTAssertEqual(observed == nil, replaced)
+        }
+    }
+
     @MainActor func testRefreshLostResponseAndSignOutDuringExchangeStayClosed() async throws {
         for signedOut in [false, true] {
             let store = MemoryGrantStore(), grant = try initialGrant()

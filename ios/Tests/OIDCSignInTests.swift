@@ -638,13 +638,13 @@ final class OIDCSignInTests: XCTestCase {
             authorizationCode: code, accessToken: "other-access", metadata: metadata, now: now))
     }
 
-    @MainActor private func readyCombinedFixture(expiresIn: TimeInterval = 300) throws -> (
+    @MainActor private func readyCombinedFixture(expiresIn: TimeInterval = 300, combined: Bool = true) throws -> (
         fixture: Fixture, keychain: FixtureSignOutKeychain, lock: URL, store: MatrixSessionKeychain, ticket: MatrixCustodyTicket
     ) {
         let root = try directory()
         let fixture = try Fixture(directory: root.appendingPathComponent("identity"), issuer: MASProduction.issuer)
         let keychain = FixtureSignOutKeychain()
-        let clients = try MASProduction.clients(combinedMatrixGrant: true)
+        let clients = try MASProduction.clients(combinedMatrixGrant: combined)
         let lock = root.appendingPathComponent("refresh.lock")
         let store = MatrixSessionKeychain(generation: fixture.installation.generation,
             clients: clients, metadata: fixture.metadata, operations: keychain, refreshLockURL: lock)
@@ -656,7 +656,7 @@ final class OIDCSignInTests: XCTestCase {
                 clientID: clients.matrix, accessToken: "fixture-access-a", refreshToken: "fixture-refresh-a",
                 expiresAt: Date().addingTimeInterval(expiresIn)),
             passphrase: key, phase: .ready, deviceKeys: .init(curve: publicKey, ed: publicKey),
-            sdkOAuth: true, sdkRevocationEndpoint: fixture.metadata.revocationEndpoint)
+            sdkOAuth: combined ? true : nil, sdkRevocationEndpoint: combined ? fixture.metadata.revocationEndpoint : nil)
         var item = MatrixCustodyRecord.match
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         item[kSecValueData as String] = try JSONEncoder().encode(envelope)
@@ -677,13 +677,11 @@ final class OIDCSignInTests: XCTestCase {
     @MainActor func testExpiredCombinedBearerIsRenewedOnceForAConcurrentHerd() async throws {
         let (fixture, _, _, store, _) = try readyCombinedFixture(expiresIn: -60)
         var renewals = 0
-        var settled: [(callers: Int, failed: Bool)] = []
+        let authority = MatrixRefreshAuthority(ticket: try store.resume(marker: fixture.marker),
+            store: store, marker: fixture.marker, transport: fixture.transport, current: { true },
+            foreground: { true }, beginAssertion: { renewals += 1; return {} })
         let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
-            refreshRejectedBearer: { rejected in
-                renewals += 1
-                return try await store.refreshAccessToken(marker: fixture.marker, rejecting: rejected,
-                                                          using: fixture.transport)
-            }, onExpiredBearerRenewal: { callers, failure in settled.append((callers, failure != nil)) })
+                                        authority: authority)
         let tokenEndpoint = fixture.metadata.tokenEndpoint
         let refreshReply = try combinedRefreshReply("b")
         MASProtocol.state.handler = { request in
@@ -696,9 +694,6 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(tokens, Array(repeating: "fixture-access-b", count: 12))
         XCTAssertEqual(renewals, 1, "one renewal for the whole herd")
         XCTAssertEqual(MASProtocol.state.requests.filter { $0.url == tokenEndpoint }.count, 1)
-        XCTAssertEqual(settled.count, 1)
-        XCTAssertEqual(settled.first?.callers, 12)
-        XCTAssertEqual(settled.first?.failed, false)
 
         // The successor is now stored: later reads use it with no renewal.
         let later = try await domain.authorize()
@@ -723,9 +718,9 @@ final class OIDCSignInTests: XCTestCase {
         let (fixture, _, _, store, _) = try readyCombinedFixture()
         var recovery: MatrixBearerRecovery?
         let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
-            refreshRejectedBearer: { rejected in
-                try await store.refreshAccessToken(marker: fixture.marker, rejecting: rejected, using: fixture.transport)
-            }, onBearerRejection: { outcome, _ in recovery = outcome })
+            authority: MatrixRefreshAuthority(ticket: try store.resume(marker: fixture.marker),
+                store: store, marker: fixture.marker, transport: fixture.transport,
+                current: { true }, foreground: { true }), onBearerRejection: { outcome, _ in recovery = outcome })
         let drive = try DriveClient(serverURL: XCTUnwrap(URL(string: "https://drive.atum.test")),
                                     domainClient: domain, protocolClasses: [MASProtocol.self])
         let tokenEndpoint = fixture.metadata.tokenEndpoint
@@ -796,33 +791,186 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertFalse(try archive.requiresRecovery())
     }
 
-    @MainActor func testCombinedBearerRotationSchedulesStoredRebuildAfterRenewalSpacing() async throws {
+    @MainActor func testAuthorityReusesSuccessorInBackgroundAndOnlySpendsInForeground() async throws {
         let (fixture, _, _, store, old) = try readyCombinedFixture()
-        let lastAttempt = Date()
-        let tokenEndpoint = fixture.metadata.tokenEndpoint
-        // Even a successor inside the usual 60-second renewal lead is usable for a rebuild.
-        let refreshReply = try combinedRefreshReply("b", expiresIn: 55)
-        MASProtocol.state.handler = { _ in refreshReply }
-        _ = try await store.refreshAccessToken(marker: fixture.marker, rejecting: .init(accessToken: old.session.accessToken),
-                                               using: fixture.transport)
-        let duringSpacing = lastAttempt.addingTimeInterval(10)
-        let afterSpacing = lastAttempt.addingTimeInterval(30)
-        for (now, expected) in [(duringSpacing, MobileMatrixSessionKeepAlivePolicy.Step.wait(seconds: 20)),
-                                (afterSpacing, .rebuildStored)] {
-            let hasSuccessor = store.hasReadyCombinedSuccessor(to: old, marker: fixture.marker, now: now)
-            XCTAssertTrue(hasSuccessor)
-            XCTAssertEqual(MobileMatrixSessionKeepAlivePolicy.nextStep(expiresAt: old.session.expiresAt, now: now,
-                lastAttemptAt: lastAttempt, hasReadySuccessor: hasSuccessor), expected)
+        var active = false
+        let authority = MatrixRefreshAuthority(ticket: old, store: store, marker: fixture.marker,
+            transport: fixture.transport, current: { true }, foreground: { active })
+        let rejected = MatrixBearerRejection(accessToken: old.session.accessToken)
+        do { _ = try await authority.accessToken(rejecting: rejected); XCTFail("Background spend") }
+        catch { XCTAssertFalse(authority.confirmedRefusal) }
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+        let reply = try combinedRefreshReply("b", expiresIn: 1)
+        MASProtocol.state.handler = { _ in reply }
+        active = true
+        let token = try await authority.accessToken(rejecting: rejected)
+        XCTAssertEqual(token, "fixture-access-b")
+        let ready = try store.readyTicket(matching: old, marker: fixture.marker)
+        XCTAssertEqual(ready.session.refreshToken, "fixture-refresh-b")
+        active = false
+        let reused = try await authority.accessToken(rejecting: rejected)
+        XCTAssertEqual(reused, token)
+        active = true
+        let premature = MatrixBearerRejection(accessToken: token)
+        do { _ = try await authority.accessToken(rejecting: premature); XCTFail("Premature rotation") }
+        catch { XCTAssertFalse(authority.confirmedRefusal) }
+        XCTAssertEqual(MASProtocol.state.requests.count, 1)
+        try await Task.sleep(for: .milliseconds(1100))
+        let next = try combinedRefreshReply("c")
+        MASProtocol.state.handler = { _ in next }
+        let fresh = try await authority.accessToken(rejecting: premature)
+        XCTAssertEqual(fresh, "fixture-access-c")
+        XCTAssertEqual(MASProtocol.state.requests.count, 2)
+    }
+
+    @MainActor func testHomeserverReplaysOnlyAnExplicitSafeUnknownTokenOnce() async throws {
+        let url = try XCTUnwrap(URL(string: "https://auth.atum.test/_matrix/client/v3/rooms/fixture/messages"))
+        for (safe, code, expected) in [(true, "M_UNKNOWN_TOKEN", 2), (false, "M_UNKNOWN_TOKEN", 1),
+                                       (true, "M_FORBIDDEN", 1)] {
+            MASProtocol.state.reset()
+            let body = try JSONSerialization.data(withJSONObject: ["errcode": code])
+            MASProtocol.state.handler = { _ in .init(status: 401, chunks: [body]) }
+            let response = try await MatrixHomeserverHTTP.sendAuthorized(replaySafe: safe,
+                protocolClasses: [MASProtocol.self], dispatchGate: { true }, authorize: { rejected in
+                    if let rejected {
+                        XCTAssertTrue(rejected.matches("fixture-old"))
+                        return "fixture-new"
+                    }
+                    return "fixture-old"
+                }) { try MatrixHomeserverHTTP.makeRequest(url: url, method: safe ? "GET" : "POST", accessToken: $0) }
+            XCTAssertEqual(response.status, 401)
+            let requests = MASProtocol.state.requests
+            XCTAssertEqual(requests.count, expected)
+            XCTAssertEqual(requests.last?.value(forHTTPHeaderField: "Authorization"),
+                           expected == 2 ? "Bearer fixture-new" : "Bearer fixture-old")
         }
-        let custody = MobileSessionContinuityPolicy.custodyGrant { try store.renewalExpiry(marker: fixture.marker) }
-        XCTAssertEqual(MobileSessionContinuityPolicy.renewalGrant(custody: custody, now: afterSpacing,
-            requiredLifetimeSeconds: MobileMatrixSessionKeepAlivePolicy.refreshLeadSeconds, rebuildStoredOnly: true), .resumeStored)
-        let successor = try store.resume(marker: fixture.marker)
-        XCTAssertEqual(successor.session.accessToken, "fixture-access-b")
-        XCTAssertFalse(store.hasReadyCombinedSuccessor(to: successor, marker: fixture.marker, now: afterSpacing))
-        XCTAssertEqual(MobileSessionContinuityPolicy.renewalGrant(custody: custody, now: successor.session.expiresAt,
-            requiredLifetimeSeconds: MobileMatrixSessionKeepAlivePolicy.refreshLeadSeconds, rebuildStoredOnly: true), .retryLater)
-        XCTAssertEqual(MASProtocol.state.requests.map(\.url), [tokenEndpoint])
+    }
+
+    @MainActor func testLastWaiterCancelledDuringContentionCannotStartASpend() async throws {
+        let (fixture, _, lock, store, old) = try readyCombinedFixture(expiresIn: -1)
+        let authority = MatrixRefreshAuthority(ticket: old, store: store, marker: fixture.marker,
+            transport: fixture.transport, current: { true }, foreground: { true })
+        var lease: MatrixRefreshLease? = try MatrixRefreshLease.acquire(at: lock)
+        let request = Task { try await authority.accessToken() }
+        try await Task.sleep(for: .milliseconds(120))
+        request.cancel()
+        XCTAssertNotNil(lease)
+        lease = nil
+        do { _ = try await request.value; XCTFail("Published after cancellation") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        await authority.drain()
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+        XCTAssertFalse(authority.confirmedRefusal)
+    }
+
+    @MainActor func testTransientRejectedDomainRefreshAndPollCannotSignalRevocation() async throws {
+        let (fixture, _, _, store, old) = try readyCombinedFixture()
+        let authority = MatrixRefreshAuthority(ticket: old, store: store, marker: fixture.marker,
+            transport: fixture.transport, current: { true }, foreground: { true })
+        var withdrawals = 0
+        let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
+            authority: authority, onBearerRejection: { _, _ in withdrawals += 1 })
+        MASProtocol.state.handler = { _ in .init(error: URLError(.timedOut)) }
+        do { _ = try await domain.authorize(rejecting: .init(accessToken: old.session.accessToken)); XCTFail() }
+        catch { XCTAssertFalse(authority.confirmedRefusal) }
+        do { _ = try await domain.accountConnections(.poll); XCTFail() } catch {}
+        XCTAssertEqual(MASProtocol.state.requests.count, 1)
+        XCTAssertEqual(withdrawals, 0)
+        XCTAssertGreaterThan(authority.retryAt, Date())
+    }
+
+    @MainActor func testLegacyMatrixMayRotateButCannotAuthorizeCombinedDomain() async throws {
+        let (fixture, _, _, store, old) = try readyCombinedFixture(combined: false)
+        let authority = MatrixRefreshAuthority(ticket: old, store: store, marker: fixture.marker,
+            transport: fixture.transport, current: { true }, foreground: { true })
+        let rejection = MatrixBearerRejection(accessToken: old.session.accessToken)
+        XCTAssertThrowsError(try authority.stored(combinedOnly: true))
+        do {
+            _ = try await store.refreshAccessToken(marker: fixture.marker, rejecting: rejection, using: fixture.transport)
+            XCTFail("Legacy Matrix authorized the domain")
+        } catch { XCTAssertEqual(error as? OIDCGrantFailure, .reauthenticationRequired) }
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+        let reply = try combinedRefreshReply("legacy")
+        MASProtocol.state.handler = { _ in reply }
+        let token = try await authority.accessToken(rejecting: rejection)
+        XCTAssertEqual(token, "fixture-access-legacy")
+        XCTAssertEqual(MASProtocol.state.requests.count, 1)
+    }
+
+    @MainActor func testContentionTimesOutWithoutWithdrawalForExpiryAndExplicitRejection() async throws {
+        let cases = try [-1.0, 300].map { try readyCombinedFixture(expiresIn: $0) }
+        let leases = try cases.map { try MatrixRefreshLease.acquire(at: $0.lock) }
+        defer { withExtendedLifetime(leases) {} }
+        let start = ContinuousClock.now
+        let calls = cases.map { item in Task { @MainActor in
+            let authority = MatrixRefreshAuthority(ticket: item.ticket, store: item.store, marker: item.fixture.marker,
+                transport: item.fixture.transport, current: { true }, foreground: { true })
+            let rejected = item.ticket.session.expiresAt > Date()
+                ? MatrixBearerRejection(accessToken: item.ticket.session.accessToken) : nil
+            do { _ = try await authority.accessToken(rejecting: rejected); XCTFail("Spent under contention") }
+            catch { XCTAssertEqual(error as? MatrixRefreshFailure, .busy) }
+            XCTAssertFalse(authority.confirmedRefusal)
+        } }
+        for call in calls { await call.value }
+        XCTAssertGreaterThanOrEqual(start.duration(to: .now), .seconds(6))
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+    }
+
+    @MainActor func testAuthorityRequiresAnExactPendingInvalidGrantBeforeWithdrawal() async throws {
+        for status in [503, 400] {
+            MASProtocol.state.reset()
+            let (fixture, _, _, store, old) = try readyCombinedFixture(expiresIn: -1)
+            let authority = MatrixRefreshAuthority(ticket: old, store: store, marker: fixture.marker,
+                transport: fixture.transport, current: { true }, foreground: { true })
+            MASProtocol.state.handler = { _ in
+                .init(status: status, chunks: [Data(#"{"error":"invalid_grant"}"#.utf8)])
+            }
+            let herd = (0..<8).map { _ in Task { @MainActor in try await authority.accessToken() } }
+            for task in herd {
+                do { _ = try await task.value; XCTFail("Refusal exposed a token") } catch {}
+            }
+            XCTAssertEqual(authority.confirmedRefusal, status == 400)
+            XCTAssertEqual(MASProtocol.state.requests.count, 1)
+            authority.retire()
+            XCTAssertFalse(authority.confirmedRefusal)
+        }
+    }
+
+    @MainActor func testAuthorityRechecksAdmissionAfterContentionAndEachWaiterAfterCommit() async throws {
+        let (fixture, _, lock, store, old) = try readyCombinedFixture(expiresIn: -1)
+        var active = true
+        let authority = MatrixRefreshAuthority(ticket: old, store: store, marker: fixture.marker,
+            transport: fixture.transport, current: { true }, foreground: { active })
+        var lease: MatrixRefreshLease? = try MatrixRefreshLease.acquire(at: lock)
+        let waiting = Task { try await authority.accessToken() }
+        try await Task.sleep(for: .milliseconds(120))
+        active = false
+        XCTAssertNotNil(lease)
+        lease = nil
+        do { _ = try await waiting.value; XCTFail("Backgrounded while waiting") } catch {}
+        XCTAssertTrue(MASProtocol.state.requests.isEmpty)
+        active = true
+        let reply = try combinedRefreshReply("b")
+        MASProtocol.state.handler = { _ in reply }
+        let callers = (0..<4).map { i in Task { @MainActor in
+            try await authority.accessToken(rejecting: i == 1 ? .init(accessToken: "fixture-access-b") : nil,
+                                            minimumValidity: i == 2 ? 600 : 0)
+        } }
+        await Task.yield()
+        callers[3].cancel()
+        for (i, task) in callers.enumerated() {
+            do { let token = try await task.value; XCTAssertEqual(i, 0); XCTAssertEqual(token, "fixture-access-b") }
+            catch { XCTAssertNotEqual(i, 0) }
+        }
+        await authority.drain()
+        XCTAssertEqual(MASProtocol.state.requests.count, 1)
+        XCTAssertEqual(try authority.stored(), "fixture-access-b")
+        authority.suspend()
+        XCTAssertThrowsError(try authority.stored())
+        try authority.reopen()
+        XCTAssertEqual(try authority.stored(), "fixture-access-b")
+        authority.retire()
+        XCTAssertThrowsError(try authority.reopen())
     }
 
     @MainActor func testCombinedGrantSharesRotationAndClearsActiveAndArchivedBearers() async throws {
@@ -922,9 +1070,9 @@ final class OIDCSignInTests: XCTestCase {
                                                                          using: fixture.transport)
         XCTAssertEqual(restored.account, prepared.account)
         let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
-            refreshRejectedBearer: { rejected in
-                try await store.refreshAccessToken(marker: fixture.marker, rejecting: rejected, using: fixture.transport)
-            })
+            authority: MatrixRefreshAuthority(ticket: try store.resume(marker: fixture.marker),
+                store: store, marker: fixture.marker, transport: fixture.transport,
+                current: { true }, foreground: { true }))
         let before = try await domain.authorize()
         XCTAssertEqual(before, grant.accessToken)
 
@@ -982,18 +1130,24 @@ final class OIDCSignInTests: XCTestCase {
         MASProtocol.state.handler = { _ in
             .init(status: 400, chunks: [Data(#"{"error":"invalid_grant"}"#.utf8)])
         }
+        // Reopen after a process restart. A second rejection on the original
+        // live authority would be suppressed by the premature-401 cooldown.
+        let reopened = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
+            authority: MatrixRefreshAuthority(ticket: try store.resume(marker: fixture.marker),
+                store: store, marker: fixture.marker, transport: fixture.transport,
+                current: { true }, foreground: { true }))
         let latestRejection = MatrixBearerRejection(accessToken: driveSuccessor)
         do {
-            _ = try await domain.authorize(rejecting: latestRejection)
+            _ = try await reopened.authorize(rejecting: latestRejection)
             XCTFail("A refused refresh authorized the rejected bearer")
         } catch let failure as OIDCRefreshFailure {
             XCTAssertTrue(failure.refusesGrant)
         }
         do {
-            _ = try await domain.authorize(rejecting: latestRejection)
+            _ = try await reopened.authorize(rejecting: latestRejection)
             XCTFail("A refused refresh was attempted again")
-        } catch let failure as OIDCGrantFailure {
-            XCTAssertEqual(failure, .refreshInterrupted)
+        } catch let failure as MatrixRefreshFailure {
+            XCTAssertEqual(failure, .unavailable)
         }
         XCTAssertEqual(MASProtocol.state.requests.map(\.url), [metadata.tokenEndpoint])
         let approvalIdentity = try archive.phoneApprovalIdentity(installation: fixture.installation)

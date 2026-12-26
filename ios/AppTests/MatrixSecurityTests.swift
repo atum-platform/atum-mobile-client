@@ -68,7 +68,7 @@ final class MatrixSecurityTests: XCTestCase {
         try await exerciseSDKOAuthCallback(mismatchedEndpoint: false, combined: true)
     }
 
-    func testPublishedCombinedOAuthAdmissionAndInterruptedCleanup() async throws {
+    private func tlsServer() throws -> SecurityFixtureHomeserver {
         let environment = ProcessInfo.processInfo.environment
         try XCTSkipUnless(environment["ATUM_RC3_LOOPBACK_PKCS12"] != nil,
             "Run scripts/test-rc3-combined-oauth.sh with a disposable simulator and a Debug build-for-testing")
@@ -81,11 +81,15 @@ final class MatrixSecurityTests: XCTestCase {
         let item = try XCTUnwrap((imported as? [[String: Any]])?.first)
         let identity = try XCTUnwrap(item[kSecImportItemIdentity as String])
         guard CFGetTypeID(identity as CFTypeRef) == SecIdentityGetTypeID() else {
-            return XCTFail("Loopback TLS fixture did not import an identity")
+            throw MatrixCustodyFailure.invalidIdentity
         }
         let tlsIdentity = try XCTUnwrap(sec_identity_create(identity as! SecIdentity))
         let issuer = try XCTUnwrap(URL(string: MASProduction.issuer))
-        let server = try SecurityFixtureHomeserver(oauthIssuer: issuer, tlsIdentity: tlsIdentity)
+        return try SecurityFixtureHomeserver(oauthIssuer: issuer, tlsIdentity: tlsIdentity)
+    }
+
+    func testPublishedCombinedOAuthAdmissionAndInterruptedCleanup() async throws {
+        let server = try tlsServer()
         defer { server.stop() }
         let endpoint = try await server.start()
         let origin = try XCTUnwrap(URL(string: endpoint))
@@ -113,6 +117,285 @@ final class MatrixSecurityTests: XCTestCase {
         XCTAssertEqual(script.callCount(MatrixAuthenticatedDevice.whoamiURL), 1)
     }
 
+    @MainActor private struct PullFixture {
+        let model: LiveAppModel
+        let matrix: LiveMatrixSession
+        let delegate: MatrixLiveSessionDelegate
+        let marker: OIDCInstallationMarker
+        let store: MatrixSessionKeychain
+        let domain: NativeDomainClient
+        var runtime: MatrixLiveRuntime { matrix.runtime }
+    }
+
+    private func pullFixture(_ server: SecurityFixtureHomeserver, combined: Bool = true,
+                             observeSDK: Bool = true, ttl: TimeInterval = 300) async throws -> PullFixture {
+        let endpoint = try await server.start()
+        let origin = try XCTUnwrap(URL(string: endpoint))
+        let script = try AuthStageTransport()
+        script.setOnline(true)
+        let pinned = try await MASProduction.metadata(using: script.transport)
+        let metadata = MASMetadata(issuer: pinned.issuer, authorizationEndpoint: pinned.authorizationEndpoint,
+            tokenEndpoint: origin.appendingPathComponent("token"), jwksURI: pinned.jwksURI,
+            revocationEndpoint: pinned.revocationEndpoint, signingAlgorithms: pinned.signingAlgorithms)
+        let clients = try MASProduction.clients(combinedMatrixGrant: combined)
+        let delegate = MatrixLiveSessionDelegate(session: nil)
+        let client = try await ClientBuilder().homeserverUrl(url: endpoint)
+            .disableWellKnownLookup(disableWellKnownLookup: true).setOauthTokenRefresher(refresher: delegate)
+            .autoEnableCrossSigning(autoEnableCrossSigning: false).autoEnableBackups(autoEnableBackups: false)
+            .slidingSyncVersionBuilder(versionBuilder: .unstable).build()
+        let session = Session(accessToken: "fixture-PHONE", refreshToken: nil, userId: "@me:example.org",
+            deviceId: "PHONE", homeserverUrl: endpoint, oauthData: #"{"client_id":"\#(clients.matrix)"}"#,
+            slidingSyncVersion: .unstable)
+        try await client.restoreSession(session: session)
+        try client.activateExternalOauthRefresh()
+        await client.encryption().waitForE2eeInitializationTasks()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let marker = OIDCInstallationMarker(testDirectory: directory)
+        let installation = try marker.createForExplicitSignIn(generation: UUID())
+        let envelope = try await custodyEnvelope(client: client, clients: clients, metadata: metadata,
+                                                 installation: installation, ttl: ttl)
+        let keychain = FixtureSignOutKeychain()
+        var item = MatrixCustodyRecord.match
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        item[kSecValueData as String] = try JSONEncoder().encode(envelope)
+        XCTAssertEqual(keychain.add(item), errSecSuccess)
+        let lock = directory.appendingPathComponent("refresh.lock")
+        let reader = MatrixSessionReader(clients: clients, metadata: metadata, operations: keychain)
+        let ticket = try reader.loadCurrent()
+        let store = MatrixSessionKeychain(generation: ticket.generation, clients: clients, metadata: metadata,
+            operations: keychain, refreshLockURL: lock)
+        let runtime = try MatrixLiveRuntime(loopbackClient: client, ticket: ticket, reader: reader, sessionStore: store,
+            recoverySaveStore: MatrixRecoverySaveStore(ticket: ticket, operations: FixtureReceiptKeychain()),
+            recoveryOperations: MatrixRecoveryOperationGate(), marker: marker, refreshDelegate: delegate)
+        let recovery = MatrixRecoveryKeychain(operations: keychain)
+        let directories = MatrixStoreDirectory(testRoot: directory.appendingPathComponent("matrix"))
+        if ttl == 5 {
+            let paths = try directories.createPrepared(generation: installation.generation)
+            for name in ["matrix-sdk-state.sqlite3", "matrix-sdk-crypto.sqlite3"] {
+                try Data([1]).write(to: paths.data.appendingPathComponent(name))
+            }
+            _ = try recovery.prepare(session: ticket, sessionStore: store, marker: marker) {
+                try MatrixRecoveryInput(recoveryKey: "Test Recovery", keyID: "fixture",
+                    metadataJSON: #"{"algorithm":"m.secret_storage.v1.aes-hmac-sha2","iv":"AAAAAAAAAAAAAAAAAAAAAA","mac":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#)
+            }
+        }
+        let local = LocalSignOutCoordinator(marker: marker, directories: directories, keychain: keychain,
+                                             journalDirectory: directory.appendingPathComponent("signout"))
+        let model = LiveAppModel(marker: marker, recovery: recovery, localSignOut: local,
+            strandedArchive: StrandedSessionArchive(marker: marker, operations: keychain, refreshLockURL: lock))
+        let domain = OIDCDomainKeychain(generation: ticket.generation, clients: clients, metadata: metadata,
+                                       operations: keychain)
+        let matrix = try model.installRefreshFixture(runtime: runtime, installation: installation, store: store,
+                                                     domain: domain, observeSDK: observeSDK)
+        return PullFixture(model: model, matrix: matrix, delegate: delegate, marker: marker, store: store,
+            domain: NativeDomainClient(combinedStore: store, marker: marker, isCurrent: { true },
+                                       authority: runtime.refreshAuthority))
+    }
+
+    func testPublishedPullRotatesInPlaceAcrossSwiftAndRust() async throws {
+        let server = try tlsServer()
+        defer { server.stop() }
+        let fixture = try await pullFixture(server, ttl: 5)
+        let client = fixture.runtime.client
+        defer { fixture.runtime.retireRefresh() }
+        let room = "!room:example.org"
+        let context = RoomContext(kind: .person, ownUserID: "@me:example.org")
+        let conversation = LiveConversationStore(info: ConversationRoomInfo(roomID: room, title: "Loopback",
+            context: context, knownNames: [:], catalogBotUserIDs: [], languageCode: "en"))
+        await conversation.attach(source: ScriptedTimelineSource(script: ScriptedScript(
+            name: room, title: "Loopback", context: context,
+            initial: [ChatItem(id: "fixture", kind: .message, body: "Hello")], steps: [], names: [:])))
+        fixture.model.attachRefreshFixtureConversation(conversation)
+        let generation = conversation.timelineGeneration
+        let search = try fixture.matrix.companySearchEndpoint()
+        let probes = [PullResourceProtocol.self]
+        let drive = try DriveClient(serverURL: XCTUnwrap(URL(string: "https://drive.atum.test")),
+                                    domainClient: fixture.domain, protocolClasses: probes)
+        let work = NativeDomainClient(testAuthorization: { _ in try await fixture.domain.authorize() },
+                                      protocolClasses: probes)
+        let tunnel = WorkMobileSyncClient(protocolClasses: probes)
+        let owner = try NativeID("11111111-1111-4111-8111-111111111111")
+        let agent = try NativeID("22222222-2222-4222-8222-222222222222")
+        let scope = AgentScreenScope(ownerPrincipal: owner, ownerUserID: "@me:example.org", deviceID: "PHONE",
+                                     roomID: room, agentPrincipal: agent)
+        // Stop at the WebSocket boundary. Reuse this prepared control attempt
+        // across rotations to catch a token captured during preparation.
+        var screenReads = [String]()
+        let screen = AgentScreenWebSocketTransport(scope: scope, accessToken: {
+            screenReads.append(try await fixture.runtime.accessToken())
+            throw CancellationError()
+        }, cleanupToken: {
+            screenReads.append(try XCTUnwrap(fixture.runtime.refreshAuthority).stored())
+            throw CancellationError()
+        })
+        let control = try await screen.prepareControl(session: agent, revision: 1)
+        var captureHeaders = [[String?]]()
+        let capture = CaptureIntakeClient(matrix: fixture.matrix, isCurrent: { true }, transport: { request in
+            captureHeaders.append(["Authorization", "X-Atum-Matrix-Authorization"].map {
+                request.value(forHTTPHeaderField: $0)
+            })
+            return (Data(), 204)
+        })
+        for index in 1...3 {
+            server.requireRotation(index)
+            if index > 1 { try await Task.sleep(for: .milliseconds(5100)) }
+            if index == 3 {
+                let domainLed = try await fixture.domain.authorize()
+                XCTAssertEqual(domainLed, "fixture-access-3")
+            }
+            let reads = (0..<(index == 2 ? 12 : 0)).map { _ in Task { try await fixture.domain.authorize() } }
+            try await client.setDisplayName(name: "Loopback")
+            let expected = "fixture-access-\(index)"
+            for read in reads {
+                let value = try await read.value
+                XCTAssertEqual(value, expected)
+            }
+            XCTAssertTrue(fixture.runtime.client === client)
+            try fixture.runtime.requireCurrent()
+            XCTAssertEqual(try client.session().accessToken, expected)
+            XCTAssertNil(try client.session().refreshToken)
+            let copied = try fixture.delegate.retrieveSessionFromKeychain(userId: "@me:example.org")
+            XCTAssertEqual(copied.accessToken, expected)
+            XCTAssertNil(copied.refreshToken)
+            XCTAssertEqual(server.oauthTokenPosts, index)
+            let personal = try await drive.personalDrive()
+            XCTAssertEqual(personal.id, "drive-\(index)")
+            let hosts = try await work.fetchWorkMobileSyncHosts()
+            XCTAssertEqual(hosts.revision, "rev-\(index)")
+            let assertion = try await work.mintWorkMobileSyncAssertion(targetDeviceServiceId: owner.rawValue)
+            XCTAssertEqual(assertion.assertion, "assertion-\(index)")
+            _ = try await tunnel.exchangeDesktopPeer(originURL: XCTUnwrap(URL(string: assertion.endpoint)),
+                                                     assertion: assertion.assertion)
+            _ = try? await control.open()
+            _ = try? await control.status()
+            XCTAssertEqual(Array(screenReads.suffix(2)), [expected, expected])
+            let page = try MatrixHomeserverHTTP.appendingQueryItems([.init(name: "next_batch", value: String(index))],
+                                                                     to: search.url)
+            let response = try await MatrixHomeserverHTTP.sendAuthorized(acceptedStatuses: [200], replaySafe: true,
+                protocolClasses: probes, dispatchGate: { (try? search.stillCurrent()) != nil }, authorize: search.authorize
+            ) { try MatrixHomeserverHTTP.makeRequest(url: page, method: "POST", accessToken: $0, body: Data("{}".utf8)) }
+            XCTAssertEqual(response.body, Data("page-\(index)".utf8))
+            try await capture.register(roomID: room)
+            XCTAssertEqual(captureHeaders.last, ["Bearer " + expected, "Bearer " + expected])
+            do { _ = try await fixture.domain.accountConnections(.poll); XCTFail("5 s TTL failed the poll margin") }
+            catch {}
+            XCTAssertEqual(server.uniqueGrants, index)
+            XCTAssertEqual(server.oauthTokenPosts, index)
+            XCTAssertTrue(fixture.model.conversation === conversation)
+            XCTAssertEqual(conversation.timelineGeneration, generation, "Timeline detached during rotation")
+            XCTAssertFalse(fixture.matrix.rosterAuthorizationWithdrawn)
+        }
+        let fresh = try fixture.store.localTeardownTicket(matching: fixture.runtime.ticket, marker: fixture.marker)
+        XCTAssertEqual(fresh.session.refreshToken, "fixture-refresh-3")
+        XCTAssertEqual(fixture.model.currentRecoveryKey(), "Test Recovery")
+        fixture.model.markRecoveryKeySaved()
+        XCTAssertTrue(fixture.model.recoveryKeySavedOnThisPhone)
+        let result = await fixture.model.signOut(confirmedRecoverySaved: true)
+        guard case .signedOut = result else { return XCTFail("Rotated custody blocked local sign-out") }
+        XCTAssertNil(try fixture.marker.load())
+        XCTAssertEqual(server.oauthTokenPosts, 3)
+    }
+
+    func testPublishedPullConfirmsRefusalOnce() async throws {
+        for mode in 0...3 {
+            let server = try tlsServer()
+            defer { server.stop() }
+            server.requireRotation(1, soft: mode == 1, failure: 400)
+            let fixture = try await pullFixture(server, observeSDK: mode < 2)
+            let rejected = MatrixBearerRejection(accessToken: "fixture-PHONE")
+            do {
+                if mode == 3 { _ = try await fixture.domain.authorize(rejecting: rejected) }
+                else { try await fixture.runtime.client.setDisplayName(name: "Loopback") }
+                XCTFail("Invalid grant authorized a request")
+            } catch {}
+            await waitFor { fixture.model.confirmedSessionEnds == 1 }
+            let confirmation = try XCTUnwrap(server.refusalTime)
+            XCTAssertLessThan(confirmation.duration(to: .now), .seconds(2))
+            XCTAssertTrue(fixture.matrix.rosterAuthorizationWithdrawn)
+            XCTAssertEqual(server.oauthTokenPosts, 1)
+            await waitFor { fixture.runtime.isPaused }
+            XCTAssertEqual(fixture.model.confirmedSessionEnds, 1)
+        }
+    }
+
+    func testPublishedPullTransientAndLegacy() async throws {
+        for mode in 0...2 {
+            let server = try tlsServer()
+            defer { server.stop() }
+            let fixture = try await pullFixture(server, combined: mode != 0)
+            defer { fixture.runtime.retireRefresh() }
+            server.requireRotation(mode == 2 ? 2 : 1, failure: mode == 1 ? 503 : nil)
+            do {
+                try await fixture.runtime.client.setDisplayName(name: "Loopback")
+                XCTAssertEqual(mode, 0)
+            } catch { XCTAssertNotEqual(mode, 0) }
+            if mode == 0 {
+                XCTAssertFalse(fixture.runtime.ticket.usesCombinedGrant)
+                XCTAssertEqual(try fixture.runtime.client.session().accessToken, "fixture-access-1")
+                do { _ = try await fixture.domain.authorize(); XCTFail("Used legacy grant for domain") } catch {}
+            }
+            try fixture.runtime.requireCurrent()
+            XCTAssertEqual(server.oauthTokenPosts, 1)
+            XCTAssertFalse(fixture.matrix.rosterAuthorizationWithdrawn)
+            XCTAssertEqual(fixture.model.confirmedSessionEnds, 0)
+        }
+    }
+
+    func testPublishedPullFencesReplacementAndAllowsVerifiedAbort() async throws {
+        let server = try tlsServer()
+        defer { server.stop() }
+        let fixture = try await pullFixture(server)
+        defer { fixture.runtime.retireRefresh() }
+        let owner = try XCTUnwrap(fixture.runtime.refreshAuthority)
+        let user = fixture.runtime.ticket.session.userID
+        let rejected = MatrixBearerRejection(accessToken: "fixture-PHONE")
+        owner.suspend()
+        do { _ = try await owner.accessToken(rejecting: rejected); XCTFail("Spent during preflight") }
+        catch { XCTAssertFalse(owner.confirmedRefusal) }
+        XCTAssertEqual(server.oauthTokenPosts, 0)
+        try owner.reopen()
+        XCTAssertEqual(try owner.stored(), "fixture-PHONE")
+        server.requireRotation(1, failure: 400, hold: true)
+        let request = Task { try await fixture.runtime.client.setDisplayName(name: "Loopback") }
+        await waitFor { server.oauthTokenPosts == 1 }
+        let old = try XCTUnwrap(fixture.marker.load())
+        try fixture.marker.remove(old)
+        let replacement = try fixture.marker.createForExplicitSignIn(generation: UUID())
+        server.releaseTokenResponse()
+        _ = await request.result
+        await owner.drain()
+        XCTAssertThrowsError(try fixture.delegate.retrieveSessionFromKeychain(userId: user))
+        XCTAssertThrowsError(try fixture.runtime.requireCurrent())
+        XCTAssertThrowsError(try owner.reopen())
+        XCTAssertEqual(try fixture.marker.load(), replacement)
+        XCTAssertFalse(owner.confirmedRefusal)
+        XCTAssertFalse(fixture.matrix.rosterAuthorizationWithdrawn)
+        XCTAssertEqual(fixture.model.confirmedSessionEnds, 0)
+        XCTAssertEqual(server.oauthTokenPosts, 1)
+    }
+
+    func testPublishedPullRetiresWhileDispatched() async throws {
+        let server = try tlsServer()
+        defer { server.stop() }
+        server.requireRotation(1, hold: true)
+        let fixture = try await pullFixture(server)
+        let client = fixture.runtime.client
+        let request = Task { try await client.setDisplayName(name: "Loopback") }
+        await waitFor { server.oauthTokenPosts == 1 }
+        request.cancel()
+        fixture.runtime.retireRefresh()
+        server.releaseTokenResponse()
+        await fixture.runtime.refreshAuthority?.drain()
+        _ = await request.result
+        XCTAssertEqual(try fixture.store.resume(marker: fixture.marker).session.accessToken, "fixture-access-1")
+        XCTAssertEqual(try client.session().accessToken, "fixture-PHONE")
+        XCTAssertThrowsError(try fixture.delegate.retrieveSessionFromKeychain(userId: "@me:example.org"))
+        XCTAssertEqual(server.oauthTokenPosts, 1)
+        XCTAssertEqual(fixture.model.confirmedSessionEnds, 0)
+        XCTAssertFalse(fixture.matrix.rosterAuthorizationWithdrawn)
+    }
+
     private func exercisePublishedCombinedOAuth(server: SecurityFixtureHomeserver, endpoint: String, root: URL,
                                                 metadata: MASMetadata, clients: MASPublicClients,
                                                 script: AuthStageTransport, interrupted: Bool) async throws {
@@ -127,9 +410,12 @@ final class MatrixSecurityTests: XCTestCase {
         let custody = MatrixSDKTokenCustody(journal: journal, exchanges: exchanges, installation: installation,
             marker: marker, clients: clients, metadata: metadata)
         let reader = MatrixSessionReader(clients: clients, metadata: metadata, operations: keychain)
+        let delegate = MatrixLiveSessionDelegate(session: nil)
         func makeClient() async throws -> Client {
-            try await ClientBuilder().homeserverUrl(url: endpoint)
-                .disableWellKnownLookup(disableWellKnownLookup: true).disableAutomaticTokenRefresh()
+            let builder = ClientBuilder().homeserverUrl(url: endpoint)
+                .disableWellKnownLookup(disableWellKnownLookup: true)
+            return try await (interrupted ? builder.disableAutomaticTokenRefresh()
+                : builder.setOauthTokenRefresher(refresher: delegate))
                 .autoEnableCrossSigning(autoEnableCrossSigning: false).autoEnableBackups(autoEnableBackups: false)
                 .slidingSyncVersionBuilder(versionBuilder: .unstable).build()
         }
@@ -233,6 +519,9 @@ final class MatrixSecurityTests: XCTestCase {
         let curve = await encryption.curve25519Key(), ed = await encryption.ed25519Key()
         _ = try store.commitPrepared(prepared.ticket, marker: marker, curve25519: XCTUnwrap(curve), ed25519: XCTUnwrap(ed))
         XCTAssertEqual(try reader.loadCurrent().session.accessToken, access)
+        try client.activateExternalOauthRefresh()
+        XCTAssertNil(try client.session().refreshToken)
+        client.retireExternalOauthRefresh()
         try journal.reconcileSDKGrants()
         XCTAssertFalse(try journal.containsSDKAttempt(custody.attemptID))
         XCTAssertEqual(script.revocationCalls, 0)
@@ -2268,19 +2557,21 @@ final class MatrixSecurityTests: XCTestCase {
     }
 
     private func custodyEnvelope(client: Client, clients: MASPublicClients, metadata: MASMetadata,
-                                 installation: OIDCInstallation) async throws -> MatrixCustodyRecord.Envelope {
+                                 installation: OIDCInstallation, ttl: TimeInterval = 600) async throws -> MatrixCustodyRecord.Envelope {
         let session = try client.session()
         let stored = MatrixStoredSession(userID: session.userId, deviceID: session.deviceId,
                                          homeserver: MatrixAuthenticatedDevice.homeserver, clientID: clients.matrix,
                                          accessToken: session.accessToken, refreshToken: "fixture-refresh",
-                                         expiresAt: Date().addingTimeInterval(600))
+                                         expiresAt: Date().addingTimeInterval(ttl))
         let encryption = client.encryption()
         let curveKey = await encryption.curve25519Key()
         let signingKey = await encryption.ed25519Key()
         return MatrixCustodyRecord.Envelope(
             version: 1, installationID: installation.id, generation: installation.generation, issuer: metadata.issuer,
             subject: "fixture", session: stored, passphrase: Data(repeating: 42, count: 32).base64EncodedString(),
-            phase: .ready, deviceKeys: .init(curve: try XCTUnwrap(curveKey), ed: try XCTUnwrap(signingKey))
+            phase: .ready, deviceKeys: .init(curve: try XCTUnwrap(curveKey), ed: try XCTUnwrap(signingKey)),
+            sdkOAuth: clients.matrix == MASProduction.combinedMatrixClientID ? true : nil,
+            sdkRevocationEndpoint: clients.matrix == MASProduction.combinedMatrixClientID ? metadata.revocationEndpoint : nil
         )
     }
 
@@ -2346,6 +2637,7 @@ private final class VerifiedRecoveryFixtureClient: Client, @unchecked Sendable {
     required init(unsafeFromHandle handle: UInt64) { fatalError("Fixture has no Rust handle") }
     override func encryption() -> Encryption { verifiedEncryption }
     override func session() throws -> Session { try native.session() }
+    override func retireExternalOauthRefresh() { native.retireExternalOauthRefresh() }
     override func pause() async throws { try await native.pause() }
 }
 
@@ -2511,6 +2803,45 @@ private final class AuthStageTransport {
     }
 }
 
+/// All resource requests stay in process. Echo only a synthetic sequence
+/// number so each consumer must have read the latest committed rotation.
+private final class PullResourceProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url else { return fail() }
+        let header = request.value(forHTTPHeaderField: "Authorization")
+        let body: String
+        if url.path == "/api/atum/desktop-peer/exchange" {
+            guard header == nil, request.value(forHTTPHeaderField: "Cookie") == nil,
+                  request.value(forHTTPHeaderField: "X-Atum-Matrix-Authorization") == nil else { return fail() }
+            body = #"{"bootstrapToken":"fixture","environmentId":"env-1","expiresAtMs":1997778800000}"#
+        } else {
+            let prefix = "Bearer fixture-access-"
+            guard let header, header.hasPrefix(prefix), let n = Int(header.dropFirst(prefix.count)) else { return fail() }
+            switch url.path {
+            case "/graph/v1.0/me/drives":
+                body = #"{"value":[{"id":"drive-\#(n)","name":"Personal","driveType":"personal"}]}"#
+            case "/api/matrix/v1/work/mobile-sync/hosts":
+                body = #"{"revision":"rev-\#(n)","hosts":[]}"#
+            case "/api/matrix/v1/work/mobile-sync/assertion":
+                body = #"{"assertion":"assertion-\#(n)","expiresAt":1997775890,"endpoint":"https://mac-air.atumplatform.com","environmentId":"env-1","targetDeviceServiceId":"11111111-1111-4111-8111-111111111111","targetEnrollmentEpoch":1,"targetRouteEpoch":1}"#
+            case "/_matrix/client/v3/search":
+                guard url.query == "next_batch=\(n)" else { return fail() }
+                body = "page-\(n)"
+            default: return fail()
+            }
+        }
+        guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                              headerFields: ["Content-Type": "application/json"]) else { return fail() }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    private func fail() { client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)) }
+}
+
 private final class AuthStageProtocol: URLProtocol, @unchecked Sendable {
     struct Reply: Sendable {
         var status = 200
@@ -2670,6 +3001,30 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
     private var initialAbsence = false
     private var deniesBackupChecks = false
     private var receivedRequests = 0
+    private var requiredRotation = 1
+    private var submitted = Set<String>()
+    private var softLogout = false
+    private var tokenFailure: Int?
+    private var holdReply = false
+    private var heldReply: (() -> Void)?
+    private var confirmedAt: ContinuousClock.Instant?
+    var refusalTime: ContinuousClock.Instant? { queue.sync { confirmedAt } }
+    var uniqueGrants: Int { queue.sync { submitted.count } }
+    func requireRotation(_ count: Int, soft: Bool = false, failure: Int? = nil, hold: Bool = false) {
+        queue.sync {
+            requiredRotation = count
+            softLogout = soft
+            tokenFailure = failure
+            holdReply = hold
+        }
+    }
+    func releaseTokenResponse() {
+        queue.sync {
+            heldReply?()
+            heldReply = nil
+        }
+    }
+
     private var tokenPosts = 0
     private var whoamiCalls = 0
     private var oauthCodes: [String: OAuthCode] = [:]
@@ -2791,6 +3146,8 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
         receivedRequests += 1
         let (status, response) = if usesTLS && request[0] == "POST" && path == "/token" {
             oauthTokenReply(data)
+        } else if usesTLS && path.hasSuffix("/displayname") {
+            displayNameReply(header)
         } else if usesTLS && request[0] == "GET" && path.hasSuffix("/account/whoami") {
             oauthWhoamiReply(header)
         } else {
@@ -2798,9 +3155,20 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
         }
         let responseData = (try? JSONSerialization.data(withJSONObject: response)) ?? Data("{}".utf8)
         let headers = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(responseData.count)\r\nConnection: close\r\n\r\n"
-        connection.send(content: Data(headers.utf8) + responseData,
-                        completion: .contentProcessed { _ in connection.cancel() })
+        let send = {
+            connection.send(content: Data(headers.utf8) + responseData,
+                            completion: .contentProcessed { _ in connection.cancel() })
+        }
+        if holdReply && path == "/token" { heldReply = send } else { send() }
         return true
+    }
+
+    private func displayNameReply(_ headers: String) -> (String, [String: Any]) {
+        let expected = "authorization: bearer fixture-access-\(requiredRotation)"
+        guard tokenPosts >= requiredRotation, headers.lowercased().components(separatedBy: "\r\n").contains(expected) else {
+            return ("401 Unauthorized", ["errcode": "M_UNKNOWN_TOKEN", "error": "Expired", "soft_logout": softLogout])
+        }
+        return ("200 OK", [:])
     }
 
     private func oauthTokenReply(_ data: Data) -> (String, [String: Any]) {
@@ -2808,6 +3176,19 @@ private final class SecurityFixtureHomeserver: @unchecked Sendable {
         let form = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "+", with: "%20")
         let fields = URLComponents(string: "?" + form)?.queryItems ?? []
         func field(_ name: String) -> String? { fields.first { $0.name == name }?.value }
+        if field("grant_type") == "refresh_token" {
+            let expected = tokenPosts == 1 ? "fixture-refresh" : "fixture-refresh-\(tokenPosts - 1)"
+            guard let grant = field("refresh_token"), submitted.insert(grant).inserted, grant == expected else {
+                return ("400 Bad Request", ["error": "invalid_request"])
+            }
+            if tokenFailure == 400 {
+                confirmedAt = .now
+                return ("400 Bad Request", ["error": "invalid_grant"])
+            }
+            if tokenFailure == 503 { return ("503 Service Unavailable", [:]) }
+            return ("200 OK", ["token_type": "Bearer", "access_token": "fixture-access-\(tokenPosts)",
+                               "refresh_token": "fixture-refresh-\(tokenPosts)", "expires_in": 5])
+        }
         guard field("grant_type") == "authorization_code", field("redirect_uri") == MASPublicClients.callback.absoluteString,
               let code = field("code"), var grant = oauthCodes[code], field("client_id") == grant.clientID,
               let verifier = field("code_verifier"),

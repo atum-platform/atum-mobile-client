@@ -61,11 +61,16 @@ xcrun simctl keychain "$device" add-root-cert "$scratch/ca.pem"
 xcodebuild test-without-building -xctestrun "$run_copy" \
     -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
     -only-testing:AtumMobileTests/MatrixSecurityTests/testPublishedCombinedOAuthAdmissionAndInterruptedCleanup \
+    -only-testing:AtumMobileTests/MatrixSecurityTests/testPublishedPullRotatesInPlaceAcrossSwiftAndRust \
+    -only-testing:AtumMobileTests/MatrixSecurityTests/testPublishedPullConfirmsRefusalOnce \
+    -only-testing:AtumMobileTests/MatrixSecurityTests/testPublishedPullTransientAndLegacy \
+    -only-testing:AtumMobileTests/MatrixSecurityTests/testPublishedPullRetiresWhileDispatched \
+    -only-testing:AtumMobileTests/MatrixSecurityTests/testPublishedPullFencesReplacementAndAllowsVerifiedAbort \
     -resultBundlePath "$result"
 
 xcrun xcresulttool get test-results summary --path "$result" | python3 -c '
 import json, sys
 summary = json.load(sys.stdin)
-if summary["passedTests"] != 1 or summary["skippedTests"] or summary["failedTests"]:
-    raise SystemExit("Expected the single RC3 OAuth fixture to pass")
+if summary["passedTests"] != 6 or summary["skippedTests"] or summary["failedTests"]:
+    raise SystemExit("Expected all six RC3 OAuth fixtures to pass")
 '

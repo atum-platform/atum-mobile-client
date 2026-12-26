@@ -105,12 +105,13 @@ public final class AgentScreen {
         scope: AgentScreenScope,
         isCurrent: @escaping @MainActor () -> Bool,
         accessToken: @escaping @MainActor () async throws -> String,
+        cleanupToken: @escaping @MainActor () throws -> String,
         askEventID: @escaping @MainActor () -> String?,
         supportsContinuation: @escaping @MainActor () -> Bool,
         continuationText: @escaping @MainActor () -> String,
         sendContinuation: @escaping @MainActor (String, String, String) async throws -> Void
     ) {
-        self.init(scope: scope, transport: AgentScreenWebSocketTransport(scope: scope, accessToken: accessToken),
+        self.init(scope: scope, transport: AgentScreenWebSocketTransport(scope: scope, accessToken: accessToken, cleanupToken: cleanupToken),
                   isCurrent: isCurrent, askEventID: askEventID, supportsContinuation: supportsContinuation,
                   continuationText: continuationText, sendContinuation: sendContinuation,
                   now: AgentScreenWebSocketTransport.timeMillis,

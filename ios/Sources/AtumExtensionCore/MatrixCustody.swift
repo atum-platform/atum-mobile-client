@@ -303,26 +303,55 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
     public func refreshAccessToken(marker: OIDCInstallationMarker, minimumValidity: TimeInterval = 0,
                                    rejecting: MatrixBearerRejection? = nil, using transport: MASHTTP,
                                    preflight: @escaping OIDCGrantRefresh.Preflight = {}) async throws -> String {
+        try await pull(marker: marker, bound: nil, combinedOnly: true, minimumValidity: minimumValidity,
+                       rejecting: rejecting, using: transport, preflight: preflight)
+    }
+
+    /// Bootstrap has no runtime yet and can only renew an expired grant.
+    public func refreshForRestore(marker: OIDCInstallationMarker, using transport: MASHTTP) async throws {
+        _ = try await pull(marker: marker, bound: nil, combinedOnly: false, minimumValidity: 0,
+                           rejecting: nil, using: transport, preflight: {})
+    }
+
+    package func pull(marker: OIDCInstallationMarker, bound: MatrixCustodyTicket?, combinedOnly: Bool,
+                      minimumValidity: TimeInterval, rejecting: MatrixBearerRejection?, using transport: MASHTTP,
+                      validate: @MainActor () throws -> Void = {},
+                      refused: (@MainActor (UUID) -> Void)? = nil,
+                      preflight: @escaping OIDCGrantRefresh.Preflight) async throws -> String {
         let deadline = ContinuousClock.now.advanced(by: .seconds(6))
         while true {
             try Task.checkCancellation()
+            try validate()
             do {
                 let resume = try resumeGrantForRefresh(marker: marker)
-                guard rejecting == nil || resume.record.clientID == MASProduction.combinedMatrixClientID else {
+                guard !combinedOnly || resume.record.clientID == MASProduction.combinedMatrixClientID else {
                     throw OIDCGrantFailure.reauthenticationRequired
                 }
+                if let bound {
+                    let current = try localTeardownTicket(matching: bound, marker: marker)
+                    guard Self.grantRecord(current.envelope) == resume.record else {
+                        throw MatrixRefreshFailure.recordChanged
+                    }
+                }
                 let refresh = try OIDCGrantRefresh(resuming: resume)
+                refresh.onVerifiedRefusal = refused
                 let token = try await refresh.accessToken(now: Date(), minimumValidity: minimumValidity,
                                                           rejecting: rejecting, preflight: preflight) { request in
                     try await transport.refresh(request, metadata: self.metadata)
                 }
                 try Task.checkCancellation()
                 return token
-            } catch let failure as MatrixRefreshFailure where rejecting != nil &&
+            } catch let failure as MatrixRefreshFailure where
                 (failure == .busy || failure == .recordChanged) && ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(100))
             }
         }
+    }
+
+    public func readyTicket(matching ticket: MatrixCustodyTicket, marker: OIDCInstallationMarker) throws -> MatrixCustodyTicket {
+        let current = try resume(marker: marker)
+        try ticket.requireSameIdentity(as: current)
+        return current
     }
 
     /// Returns nil when the retry bearer has already been refused and the
@@ -339,14 +368,6 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
                   !rejected.matches(ticket.session.accessToken) else { return nil }
             return ticket
         }
-    }
-
-    public func hasReadyCombinedSuccessor(to previous: MatrixCustodyTicket, marker: OIDCInstallationMarker,
-                                          now: Date = Date()) -> Bool {
-        guard previous.usesCombinedGrant, let successor = try? resume(marker: marker), successor.usesCombinedGrant else {
-            return false
-        }
-        return successor.session.expiresAt > now && successor.envelope != previous.envelope
     }
 
     /// Classify a stranded combined envelope even when a journaled refresh
@@ -371,13 +392,10 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         let previous = ticket.envelope
         guard let installation = try marker.load(), installation.id == previous.installationID,
               installation.generation == generation, let current = try load(),
-              current.installationID == installation.id, current.phase == .ready,
-              current.deviceKeys == previous.deviceKeys, current.passphrase == previous.passphrase,
-              current.issuer == previous.issuer, current.subject == previous.subject,
-              current.session.userID == previous.session.userID, current.session.deviceID == previous.session.deviceID else {
-            throw MatrixCustodyFailure.recoveryRequired
-        }
-        return MatrixCustodyTicket(envelope: current)
+              current.installationID == installation.id else { throw MatrixCustodyFailure.recoveryRequired }
+        let result = MatrixCustodyTicket(envelope: current)
+        try ticket.requireSameIdentity(as: result)
+        return result
     }
 
     /// Extension authority is restricted to this exact shared Matrix envelope.
@@ -531,11 +549,7 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
                 throw OIDCGrantFailure.reauthenticationRequired
             }
             if let expectedEnvelope, envelope != expectedEnvelope { throw MatrixRefreshFailure.recordChanged }
-            guard envelope.session.userID == identity.session.userID,
-                  envelope.session.deviceID == identity.session.deviceID,
-                  envelope.session.homeserver == identity.session.homeserver,
-                  envelope.passphrase == identity.passphrase,
-                  envelope.deviceKeys == identity.deviceKeys else { throw MatrixRefreshFailure.recordChanged }
+            try MatrixCustodyTicket(envelope: identity).requireSameIdentity(as: .init(envelope: envelope))
             return MatrixSessionKeychain.grantRecord(envelope)
         }
         func acquireRefreshLease() throws -> MatrixRefreshLease? {
@@ -561,6 +575,31 @@ public struct MatrixCustodyTicket: Sendable, CustomStringConvertible, CustomDebu
     public var isPrepared: Bool { envelope.phase == .prepared }
     public var usesCombinedGrant: Bool { session.clientID == MASProduction.combinedMatrixClientID }
     package init(envelope: MatrixCustodyRecord.Envelope) { self.envelope = envelope }
+    package func hasPendingAttempt(_ id: UUID) -> Bool {
+        envelope.refreshAttempt == id && envelope.refreshRetryAt == nil
+    }
+
+    public func requireInstallation(_ installation: OIDCInstallation?) throws {
+        guard installation?.id == envelope.installationID, installation?.generation == generation else {
+            throw MatrixCustodyFailure.recoveryRequired
+        }
+    }
+
+    /// Neither expiry nor a spend journal changes who owns a live client.
+    /// This check confers no permission to use a bearer.
+    public func requireSameIdentity(as other: Self) throws {
+        let a = envelope, b = other.envelope
+        guard a.phase == .ready, b.phase == .ready, a.version == b.version,
+              a.installationID == b.installationID, a.generation == b.generation,
+              a.issuer == b.issuer, a.subject.utf8.elementsEqual(b.subject.utf8),
+              session.clientID == other.session.clientID, session.homeserver == other.session.homeserver,
+              session.userID == other.session.userID, session.deviceID == other.session.deviceID,
+              a.passphrase == b.passphrase, a.deviceKeys != nil, a.deviceKeys == b.deviceKeys,
+              a.sdkOAuth == b.sdkOAuth, a.sdkRevocationEndpoint == b.sdkRevocationEndpoint else {
+            throw MatrixCustodyFailure.invalidIdentity
+        }
+    }
+
     /// Public device keys from this exact ready envelope, before SDK activation.
     /// Prepared first-creation tickets cannot authorize existing-only restore.
     public func requiredDeviceKeys() throws -> (curve25519: String, ed25519: String) {

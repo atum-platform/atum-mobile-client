@@ -61,23 +61,6 @@ extension LiveMatrixSession {
         }
     }
 
-    /// Build requests only for the authenticated Matrix session's HTTPS homeserver.
-    func captureHomeserverRequest(path: String, query: [URLQueryItem] = [], timeout: TimeInterval = 10) throws -> URLRequest {
-        try Task.checkCancellation()
-        try runtime.requireCurrent()
-        let session = try runtime.client.session()
-        do {
-            return try MatrixHomeserverHTTP.makeRequest(
-                homeserver: session.homeserverUrl,
-                percentEncodedPath: path,
-                accessToken: session.accessToken,
-                queryItems: query,
-                timeout: timeout
-            )
-        } catch {
-            throw CaptureRoomFailure.unavailable
-        }
-    }
 }
 
 /// Authoritative classification for retired v1.0.7 `"Voice capture"`
