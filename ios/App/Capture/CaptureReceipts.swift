@@ -279,11 +279,10 @@ extension LiveMatrixSession {
     func captureHistory(roomID: String, from: String?, limit: Int = 50) async throws -> CaptureReconcile.Page {
         var query = [URLQueryItem(name: "dir", value: "b"), URLQueryItem(name: "limit", value: String(limit))]
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
-        let request = try captureHomeserverRequest(path: captureRoomPath(roomID) + "/messages", query: query)
-        let (data, status) = try await CaptureIntakeClient.perform(request)
-        try runtime.requireCurrent()
-        guard status == 200 else { throw CaptureRoomFailure.unavailable }
-        return try JSONDecoder().decode(CaptureReconcile.Page.self, from: data)
+        let response = try await homeserverRequest(path: captureRoomPath(roomID) + "/messages",
+                                                    queryItems: query, timeout: 10)
+        guard response.status == 200 else { throw CaptureRoomFailure.unavailable }
+        return try JSONDecoder().decode(CaptureReconcile.Page.self, from: response.body)
     }
 
     func captureReconcile(roomID: String, sender: String, match: CaptureReconcile.Match,

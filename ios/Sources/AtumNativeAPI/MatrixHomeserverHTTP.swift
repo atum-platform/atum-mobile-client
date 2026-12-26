@@ -116,6 +116,43 @@ public enum MatrixHomeserverHTTP {
         return request
     }
 
+    /// Retry once only when the homeserver explicitly rejected this token
+    /// and the caller can safely replay the operation.
+    @MainActor public static func sendAuthorized(
+        timeout: TimeInterval = defaultTimeout, resourceTimeout: TimeInterval? = nil,
+        acceptedStatuses: Set<Int>? = nil, replaySafe: Bool,
+        protocolClasses: [URLProtocol.Type]? = nil,
+        dispatchGate: NativeDispatchGate,
+        authorize: @escaping @MainActor @Sendable (MatrixBearerRejection?) async throws -> String,
+        build: (String) throws -> URLRequest
+    ) async throws -> Response {
+        struct MatrixError: Decodable { let errcode: String }
+        let policy = AtumHTTPRequestPolicy(requestTimeout: timeout,
+            resourceTimeout: resourceTimeout ?? max(timeout * 2, 60),
+            maximumBodyBytes: defaultMaximumBodyBytes, protocolClasses: protocolClasses)
+        do {
+            let response = try await AtumHTTPTransport.sendAuthorized(
+                policy: policy, isCurrent: dispatchGate, authorize: authorize,
+                shouldRetryUnauthorized: { response in
+                    replaySafe && response.status == 401 &&
+                        (try? JSONDecoder().decode(MatrixError.self, from: response.body))?.errcode == "M_UNKNOWN_TOKEN"
+                }, buildRequest: { token in
+                    let request = try build(token)
+                    guard let url = request.url, validatedMatrixComponents(for: url) != nil,
+                          request.value(forHTTPHeaderField: "Authorization") == "Bearer " + token else {
+                        throw Error.invalidEndpoint
+                    }
+                    return request
+                })
+            try Task.checkCancellation()
+            guard dispatchGate() else { throw Error.cancelled }
+            if let acceptedStatuses, !acceptedStatuses.contains(response.status) {
+                throw Error.unexpectedStatus(response.status)
+            }
+            return response
+        } catch let error as AtumHTTPTransportError { throw mapError(error) }
+    }
+
     /// Sends an authenticated Matrix homeserver request over the shared ephemeral
     /// no-redirect transport with bounded response size and optional status validation.
     public static func send(

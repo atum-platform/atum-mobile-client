@@ -19,6 +19,7 @@ import Foundation
     private var retired = false
     private var suspended = false
     private var issued: (token: MatrixBearerRejection, until: Date)?
+    public private(set) var lastRecovery: Date?
     public private(set) var retryAt = Date.distantPast
 
     public init(ticket: MatrixCustodyTicket, store: MatrixSessionKeychain, marker: OIDCInstallationMarker,
@@ -105,6 +106,7 @@ import Foundation
                     }
                 }
             try validate()
+            lastRecovery = Date()
             issued = (.init(accessToken: token), Date().addingTimeInterval(30))
             retryAt = .distantPast
             publish(.recovered)

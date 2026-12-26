@@ -282,7 +282,6 @@ final class LiveMatrixSession {
     var onSessionReady: (() -> Void)?
     var onSyncRecovered: (() -> Void)?
     var onSyncHealthChanged: ((Bool) -> Void)?
-    var onResetRenewalBackoff: (() -> Void)?
     var onForegroundReturn: (() -> Void)?
     var sendQueueWakeScope: (@MainActor (_ readsServer: Bool) async -> SendQueueWakeScope)?
     var onInitialSyncCompleted: (() -> Void)?
@@ -452,6 +451,20 @@ final class LiveMatrixSession {
             } else {
                 self.pendingOpenRosterTimeline = (roomID, timeline)
             }
+        }
+        conversation.parkedTokenRecovered = { [weak self] in
+            guard let self, let authority = self.runtime.refreshAuthority else { return false }
+            let observed = Date()
+            // A second 401 can park the item *after* the adoption event.
+            // Wait for a later verified recovery, bounded to one retry.
+            for _ in 0..<45 {
+                guard self.sessionEpoch == epoch, !Task.isCancelled, !self.runtime.isPaused,
+                      isCurrent(), room.membership() == .joined else { return false }
+                if let recovery = authority.lastRecovery, recovery > observed,
+                   LiveScenePhaseRelay.shared.phase == .active, (try? authority.stored()) != nil { return true }
+                try? await Task.sleep(for: .seconds(1))
+            }
+            return false
         }
         await conversation.attach(room: room) { [weak self] in
             guard let self, self.sessionEpoch == epoch, self.error != .currentSessionInvalid, isCurrent() else {
@@ -953,6 +966,26 @@ final class LiveMatrixSession {
         return snapshot
     }
 
+    private var custodyRetry: Task<Void, Never>?
+
+    private func custodyUnavailable() {
+        guard !runtime.isPaused, !rosterAuthorizationWithdrawn, custodyRetry == nil else { return }
+        let epoch = sessionEpoch
+        custodyRetry = Task { @MainActor [weak self] in
+            defer { self?.custodyRetry = nil }
+            for delay in [1, 3, 10, 30] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, !Task.isCancelled, self.sessionEpoch == epoch, !self.runtime.isPaused,
+                      !self.rosterAuthorizationWithdrawn, LiveScenePhaseRelay.shared.phase == .active else { return }
+                if (try? self.runtime.requireCurrent()) != nil {
+                    if let lifecycle = self.lifecycle { lifecycle.wakeSyncNow() }
+                    else { await self.start() }
+                    return
+                }
+            }
+        }
+    }
+
     private func markSessionInvalid() {
         roomListener?.setSyncRunning(false)
         error = .currentSessionInvalid
@@ -1244,19 +1277,17 @@ final class LiveMatrixSession {
     ) async throws -> MatrixHomeserverHTTP.Response {
         try Task.checkCancellation()
         try runtime.requireCurrent()
-        let session = try runtime.client.session()
-        let response = try await MatrixHomeserverHTTP.send(
-            homeserver: session.homeserverUrl,
-            percentEncodedPath: path,
-            method: method,
-            accessToken: session.accessToken,
-            queryItems: queryItems,
-            body: body,
-            contentType: body == nil ? nil : "application/json",
-            timeout: timeout,
-            acceptedStatuses: acceptedStatuses,
-            dispatchGate: { (try? self.runtime.requireCurrent()) != nil }
-        )
+        let response = try await MatrixHomeserverHTTP.sendAuthorized(
+            timeout: timeout, acceptedStatuses: acceptedStatuses,
+            replaySafe: ["GET", "HEAD", "PUT", "DELETE"].contains(method),
+            dispatchGate: { (try? self.runtime.requireCurrent()) != nil },
+            authorize: { [runtime] in try await runtime.accessToken(rejecting: $0) }
+        ) { token in
+            try MatrixHomeserverHTTP.makeRequest(
+                homeserver: runtime.ticket.session.homeserver, percentEncodedPath: path, method: method,
+                accessToken: token, queryItems: queryItems, body: body,
+                contentType: body == nil ? nil : "application/json", timeout: timeout)
+        }
         try Task.checkCancellation()
         try runtime.requireCurrent()
         return response
@@ -1318,20 +1349,22 @@ final class LiveMatrixSession {
         else { throw AgentScreenFailure.forbidden }
         try Task.checkCancellation()
         try runtime.requireCurrent()
-        let session = try runtime.client.session()
-        guard session.userId == scope.ownerUserID, session.deviceId == scope.deviceID else {
+        let session = runtime.ticket.session
+        guard session.userID == scope.ownerUserID, session.deviceID == scope.deviceID else {
             throw AgentScreenFailure.forbidden
         }
-        let request = try AgentScreenMatrixContinuation.request(
-            homeserver: session.homeserverUrl, accessToken: session.accessToken, roomID: scope.roomID,
-            body: body, transactionID: transactionID)
-        let response = try await AtumHTTPTransport.send(
-            request, policy: AtumHTTPRequestPolicy(requestTimeout: 27, resourceTimeout: 27),
+        let response = try await MatrixHomeserverHTTP.sendAuthorized(
+            timeout: 27, resourceTimeout: 27, replaySafe: true,
             dispatchGate: {
                 canSend() && (try? self.runtime.requireCurrent()) != nil
                     && room.membership() == .joined && room.activeMembersCount() == 2
                     && room.encryptionState() == .notEncrypted
-            })
+            }, authorize: { [runtime] in try await runtime.accessToken(rejecting: $0) }
+        ) { token in
+            try AgentScreenMatrixContinuation.request(
+                homeserver: session.homeserver, accessToken: token, roomID: scope.roomID,
+                body: body, transactionID: transactionID)
+        }
         try AgentScreenMatrixContinuation.confirm(status: response.status, body: response.body)
     }
 
@@ -1861,14 +1894,9 @@ final class LiveMatrixSession {
             let lifecycle = SessionLifecycle(
                 client: sessionRuntime.client, syncService: service,
                 sessionIsCurrent: {
-                    (try? sessionRuntime.requireCurrent()) != nil
-                        && !MobileMatrixSessionKeepAlivePolicy.needsRefresh(
-                            expiresAt: sessionRuntime.ticket.session.expiresAt, now: Date())
+                    !sessionRuntime.isPaused && (try? sessionRuntime.requireCurrent()) != nil
                 },
-                resetRenewalBackoff: { [weak self] in
-                    guard let self, self.sessionEpoch == expectedEpoch else { return }
-                    self.onResetRenewalBackoff?()
-                },
+                retryAt: { sessionRuntime.refreshAuthority?.retryAt ?? .distantPast },
                 refreshDomainReads: { [weak self] in self?.onForegroundReturn?() },
                 transportChanged: { [weak self] state in
                     self?.publishSyncState(state, sessionEpoch: expectedEpoch)
@@ -1937,7 +1965,8 @@ final class LiveMatrixSession {
         isLoadingRooms = false
         self.error = rosterAuthorizationWithdrawn
             ? .currentSessionInvalid
-            : ((try? runtime.requireCurrent()) == nil ? .currentSessionInvalid : .startupFailed)
+            : .startupFailed
+        if !rosterAuthorizationWithdrawn, (try? runtime.requireCurrent()) == nil { custodyUnavailable() }
     }
 
     private func discardLiveResources() async {
@@ -2044,7 +2073,7 @@ final class LiveMatrixSession {
                 onInvitesChanged?(newInvites)
             }
             for id in acknowledgedRoomIDs { onRoomMutationAcknowledged?(id) }
-        } catch { markSessionInvalid() }
+        } catch { custodyUnavailable() }
     }
 
     func refreshRoomAfterMutation(_ roomID: String) {
@@ -2058,7 +2087,7 @@ final class LiveMatrixSession {
             publishedRoomIDs = nil
             if roomRosterProvenance == .synced { roomRosterProvenance = .sdkCache }
             error = .callbackFailed
-        } catch { markSessionInvalid() }
+        } catch { custodyUnavailable() }
     }
 
     fileprivate func publishRoomLoadingState(_ state: RoomListLoadingState, sessionEpoch: UInt64) {
@@ -2077,7 +2106,7 @@ final class LiveMatrixSession {
             refreshRoomRosterProvenance(notifyIfNewlySynced: true)
         } catch {
             isLoadingRooms = false
-            markSessionInvalid()
+            custodyUnavailable()
         }
     }
 
@@ -2147,7 +2176,7 @@ final class LiveMatrixSession {
             notifySyncHealthIfChanged()
         } catch {
             isLoadingRooms = false
-            markSessionInvalid()
+            custodyUnavailable()
         }
     }
 

@@ -84,6 +84,7 @@ struct AgentScreenControlAttempt {
 struct AgentScreenWebSocketTransport: AgentScreenTransport {
     let scope: AgentScreenScope
     let accessToken: @MainActor () async throws -> String
+    let cleanupToken: @MainActor () throws -> String
 
     func status(session: NativeID?) async throws -> AgentScreenStatus {
         try await request(.status(session: session), as: AgentScreenStatus.self)
@@ -94,16 +95,15 @@ struct AgentScreenWebSocketTransport: AgentScreenTransport {
     }
 
     func prepareControl(session: NativeID, revision: UInt64) async throws -> AgentScreenControlAttempt {
-        // The foreground-authorized device token is scoped here to this open
-        // and its compensating status/release, even if UI custody ends.
-        let token = try await accessToken()
+        // Compensating status/release may outlive the viewer. They can
+        // copy only this device's current grant, never initiate a spend.
         return AgentScreenControlAttempt(
             open: { try await request(.control(session: session, revision: revision),
-                                      as: AgentScreenOpenReply.self, token: token) },
-            status: { try await request(.status(session: session), as: AgentScreenStatus.self, token: token) },
+                                      as: AgentScreenOpenReply.self) },
+            status: { try await request(.status(session: session), as: AgentScreenStatus.self, token: cleanupToken()) },
             release: { confirmed in
                 try await request(.release(session: session, revision: confirmed),
-                                  as: AgentScreenReleaseReply.self, token: token)
+                                  as: AgentScreenReleaseReply.self, token: cleanupToken())
             })
     }
 

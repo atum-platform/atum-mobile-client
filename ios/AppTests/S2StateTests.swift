@@ -151,6 +151,7 @@ final class S2StateTests: XCTestCase {
         func makeScreen() -> AgentScreen {
             AgentScreen(scope: scope, isCurrent: { true },
                         accessToken: { throw AgentScreenFailure.unavailable },
+                        cleanupToken: { throw AgentScreenFailure.unavailable },
                         askEventID: { nil }, supportsContinuation: { false }, continuationText: { "" },
                         sendContinuation: { _, _, _ in XCTFail("Unexpected continuation") })
         }

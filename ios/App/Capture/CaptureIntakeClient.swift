@@ -157,11 +157,9 @@ final class CaptureIntakeClient {
                 accountBearer = try await separateAccountBearer()
             }
             try matrix.runtime.requireCurrent()
-            let session = try matrix.runtime.client.session()
-            guard session.userId == ticket.session.userID, session.deviceId == ticket.session.deviceID else {
-                throw NativeDomainClientFailure.authenticationRefused
-            }
-            return Binding(accountBearer: accountBearer ?? session.accessToken, matrixBearer: session.accessToken)
+            guard isCurrent() else { throw NativeDispatchBlocked() }
+            let bearer = try await matrix.runtime.accessToken()
+            return Binding(accountBearer: accountBearer ?? bearer, matrixBearer: bearer)
         }
     }
 

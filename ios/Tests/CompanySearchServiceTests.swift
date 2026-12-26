@@ -109,7 +109,7 @@ final class CompanySearchServiceTests: XCTestCase {
             },
             endpoint: {
                 CompanySearchEndpoint(url: URL(string: "https://matrix.example.invalid/_matrix/client/v3/search")!,
-                                      bearer: "test", stillCurrent: {})
+                                      authorize: { _ in "test" }, stillCurrent: {})
             })
     }
 

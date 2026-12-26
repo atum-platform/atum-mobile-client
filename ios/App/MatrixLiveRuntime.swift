@@ -582,7 +582,8 @@ final class MatrixLiveRuntime {
         if rosterAuthenticationStream == nil {
             rosterAuthenticationStream = try client.setDelegate(delegate: RosterAuthenticationListener { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.rosterAuthenticationSession?.rosterAuthenticationWasWithdrawn()
+                    guard let self, self.refreshAuthority?.confirmedRefusal == true else { return }
+                    self.rosterAuthenticationSession?.rosterAuthenticationWasWithdrawn()
                 }
             })
         }

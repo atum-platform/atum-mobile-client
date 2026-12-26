@@ -677,13 +677,11 @@ final class OIDCSignInTests: XCTestCase {
     @MainActor func testExpiredCombinedBearerIsRenewedOnceForAConcurrentHerd() async throws {
         let (fixture, _, _, store, _) = try readyCombinedFixture(expiresIn: -60)
         var renewals = 0
-        var settled: [(callers: Int, failed: Bool)] = []
+        let authority = MatrixRefreshAuthority(ticket: try store.resume(marker: fixture.marker),
+            store: store, marker: fixture.marker, transport: fixture.transport, current: { true },
+            foreground: { true }, beginAssertion: { renewals += 1; return {} })
         let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
-            refreshRejectedBearer: { rejected in
-                renewals += 1
-                return try await store.refreshAccessToken(marker: fixture.marker, rejecting: rejected,
-                                                          using: fixture.transport)
-            }, onExpiredBearerRenewal: { callers, failure in settled.append((callers, failure != nil)) })
+                                        authority: authority)
         let tokenEndpoint = fixture.metadata.tokenEndpoint
         let refreshReply = try combinedRefreshReply("b")
         MASProtocol.state.handler = { request in
@@ -696,9 +694,6 @@ final class OIDCSignInTests: XCTestCase {
         XCTAssertEqual(tokens, Array(repeating: "fixture-access-b", count: 12))
         XCTAssertEqual(renewals, 1, "one renewal for the whole herd")
         XCTAssertEqual(MASProtocol.state.requests.filter { $0.url == tokenEndpoint }.count, 1)
-        XCTAssertEqual(settled.count, 1)
-        XCTAssertEqual(settled.first?.callers, 12)
-        XCTAssertEqual(settled.first?.failed, false)
 
         // The successor is now stored: later reads use it with no renewal.
         let later = try await domain.authorize()
@@ -723,9 +718,9 @@ final class OIDCSignInTests: XCTestCase {
         let (fixture, _, _, store, _) = try readyCombinedFixture()
         var recovery: MatrixBearerRecovery?
         let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
-            refreshRejectedBearer: { rejected in
-                try await store.refreshAccessToken(marker: fixture.marker, rejecting: rejected, using: fixture.transport)
-            }, onBearerRejection: { outcome, _ in recovery = outcome })
+            authority: MatrixRefreshAuthority(ticket: try store.resume(marker: fixture.marker),
+                store: store, marker: fixture.marker, transport: fixture.transport,
+                current: { true }, foreground: { true }), onBearerRejection: { outcome, _ in recovery = outcome })
         let drive = try DriveClient(serverURL: XCTUnwrap(URL(string: "https://drive.atum.test")),
                                     domainClient: domain, protocolClasses: [MASProtocol.self])
         let tokenEndpoint = fixture.metadata.tokenEndpoint
@@ -922,9 +917,9 @@ final class OIDCSignInTests: XCTestCase {
                                                                          using: fixture.transport)
         XCTAssertEqual(restored.account, prepared.account)
         let domain = NativeDomainClient(combinedStore: store, marker: fixture.marker, isCurrent: { true },
-            refreshRejectedBearer: { rejected in
-                try await store.refreshAccessToken(marker: fixture.marker, rejecting: rejected, using: fixture.transport)
-            })
+            authority: MatrixRefreshAuthority(ticket: try store.resume(marker: fixture.marker),
+                store: store, marker: fixture.marker, transport: fixture.transport,
+                current: { true }, foreground: { true }))
         let before = try await domain.authorize()
         XCTAssertEqual(before, grant.accessToken)
 
