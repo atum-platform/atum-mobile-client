@@ -169,6 +169,7 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
     private let clientID, subject, expectedScope: String
     private let initialResponse: OIDCTokenResponse?
     private var flight: (id: UUID, task: Task<String, any Error>)?
+    package var onVerifiedRefusal: (@MainActor (UUID) -> Void)?
     private var cancelOnCallerCancellation = false
 
     public init(store: any OIDCGrantStore, metadata: MASMetadata, grant: OIDCVerifiedGrant,
@@ -314,7 +315,13 @@ public struct OIDCRefreshReply: Sendable, CustomStringConvertible, CustomDebugSt
         do {
             reply = try await exchange(Self.request(metadata: metadata, clientID: clientID, token: current.refreshToken))
         } catch let failure as OIDCRefreshFailure {
-            if failure.refusesGrant { throw failure }
+            if failure.refusesGrant {
+                // The lease still covers this exact attempt, including its installation.
+                if let onVerifiedRefusal, let attempt = pending.attempt, try load() == pending {
+                    onVerifiedRefusal(attempt)
+                }
+                throw failure
+            }
             if failure.dispatch == .notSent {
                 try replace(pending, with: current)
             } else if failure.canRecoverLostResponse && metadata.issuer == MASProduction.issuer &&

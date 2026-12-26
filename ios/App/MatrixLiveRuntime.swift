@@ -283,6 +283,36 @@ final class MatrixLiveRuntime {
     private let recoveryStore: MatrixRecoveryKeychain
     private let recoverySaveStore: MatrixRecoverySaveStore
     private var securityPaused = false
+    private(set) var refreshAuthority: MatrixRefreshAuthority?
+
+    func bindRefresh(transport: MASHTTP, current: @escaping @MainActor () -> Bool,
+                     foreground: @escaping @MainActor () -> Bool,
+                     notify: @escaping @MainActor (MatrixRefreshAuthority.Event) -> Void) {
+        guard !securityPaused, refreshAuthority == nil else { return }
+        let authority = MatrixRefreshAuthority(ticket: ticket, store: sessionStore, marker: marker,
+            transport: transport, current: { [weak self] in
+                guard let self, current(), !securityPaused else { return false }
+                return (try? delegate.requireUnchangedSession()) != nil
+            }, foreground: foreground, beginAssertion: {
+                let assertion = LiveBackgroundAssertion(name: "atum.matrix-refresh")
+                return { assertion.end() }
+            }, notify: notify)
+        refreshAuthority = authority
+        delegate.owner = authority
+    }
+
+    func accessToken(rejecting: MatrixBearerRejection? = nil, combinedOnly: Bool = false) async throws -> String {
+        guard let refreshAuthority else { throw MatrixRefreshFailure.unavailable }
+        return try await refreshAuthority.accessToken(rejecting: rejecting, combinedOnly: combinedOnly)
+    }
+
+    func retireRefresh() {
+        guard !securityPaused else { return }
+        securityPaused = true
+        refreshAuthority?.retire()
+        delegate.fenceSDKLogin()
+        client.retireExternalOauthRefresh()
+    }
     let recoveryOperations: MatrixRecoveryOperationGate
     private var pendingProvision: (id: UUID, progress: MatrixRecoverySetupProgress)?
     private var verificationController: MatrixSASVerification?
@@ -358,6 +388,8 @@ final class MatrixLiveRuntime {
             _ = try directories.requireExisting(generation: prepared.generation)
             let ready = try store.commitPrepared(prepared, marker: marker,
                                                  curve25519: curve, ed25519: ed, onReadyWrite: onReadyWrite)
+            try client.activateExternalOauthRefresh()
+            guard try client.session().refreshToken == nil else { throw MatrixLiveRuntimeFailure.identityMismatch }
             try delegate.activate(reader: reader, ticket: ready)
             try delegate.requireUnchangedSession()
             return MatrixLiveRuntime(client: client, ticket: ready, isLocalSearchAvailable: searchAvailable,
@@ -365,6 +397,8 @@ final class MatrixLiveRuntime {
                                      sessionStore: store, marker: marker,
                                      recoveryStore: recoveryStore)
         } catch {
+            delegate.fenceSDKLogin()
+            client.retireExternalOauthRefresh()
             try? await client.pause()
             throw error
         }
@@ -435,6 +469,8 @@ final class MatrixLiveRuntime {
                 custodyOwnsGrant = true
                 onCustodyOwnsGrant()
             }
+            try client.activateExternalOauthRefresh()
+            guard try client.session().refreshToken == nil else { throw MatrixLiveRuntimeFailure.identityMismatch }
             try delegate.activate(reader: reader, ticket: ready)
             try delegate.requireUnchangedSession()
             let runtime = MatrixLiveRuntime(client: client, ticket: ready, isLocalSearchAvailable: searchAvailable,
@@ -442,6 +478,7 @@ final class MatrixLiveRuntime {
             return (runtime, account, betaFeatures)
         } catch {
             delegate.fenceSDKLogin()
+            client.retireExternalOauthRefresh()
             Task {
                 await client.abortOauthAuth(authorizationData: authorization)
                 try? await client.pause()
@@ -488,20 +525,26 @@ final class MatrixLiveRuntime {
         let paths = try directories.requireExisting(generation: ticket.generation)
         let (client, searchAvailable) = try await build(paths: paths, ticket: ticket, delegate: delegate)
         do {
-            // 0.20 (E4): the stock SDK restore over the existing store, so the
-            // committed project signs in and resumes without the candidate SDK.
+            try store.validateLocalTeardown(ticket, marker: marker)
             _ = try ticket.requiredDeviceKeys()
             try await client.restoreSession(session: session)
-            guard try client.session() == session,
-                  try client.userId() == session.userId,
+            guard try client.userId() == session.userId,
                   try client.deviceId() == session.deviceId,
                   let curve = await client.encryption().curve25519Key(),
                   let ed = await client.encryption().ed25519Key() else {
                 throw MatrixLiveRuntimeFailure.identityMismatch
             }
             try delegate.requireUnchangedSession()
-            try reader.recheck(ticket)
-            let runtime = MatrixLiveRuntime(client: client, ticket: ticket, isLocalSearchAvailable: searchAvailable,
+            // A hash reload can import a successor during restore. Only the
+            // exact input or current same-identity access-only session is valid.
+            let fresh = try store.readyTicket(matching: ticket, marker: marker)
+            try reader.recheck(fresh)
+            let restored = try client.session()
+            let latest = try sdkSession(fresh.session)
+            guard restored == session || restored == latest else { throw MatrixLiveRuntimeFailure.identityMismatch }
+            try client.activateExternalOauthRefresh()
+            guard try client.session().refreshToken == nil else { throw MatrixLiveRuntimeFailure.identityMismatch }
+            let runtime = MatrixLiveRuntime(client: client, ticket: fresh, isLocalSearchAvailable: searchAvailable,
                                             reader: reader, delegate: delegate,
                                             sessionStore: store, marker: marker,
                                             recoveryStore: recoveryStore, recoveryOperations: recoveryOperations)
@@ -517,6 +560,8 @@ final class MatrixLiveRuntime {
             }
             return runtime
         } catch {
+            delegate.fenceSDKLogin()
+            client.retireExternalOauthRefresh()
             try? await client.pause()
             throw error
         }
@@ -525,7 +570,8 @@ final class MatrixLiveRuntime {
     var isPaused: Bool { securityPaused }
 
     func requireCurrent() throws {
-        try reader.recheck(ticket)
+        guard !securityPaused else { throw MatrixSecurityFailure.sessionUnavailable }
+        try sessionStore.validateLocalTeardown(ticket, marker: marker)
         try delegate.requireUnchangedSession()
     }
 
@@ -918,7 +964,8 @@ final class MatrixLiveRuntime {
     }
 
     func pause() async {
-        securityPaused = true
+        retireRefresh()
+        await refreshAuthority?.drain()
         verificationController?.invalidate()
         stopObservingRecovery()
         rosterAuthenticationSession = nil
@@ -1230,14 +1277,14 @@ final class MatrixLiveRuntime {
         throw MatrixLiveRuntimeFailure.recoveryNotReady
     }
 
-    private static func sdkSession(_ stored: MatrixStoredSession) throws -> Session {
+    nonisolated fileprivate static func sdkSession(_ stored: MatrixStoredSession) throws -> Session {
         let oauth = try JSONSerialization.data(withJSONObject: ["client_id": stored.clientID],
                                                options: .sortedKeys)
         guard let oauthData = String(data: oauth, encoding: .utf8) else {
             throw MatrixLiveRuntimeFailure.identityMismatch
         }
         return Session(accessToken: stored.accessToken,
-                       refreshToken: stored.refreshToken,
+                       refreshToken: nil,
                        userId: stored.userID,
                        deviceId: stored.deviceID,
                        homeserverUrl: stored.homeserver,
@@ -1261,7 +1308,7 @@ final class MatrixLiveRuntime {
             .disableWellKnownLookup(disableWellKnownLookup: true)
             .sqliteStore(config: sqlite)
             .enableAutomaticBackPagination(enableAutomaticBackPagination: true)
-            .disableAutomaticTokenRefresh()
+            .setOauthTokenRefresher(refresher: delegate)
             // The pinned signing initializer cannot retry a rejected cached
             // identity. The backup flag can create a backup without a user
             // recovery key even when signing failed or an identity already exists.
@@ -1298,7 +1345,23 @@ private final class MatrixLiveRecoveryObserver: RecoveryStateListener, @unchecke
 /// SDK callbacks are synchronous and may arrive off the main actor. During the
 /// first local restore no network/sync operation is exposed; after the custody
 /// record is promoted, every retrieval rechecks that exact ready envelope.
-final class MatrixLiveSessionDelegate: ClientSessionDelegate, @unchecked Sendable {
+final class MatrixLiveSessionDelegate: ClientSessionDelegate, OAuthTokenRefresher, @unchecked Sendable {
+    @MainActor weak var owner: MatrixRefreshAuthority?
+
+    func refresh(userId: String, rejectedAccessToken: String) async throws -> OAuthTokenRefreshOutcome {
+        let rejection = MatrixBearerRejection(accessToken: rejectedAccessToken)
+        guard lock.withLock({ !unexpectedMutation && authority?.1.session.userID == userId }),
+              let owner = await owner else { throw OAuthError.CustodyFailed }
+        do {
+            let token = try await owner.accessToken(rejecting: rejection)
+            try Task.checkCancellation()
+            return .accessToken(accessToken: token)
+        } catch {
+            if !Task.isCancelled, await owner.confirmedRefusal { return .sessionRejected }
+            throw OAuthError.CustodyFailed
+        }
+    }
+
     private let lock = NSLock()
     private var session: Session?
     private var authority: (MatrixSessionReader, MatrixCustodyTicket)?
@@ -1325,16 +1388,29 @@ final class MatrixLiveSessionDelegate: ClientSessionDelegate, @unchecked Sendabl
 
     func activate(reader: MatrixSessionReader, ticket: MatrixCustodyTicket) throws {
         try reader.recheck(ticket)
-        lock.withLock { authority = (reader, ticket) }
+        let accessOnly = try MatrixLiveRuntime.sdkSession(ticket.session)
+        lock.withLock {
+            session = accessOnly
+            authority = (reader, ticket)
+        }
     }
 
     func retrieveSessionFromKeychain(userId: String) throws -> Session {
         let (session, authority) = lock.withLock { (self.session, self.authority) }
         guard let session, userId == session.userId else { throw MatrixCustodyFailure.invalidIdentity }
-        if let current = authority {
-            try current.0.recheck(current.1)
+        let result: Session
+        if let (reader, ticket) = authority {
+            let fresh = try reader.loadCurrent()
+            try ticket.requireSameIdentity(as: fresh)
+            result = try MatrixLiveRuntime.sdkSession(fresh.session)
+        } else {
+            guard session.refreshToken == nil else { throw MatrixCustodyFailure.invalidIdentity }
+            result = session
         }
-        return session
+        guard lock.withLock({ !unexpectedMutation && self.session != nil }) else {
+            throw MatrixCustodyFailure.invalidIdentity
+        }
+        return result
     }
 
     func saveSessionInKeychain(session value: Session) {

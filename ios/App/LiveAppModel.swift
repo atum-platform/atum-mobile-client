@@ -483,6 +483,9 @@ final class LiveAppModel {
     private var clients: MASPublicClients?
     private var metadata: MASMetadata?
     private var context: Context? {
+        willSet {
+            if context?.runtime !== newValue?.runtime { context?.runtime.retireRefresh() }
+        }
         didSet {
             let previousAccountID = oldValue?.runtime.ticket.session.userID
             let nextAccountID = context?.runtime.ticket.session.userID
@@ -1477,7 +1480,8 @@ final class LiveAppModel {
                     return try recovery.currentInput(installation: current.installation, marker: marker)?.recoveryKey
                 default: break
                 }
-                return try recovery.currentInput(session: current.runtime.ticket,
+                let fresh = try current.sessionStore.readyTicket(matching: current.runtime.ticket, marker: marker)
+                return try recovery.currentInput(session: fresh,
                                                  sessionStore: current.sessionStore,
                                                  marker: marker)?.recoveryKey
             }
@@ -1544,7 +1548,13 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return .failed
         }
+        let signingOut = context?.runtime
         beginSignOutPreflight()
+        defer {
+            if !deletingAccount, !signOutInProgress, context?.runtime === signingOut, case .signedIn = stage {
+                try? signingOut?.refreshAuthority?.reopen()
+            }
+        }
         // Recovery can interrupt sign-out before phone cleanup starts. Only
         // restore a still-live account, through a fresh registration read.
         var startedPhoneCleanup = false
@@ -1555,8 +1565,8 @@ final class LiveAppModel {
                 syncCompanyWork(probeCapabilities: true, forceReprobe: true)
             }
         }
-        _ = await matrixRenewal.joinIfRunning()
-        guard let current = context, current.installation == installation else {
+        await signingOut?.refreshAuthority?.drain()
+        guard context?.runtime === signingOut, let current = context, current.installation == installation else {
             signOutInProgress = false
             signOutFailureToken &+= 1
             return .failed
@@ -1655,6 +1665,7 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return .failed
         }
+        current.runtime.retireRefresh()
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
         clearChatMemoryAccountScope()
@@ -9667,7 +9678,10 @@ final class LiveAppModel {
 
     private func prepareRecoveryBootstrapRetry() async {
         LiveFlowLog.session(.blockedRetry, outcome: "started")
-        if context?.runtime.ticket.usesCombinedGrant == true { _ = await matrixRenewal.joinIfRunning() }
+        let retiring = context?.runtime
+        retiring?.retireRefresh()
+        await retiring?.refreshAuthority?.drain()
+        guard context?.runtime === retiring else { return }
         productTask?.cancel()
         productTask = nil
         clearAssistantLifecycle()
@@ -10013,11 +10027,13 @@ final class LiveAppModel {
     private func restoreMatrixForDomainAuthorization(_ current: Context, clients: MASPublicClients,
                                                      metadata: MASMetadata) async throws -> Context {
         try requireDomainInstallation(current)
-        if !current.runtime.isPaused, (try? current.runtime.requireCurrent()) != nil { return current }
+        if (try? current.runtime.requireCurrent()) != nil,
+           let ready = try? current.sessionStore.readyTicket(matching: current.runtime.ticket, marker: marker),
+           ready.session.expiresAt > Date() { return current }
 
         let store = current.sessionStore
         try store.validateLocalTeardown(current.runtime.ticket, marker: marker)
-        _ = try await store.refreshAccessToken(marker: marker, using: transport)
+        try await store.refreshForRestore(marker: marker, using: transport)
         try requireDomainInstallation(current)
         await current.runtime.pause()
         // The SDK's store lease can outlive pause, as in foreground renewal.
@@ -10258,7 +10274,7 @@ final class LiveAppModel {
                 }
                 ticket = recovered
             } else {
-                _ = try await sessionStore.refreshAccessToken(marker: marker, using: transport)
+                try await sessionStore.refreshForRestore(marker: marker, using: transport)
                 failurePhase = "bootstrap_matrix_custody"
                 ticket = try sessionStore.resume(marker: marker)
             }
@@ -11634,14 +11650,15 @@ final class LiveAppModel {
 
     private func refreshLocalRecoveryKeyState(_ current: Context) {
         do {
+            let fresh = try current.sessionStore.readyTicket(matching: current.runtime.ticket, marker: marker)
             holdsRecoveryKey = try recovery.currentInput(
-                session: current.runtime.ticket, sessionStore: current.sessionStore, marker: marker
+                session: fresh, sessionStore: current.sessionStore, marker: marker
             ) != nil
             recoveryKeySavedOnThisPhone = holdsRecoveryKey
                 && recoverySavedStore.isSaved(installationID: current.installation.id)
         } catch {
-            holdsRecoveryKey = false
-            recoveryKeySavedOnThisPhone = false
+            // A journal or protected-data lock cannot waive a save requirement.
+            return
         }
     }
 
@@ -16138,6 +16155,7 @@ extension LiveAppModel {
     }
 
     func beginSignOutPreflight() {
+        context?.runtime.refreshAuthority?.suspend()
         signOutInProgress = true
         cancelScheduledDomainReads()
         syncCompanyBotProfile()
