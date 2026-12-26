@@ -1088,10 +1088,9 @@ struct ChatInfoHome: View {
         }
     }
 
-    /// The export's value once pinned, else desktop #155's (PENDING-COPY).
+    /// Pinned notification menu copy (`shared.matrix-notification-copy.copy.*`).
     private func notificationText(_ key: ChatNotificationCopyKey) -> String {
-        if design.copy.contains(key.rawValue) { return design.text(key.rawValue) }
-        return ChatNotificationPendingCopy.text(key, locale: design.locale)
+        design.text(key.rawValue)
     }
 
     /// The desktop menu's four choices, each with its one-line hint; the

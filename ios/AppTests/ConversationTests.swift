@@ -1009,17 +1009,19 @@ final class ConversationTests: XCTestCase {
             }
             XCTAssertTrue(ConversationPendingCopy.peopleSelected(3, locale: locale).contains("3"))
             XCTAssertTrue(ConversationPendingCopy.conversationGroup(4, locale: locale).contains("4"))
-            XCTAssertTrue(ConversationPendingCopy.openConversation("Bảo", locale: locale).contains("Bảo"))
         }
-        // The six typed reasons the closed list defines, and the keys the phone reads, are all present.
+        let copy = ConversationCopy(design: try LiveDesign())
+        XCTAssertTrue(copy.open("Bảo").contains("Bảo"))
+        // The six typed reasons the closed list defines, and the keys the phone reads, all resolve.
         for key in ["refusal.conversation_unavailable", "refusal.participant_unavailable", "refusal.participant_limit",
                     "refusal.participant_set_conflict", "refusal.admission_epoch_conflict",
                     "refusal.conversation_read_only", "directMessages", "newMessage", "newMessageStart",
                     "conversationNote", "conversationReadOnlyBanner", "conversationAddNote", "addPeopleTitle",
                     "conversationAttachments", "hiddenConversations"] {
-            XCTAssertNotNil(english[key], key)
+            let value = copy.text(key)
+            XCTAssertFalse(value.isEmpty, key)
+            XCTAssertNotEqual(value, key, key)
         }
-        let copy = ConversationCopy(design: try LiveDesign())
         for refusal in [ConversationRefusal.conversationUnavailable, .participantUnavailable, .participantLimit,
                         .participantSetConflict, .admissionEpochConflict, .readOnly, .lost,
                         .plain(.denied), .plain(.conflict), .plain(.missing)] {

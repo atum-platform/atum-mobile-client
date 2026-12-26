@@ -179,7 +179,6 @@ final class VoiceCaptureSettingsStateTests: XCTestCase {
             }
         }
         for locale in locales {
-            XCTAssertTrue(CapturePendingCopy.text("overlay.limit", locale: locale).contains("30:00"), locale)
             XCTAssertTrue(CaptureOverlayExtraCopy.text("overlay.warning", locale: locale).contains("30:00"), locale)
             for key in ["settings.intro", "settings.intro.none"] {
                 let text = CapturePendingCopy.text(key, locale: locale, arguments: ["agent": "Raymond"])

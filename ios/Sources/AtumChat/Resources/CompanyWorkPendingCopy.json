@@ -27,13 +27,6 @@
     "zh": "刷新",
     "zh-Hant": "重新整理"
   },
-  "refreshingLabel": {
-    "en": "Refreshing…",
-    "vi": "Đang làm mới…",
-    "ja": "更新中…",
-    "zh": "正在刷新…",
-    "zh-Hant": "正在重新整理…"
-  },
   "retryAction": {
     "en": "Try again",
     "vi": "Thử lại",
@@ -47,13 +40,6 @@
     "ja": "キャンセル",
     "zh": "取消",
     "zh-Hant": "取消"
-  },
-  "closeAction": {
-    "en": "Close",
-    "vi": "Đóng",
-    "ja": "閉じる",
-    "zh": "关闭",
-    "zh-Hant": "關閉"
   },
   "confirmAction": {
     "en": "Confirm",
@@ -601,13 +587,6 @@
     "zh": "已完成",
     "zh-Hant": "已完成"
   },
-  "threadStatusStopped": {
-    "en": "Stopped",
-    "vi": "Đã dừng",
-    "ja": "停止",
-    "zh": "已停止",
-    "zh-Hant": "已停止"
-  },
   "threadStatusFailed": {
     "en": "Failed",
     "vi": "Thất bại",
@@ -860,13 +839,6 @@
     "zh": "已取消",
     "zh-Hant": "已取消"
   },
-  "requestAlreadyResolvedNotice": {
-    "en": "This request was already resolved.",
-    "vi": "Yêu cầu này đã được xử lý trước đó.",
-    "ja": "このリクエストはすでに処理されています。",
-    "zh": "此请求已被处理。",
-    "zh-Hant": "此請求已被處理。"
-  },
   "requestOutcomeUnknownNotice": {
     "en": "Your decision was recorded, but the final result couldn’t be confirmed. Refresh to check the latest status.",
     "vi": "Quyết định của bạn đã được ghi nhận nhưng chưa xác nhận được kết quả cuối cùng. Hãy làm mới để kiểm tra trạng thái mới nhất.",
@@ -992,13 +964,6 @@
     "ja": "オフラインです。インターネット接続を確認してもう一度お試しください。",
     "zh": "当前处于离线状态。请检查网络连接后重试。",
     "zh-Hant": "目前處於離線狀態。請檢查網路連線後再試一次。"
-  },
-  "errorUnavailableGeneric": {
-    "en": "Company Work is temporarily unavailable. Try again in a moment.",
-    "vi": "Work công ty tạm thời không khả dụng. Hãy thử lại sau giây lát.",
-    "ja": "会社用 Work は一時的に利用できません。しばらくしてからもう一度お試しください。",
-    "zh": "公司 Work 暂时不可用，请稍后再试。",
-    "zh-Hant": "公司 Work 暫時無法使用，請稍後再試。"
   },
   "errorActionUnavailable": {
     "en": "Couldn’t complete that action right now. Refresh and try again.",

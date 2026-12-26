@@ -386,34 +386,4 @@ final class CompanyBotProfileDisplayTests: XCTestCase {
     }
 }
 
-@MainActor
-private final class DisplayFakeAPI: CompanyBotProfileAPI {
-    var profile: CompanyBotProfileView?
-    var failure: (any Error)?
-
-    func companyBotProfile(companyID: NativeID,
-                           isCurrent: @escaping NativeDispatchGate) async throws -> CompanyBotProfileView {
-        if let failure { throw failure }
-        guard let profile else { throw CompanyBotProfileWireError.unavailable }
-        guard profile.companyId == companyID else { throw CompanyBotProfileWireError.unavailable }
-        return profile
-    }
-
-    func updateCompanyBotProfile(companyID: NativeID,
-                                 _ request: CompanyBotProfileWriteRequest,
-                                 isCurrent: @escaping NativeDispatchGate) async throws -> CompanyBotProfileView {
-        throw CompanyBotProfileWireError.unavailable
-    }
-
-    func updateCompanyBotHandle(companyID: NativeID,
-                                _ request: CompanyBotHandleWriteRequest,
-                                isCurrent: @escaping NativeDispatchGate) async throws -> CompanyBotHandleWriteResponse {
-        throw CompanyBotProfileWireError.unavailable
-    }
-
-    func checkCompanyBotHandle(companyID: NativeID,
-                               handle: String,
-                               isCurrent: @escaping NativeDispatchGate) async throws -> CompanyBotHandleCheckResponse {
-        throw CompanyBotProfileWireError.unavailable
-    }
-}
+private typealias DisplayFakeAPI = StubCompanyBotProfileAPI

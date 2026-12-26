@@ -231,8 +231,7 @@ struct PhoneModelPickerCopy {
 /// in the session log; nothing here is hand-edited into `ios/Vendor/AtumDesign`.
 enum PhoneModelPickerPendingCopy {
     static let keys: [PhonePickerCopyKey] = [
-        .badgeDefault, .favoritesOnly, .filter, .filterWith,
-        .taglineEveryday, .taglineHard, .subscriptions,
+        .taglineEveryday, .taglineHard,
         .options, .provider, .allProviders, .unavailable, .modelLoading,
         .modelCountOne, .modelCountOther,
         .relayGreyedUnavailable, .relayChipGreyedUnavailable, .relayFallbackWhyMacSlow,

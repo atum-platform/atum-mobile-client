@@ -4,58 +4,7 @@ import XCTest
 @testable import AtumNativeAPI
 
 final class OIDCRevocationTests: XCTestCase {
-    @MainActor final class Keychain: OIDCKeychainOperations {
-        var items: [[String: Any]] = []
-        var failJournalAdd = false
-        var onUpdate: (() -> Void)?
-
-        var grants: [OIDCRevocationGrant] {
-            items.compactMap {
-                guard $0[kSecAttrService as String] as? String == OIDCRevocationJournal.service,
-                      let data = $0[kSecValueData as String] as? Data else { return nil }
-                return try? JSONDecoder().decode(OIDCRevocationGrant.self, from: data)
-            }
-        }
-
-        private func matches(_ item: [String: Any], _ query: [String: Any]) -> Bool {
-            [kSecAttrAccount, kSecAttrService, kSecAttrAccessGroup].allSatisfy { key in
-                let expected = query[key as String] as? String
-                return expected == nil || item[key as String] as? String == expected
-            }
-        }
-
-        func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {
-            let results = items.filter { matches($0, query) }
-            guard let first = results.first else { return (errSecItemNotFound, nil) }
-            if query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String {
-                return (errSecSuccess, results as CFArray)
-            }
-            if query[kSecReturnAttributes as String] as? Bool == true {
-                return (errSecSuccess, first as CFDictionary)
-            }
-            return (errSecSuccess, first[kSecValueData as String] as? Data as CFTypeRef?)
-        }
-
-        func add(_ attributes: [String: Any]) -> OSStatus {
-            if failJournalAdd && attributes[kSecAttrService as String] as? String == OIDCRevocationJournal.service {
-                return errSecInteractionNotAllowed
-            }
-            items.append(attributes)
-            return errSecSuccess
-        }
-
-        func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
-            guard let index = items.firstIndex(where: { matches($0, query) }) else { return errSecItemNotFound }
-            items[index].merge(attributes) { _, new in new }
-            onUpdate?()
-            return errSecSuccess
-        }
-
-        func delete(_ query: [String: Any]) -> OSStatus {
-            items.removeAll { matches($0, query) }
-            return errSecSuccess
-        }
-    }
+    typealias Keychain = FixtureSignOutKeychain
 
     private let transport = MASHTTP(protocols: [MASProtocol.self])
     private func metadata() throws -> MASMetadata {
@@ -248,7 +197,7 @@ final class OIDCRevocationTests: XCTestCase {
         let coordinator = LocalSignOutCoordinator(marker: marker, directories: directories, keychain: storage,
             journalDirectory: directory.appendingPathComponent("signout"), revocations: journal)
 
-        storage.failJournalAdd = true
+        storage.failedAddService = OIDCRevocationJournal.service
         let first = try coordinator.signOut(installation: installation, session: runtimeTicket, sessionStore: sessionStore,
             domainStore: domainStore, recoveryStore: MatrixRecoveryKeychain(operations: storage), confirmedRecoverySaved: false)
         XCTAssertTrue(first.purgePending)
@@ -257,7 +206,7 @@ final class OIDCRevocationTests: XCTestCase {
         XCTAssertNil(try domainStore.load())
         XCTAssertTrue(storage.grants.isEmpty)
 
-        storage.failJournalAdd = false
+        storage.failedAddService = nil
         XCTAssertEqual(try coordinator.resumePending()?.purgePending, false)
         XCTAssertEqual(Set(storage.grants.compactMap(\.refreshToken)), [matrix.refreshToken, "fixture-domain-refresh"])
         let matrixCleanup = try XCTUnwrap(storage.grants.first { $0.clientID == clients.matrix })
@@ -275,17 +224,26 @@ final class OIDCRevocationTests: XCTestCase {
             expiresAt: Date(), phase: .ready, attempt: nil)
         try domain.save(grant)
         let archive = StrandedSessionArchive(marker: OIDCInstallationMarker(), operations: storage)
-        storage.failJournalAdd = true
+        storage.failedAddService = OIDCRevocationJournal.service
         XCTAssertEqual(try archive.archiveDomain(revocations: journal), 1)
         XCTAssertNil(try domain.load())
         XCTAssertTrue(storage.grants.isEmpty)
 
-        storage.failJournalAdd = false
+        storage.failedAddService = nil
         try archive.collectRevocations(using: journal)
         try archive.collectRevocations(using: journal)
         XCTAssertEqual(storage.grants, [OIDCRevocationGrant(grant)])
         XCTAssertEqual(storage.items.filter {
             $0[kSecAttrService as String] as? String == StrandedSessionArchive.domainArchiveService
         }.count, 1)
+    }
+}
+
+extension FixtureSignOutKeychain {
+    var grants: [OIDCRevocationGrant] {
+        values(service: OIDCRevocationJournal.service).compactMap {
+            guard let data = $0[kSecValueData as String] as? Data else { return nil }
+            return try? JSONDecoder().decode(OIDCRevocationGrant.self, from: data)
+        }
     }
 }

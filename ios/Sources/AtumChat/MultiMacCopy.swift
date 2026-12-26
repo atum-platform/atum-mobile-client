@@ -36,8 +36,6 @@ public enum MultiMacCopy {
         case priorityCompanyOnly = "priority.company_only"
         case priorityCompanyOnlyHint = "priority.company_only_hint"
         case priorityStatusUnknown = "priority.status_unknown"
-        /// The desktop's tag for its own Mac. An iPhone never has one to draw.
-        case priorityThisMac = "priority.this_mac"
         case priorityDragHandleA11y = "priority.drag_handle_a11y"
         case priorityMoveUpA11y = "priority.move_up_a11y"
         case priorityMoveDownA11y = "priority.move_down_a11y"

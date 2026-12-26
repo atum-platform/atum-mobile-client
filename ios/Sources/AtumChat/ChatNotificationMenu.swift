@@ -40,9 +40,8 @@ public enum ChatNotificationMenuOption: String, CaseIterable, Identifiable, Send
     }
 }
 
-/// The menu's words: desktop #155 `apps/desktop/shared/matrix-notification-copy.ts`.
-/// PENDING-COPY: the pinned design export does not carry these keys yet. The
-/// app reads the export first and falls back to `ChatNotificationPendingCopy`.
+/// The menu's words: desktop #155 `apps/desktop/shared/matrix-notification-copy.ts`,
+/// pinned in `ios/Vendor/AtumDesign/Localizable.xcstrings`.
 public enum ChatNotificationCopyKey: String, CaseIterable, Sendable {
     case notifications = "shared.matrix-notification-copy.copy.notifications"
     case failed = "shared.matrix-notification-copy.copy.failed"
@@ -193,17 +192,4 @@ public struct ChatNotificationMenuState: Equatable, Sendable {
         case .off: .helpOff
         }
     }
-}
-
-// GENERATED from atum-desktop c2099ee65b5254a0d4447c429ba61d9ad43a029a (#155)
-// `apps/desktop/shared/matrix-notification-copy.ts`, verbatim. Never hand-edit a value.
-public enum ChatNotificationPendingCopy {
-    public static func text(_ key: ChatNotificationCopyKey, locale: String) -> String {
-        let table = tables[key.rawValue]
-        return table?[locale] ?? table?["en"] ?? key.rawValue
-    }
-
-    public static let tables: [String: [String: String]] = AtumCopyTable.load(
-        named: "ChatNotificationPendingCopy", bundle: AtumCopyTable.resourceBundle
-    ).entries
 }

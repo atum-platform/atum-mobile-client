@@ -9,49 +9,23 @@ private func mac(_ index: Int) -> NativeID {
 
 // MARK: - Client
 
-private final class PriorityStub: URLProtocol {
-    struct Seen: Sendable { let method: String, path: String, headers: [String: String], body: Data }
-
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var answers: [(Int, String)] = []
-    nonisolated(unsafe) private static var requests: [Seen] = []
-
-    static func script(_ next: [(Int, String)]) { lock.withLock { answers = next; requests = [] } }
-    static var seen: [Seen] { lock.withLock { requests } }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
-    override func startLoading() {
-        var body = request.httpBody ?? Data()
-        if let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 { body.append(buffer, count: count) }
-        }
-        let seen = Seen(method: request.httpMethod ?? "", path: request.url?.path ?? "",
-                        headers: request.allHTTPHeaderFields ?? [:], body: body)
-        let answer: (Int, String)? = Self.lock.withLock {
-            Self.requests.append(seen)
-            return Self.answers.isEmpty ? nil : Self.answers.removeFirst()
-        }
-        guard let answer else {
-            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
-            return
-        }
-        let response = HTTPURLResponse(url: request.url!, statusCode: answer.0, httpVersion: "HTTP/1.1",
-                                       headerFields: ["Content-Type": "application/json", "Cache-Control": "no-store"])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(answer.1.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-}
-
 @MainActor
 final class WorkRelayPriorityClientTests: XCTestCase {
+    override func tearDown() {
+        StubURLProtocol.state.reset()
+        super.tearDown()
+    }
+
+    private func script(_ next: [(Int, String)]) {
+        StubURLProtocol.state.reset()
+        StubURLProtocol.state.enqueue(
+            next.map { .json($0.1, status: $0.0, headers: ["Content-Type": "application/json", "Cache-Control": "no-store"]) },
+            defaultReply: .init(error: URLError(.notConnectedToInternet))
+        )
+    }
+
     private func client() -> NativeDomainClient {
-        NativeDomainClient(testAuthorization: { _ in "native-token" }, protocolClasses: [PriorityStub.self])
+        NativeDomainClient(testAuthorization: { _ in "native-token" }, protocolClasses: [StubURLProtocol.self])
     }
 
     private func body(_ revision: String, _ order: [NativeID]) -> String {
@@ -67,7 +41,7 @@ final class WorkRelayPriorityClientTests: XCTestCase {
     }
 
     func testReadSendsTheClosedBodyAndReadsAbsentAndSavedOrders() async throws {
-        PriorityStub.script([(200, body("0", [])), (200, body("7", [mac(2), mac(1)])), (200, body("8", []))])
+        script([(200, body("0", [])), (200, body("7", [mac(2), mac(1)])), (200, body("8", []))])
         let absent = try await client().workRelayPriority()
         XCTAssertEqual(absent, try WorkRelayPriority(revision: 0, deviceOrder: []))
         XCTAssertTrue(absent.isAutomatic)
@@ -79,38 +53,38 @@ final class WorkRelayPriorityClientTests: XCTestCase {
         XCTAssertEqual(cleared.revision, 8)
         XCTAssertTrue(cleared.isAutomatic)
 
-        let request = try XCTUnwrap(PriorityStub.seen.first)
+        let request = try XCTUnwrap(StubURLProtocol.state.captured.first)
         XCTAssertEqual(request.method, "POST")
         XCTAssertTrue(request.path.hasSuffix("/device-services"))
-        XCTAssertEqual(try object(request.body), ["operation": "work_relay_priority_read"])
+        XCTAssertEqual(try object(request.bodyData), ["operation": "work_relay_priority_read"])
         XCTAssertNil(request.headers["x-atum-work-selection-device"])
     }
 
     func testSetSendsTheWholeOrderAtItsRevision() async throws {
-        PriorityStub.script([(200, body("8", [mac(1), mac(2)])), (200, body("9", []))])
+        script([(200, body("8", [mac(1), mac(2)])), (200, body("9", []))])
         let saved = try await client().setWorkRelayPriority([mac(1), mac(2)], expectedRevision: 7)
         XCTAssertEqual(saved, .saved(try WorkRelayPriority(revision: 8, deviceOrder: [mac(1), mac(2)])))
         let reset = try await client().setWorkRelayPriority([], expectedRevision: 8)
         XCTAssertEqual(reset, .saved(try WorkRelayPriority(revision: 9, deviceOrder: [])))
-        XCTAssertEqual(try object(PriorityStub.seen[0].body),
+        XCTAssertEqual(try object(StubURLProtocol.state.captured[0].bodyData),
                        ["operation": "work_relay_priority_set", "expectedRevision": 7,
                         "deviceOrder": [mac(1).rawValue, mac(2).rawValue]])
-        XCTAssertEqual(try object(PriorityStub.seen[1].body),
+        XCTAssertEqual(try object(StubURLProtocol.state.captured[1].bodyData),
                        ["operation": "work_relay_priority_set", "expectedRevision": 8, "deviceOrder": [String]()])
     }
 
     func testSixteenMacsAreTheCapAndABadOrderIsNeverSent() async throws {
         let sixteen = (1...16).map(mac)
-        PriorityStub.script([(200, body("1", sixteen))])
+        script([(200, body("1", sixteen))])
         let saved = try await client().setWorkRelayPriority(sixteen, expectedRevision: 0)
         XCTAssertEqual(saved, .saved(try WorkRelayPriority(revision: 1, deviceOrder: sixteen)))
-        PriorityStub.script([])
+        script([])
         for (order, revision) in [((1...17).map(mac), Int64(1)), ([mac(1), mac(1)], 1), ([mac(1)], -1),
                                   ([mac(1)], NativeAPI.maximumInteger + 1)] {
             let refused = await failure { _ = try await client().setWorkRelayPriority(order, expectedRevision: revision) }
             XCTAssertEqual(refused, .invalid)
         }
-        XCTAssertTrue(PriorityStub.seen.isEmpty)
+        XCTAssertTrue(StubURLProtocol.state.captured.isEmpty)
     }
 
     func testAnythingOutsideTheContractFailsAndNeverReadsAsAutomatic() async {
@@ -125,7 +99,7 @@ final class WorkRelayPriorityClientTests: XCTestCase {
                     "{\"revision\":1,\"deviceOrder\":[\"studio-mac\"]}",
                     "{\"revision\":1,\"deviceOrder\":[\"AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA\"]}",
                     body("1", (1...17).map(mac))] {
-            PriorityStub.script([(200, bad)])
+            script([(200, bad)])
             let read = await failure { _ = try await client().workRelayPriority() }
             XCTAssertEqual(read, .unavailable, bad)
         }
@@ -133,33 +107,33 @@ final class WorkRelayPriorityClientTests: XCTestCase {
 
     func testStatusesStayApart() async throws {
         for (status, expected) in [(400, WorkRelayPriorityFailure.invalid), (403, .denied), (503, .unavailable), (500, .unavailable)] {
-            PriorityStub.script([(status, "{\"error\":\"x\"}")])
+            script([(status, "{\"error\":\"x\"}")])
             let read = await failure { _ = try await client().workRelayPriority() }
             XCTAssertEqual(read, expected, "read \(status)")
-            PriorityStub.script([(status, "{\"error\":\"x\"}")])
+            script([(status, "{\"error\":\"x\"}")])
             let write = await failure { _ = try await client().setWorkRelayPriority([mac(1)], expectedRevision: 1) }
             XCTAssertEqual(write, expected, "write \(status)")
-            XCTAssertEqual(PriorityStub.seen.count, 1)
+            XCTAssertEqual(StubURLProtocol.state.captured.count, 1)
         }
-        PriorityStub.script([(409, "{\"error\":\"matrix_conflict\"}")])
+        script([(409, "{\"error\":\"matrix_conflict\"}")])
         let stale = try await client().setWorkRelayPriority([mac(1)], expectedRevision: 1)
         XCTAssertEqual(stale, .conflict)
-        XCTAssertEqual(PriorityStub.seen.count, 1, "a stale write is never resent")
+        XCTAssertEqual(StubURLProtocol.state.captured.count, 1, "a stale write is never resent")
         // No connection.
-        PriorityStub.script([])
+        script([])
         let offline = await failure { _ = try await client().workRelayPriority() }
         XCTAssertEqual(offline, .unavailable)
     }
 
     func testAnAnswerForAnotherOrderIsNotASave() async {
-        PriorityStub.script([(200, body("8", [mac(2)]))])
+        script([(200, body("8", [mac(2)]))])
         let answer = await failure { _ = try await client().setWorkRelayPriority([mac(1)], expectedRevision: 7) }
         XCTAssertEqual(answer, .unavailable)
     }
 
     func testMacsAreTheActiveOnesAndAnUnreadableListIsNotAnEmptyOne() async throws {
         func row(_ index: Int, _ extra: String) -> String { "{\"deviceServiceId\":\"\(mac(index).rawValue)\"\(extra)}" }
-        PriorityStub.script([(200, "{\"deviceServices\":[" + [
+        script([(200, "{\"deviceServices\":[" + [
             row(1, ",\"displayName\":\"Studio Mac\",\"platform\":\"macos\",\"state\":\"active\""),
             row(2, ",\"displayName\":\"Phone\",\"platform\":\"ios\",\"state\":\"active\""),
             row(3, ",\"displayName\":\"Old Mac\",\"platform\":\"macos\",\"state\":\"revoked\""),
@@ -176,7 +150,7 @@ final class WorkRelayPriorityClientTests: XCTestCase {
     }
 
     func testAnExclusiveMacIsReadWithItsOwnCapabilityHeader() async throws {
-        PriorityStub.script([
+        script([
             (200, "{\"revision\":3,\"selection\":{\"deviceServiceId\":\"\(mac(2).rawValue)\"}}"),
             (200, "{\"revision\":3,\"selection\":{\"provider\":\"x\"}}"), (200, "{\"revision\":3,\"selection\":null}"),
         ])
@@ -186,7 +160,7 @@ final class WorkRelayPriorityClientTests: XCTestCase {
             let none = try await client().workSelectionPin(agentPrincipal: mac(50))
             XCTAssertNil(none)
         }
-        let headers = try XCTUnwrap(PriorityStub.seen.first?.headers)
+        let headers = try XCTUnwrap(StubURLProtocol.state.captured.first?.headers)
         XCTAssertEqual(headers.first { $0.key.lowercased() == "x-atum-work-selection-device" }?.value, "1")
     }
 
@@ -194,7 +168,7 @@ final class WorkRelayPriorityClientTests: XCTestCase {
         func fact(_ index: Int, _ value: String) -> (Int, String) {
             (200, "{\"deviceServiceId\":\"\(mac(index).rawValue)\",\"companyHost\":\(value)}")
         }
-        PriorityStub.script([fact(1, "true"), fact(1, "false"), fact(2, "true"), fact(1, "null")])
+        script([fact(1, "true"), fact(1, "false"), fact(2, "true"), fact(1, "null")])
         let restricted = try await client().workMacIsCompanyOnly(mac(1))
         XCTAssertTrue(restricted)
         let open = try await client().workMacIsCompanyOnly(mac(1))

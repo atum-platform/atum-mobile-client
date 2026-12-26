@@ -12,8 +12,12 @@ struct ConversationCopy {
 
     private var locale: String { design.locale }
 
+    private static let teamSpacePrefix = "shared.matrix-team-space-copy.copy."
+
     func text(_ key: String) -> String {
-        ConversationPendingCopy.tables[locale]?[key]
+        let exportKey = Self.teamSpacePrefix + key
+        if design.copy.contains(exportKey) { return design.text(exportKey) }
+        return ConversationPendingCopy.tables[locale]?[key]
             ?? ConversationPendingCopy.tables["en"]?[key]
             ?? key
     }
@@ -45,7 +49,9 @@ struct ConversationCopy {
 
     func peopleSelected(_ count: Int) -> String { ConversationPendingCopy.peopleSelected(count, locale: locale) }
     func group(_ count: Int) -> String { ConversationPendingCopy.conversationGroup(count, locale: locale) }
-    func open(_ name: String) -> String { ConversationPendingCopy.openConversation(name, locale: locale) }
+    func open(_ name: String) -> String {
+        design.text(Self.teamSpacePrefix + "openConversation", arguments: [.text(name)])
+    }
 
     /// "Retry" in the export's own word.
     var retry: String { design.text("shared.matrix-company-copy.copy.retry") }

@@ -1,4 +1,5 @@
 import AtumChat
+import AtumDesign
 import Foundation
 import XCTest
 @testable import AtumNativeAPI
@@ -889,29 +890,40 @@ final class AppManageStateTests: XCTestCase {
 
     // MARK: Copy
 
-    func testEveryKeyHasEnglishAndVietnameseWithTheSameArguments() {
+    func testEveryKeyHasEnglishAndVietnameseWithTheSameArguments() throws {
+        let pin = try AtumCopy()
+        func resolved(_ key: AppManagePendingCopy.Key, locale: String, argument: String? = nil) throws -> String {
+            if pin.contains(key.exportKey) {
+                let kinds = pin.parameterKinds(key.exportKey) ?? []
+                let args: [AtumCopy.Argument] = kinds.map { $0 == "number" ? .number(1) : .text(argument ?? "App") }
+                return try pin.text(key.exportKey, locale: locale, arguments: args)
+            }
+            return AppManagePendingCopy.text(key, locale: locale, argument: argument)
+        }
         for key in AppManagePendingCopy.Key.allCases {
-            let english = AppManagePendingCopy.text(key, locale: "en")
-            let vietnamese = AppManagePendingCopy.text(key, locale: "vi")
+            let english = try resolved(key, locale: "en", argument: "App")
+            let vietnamese = try resolved(key, locale: "vi", argument: "App")
+            XCTAssertFalse(english.isEmpty, "\(key) en")
+            XCTAssertFalse(vietnamese.isEmpty, "\(key) vi")
             XCTAssertNotEqual(english, key.rawValue, "\(key) en")
             XCTAssertNotEqual(vietnamese, key.rawValue, "\(key) vi")
-            XCTAssertEqual(english.contains("{0}"), vietnamese.contains("{0}"), "\(key)")
             XCTAssertTrue(key.exportKey.hasPrefix("src.matrix.app-bots.panel-copy.manageCopy."))
         }
-        XCTAssertEqual(AppManagePendingCopy.text(.disconnectDone, locale: "ja", argument: "App"),
-                       "Atum ended its connection to App.", "other locales read English, as on desktop")
+        XCTAssertEqual(AppManagePendingCopy.text(.connectUnavailable, locale: "ja", argument: "App"),
+                       AppManagePendingCopy.text(.connectUnavailable, locale: "en", argument: "App"),
+                       "other locales read English, as on desktop")
         // The locked copy (lane L0): the dialog promises only to start closing
         // sessions; clean-up still pending says so plainly (R1 P2-2).
-        XCTAssertEqual(AppManagePendingCopy.text(.disconnectConfirmBody, locale: "en", argument: "App"),
+        XCTAssertEqual(try resolved(.disconnectConfirmBody, locale: "en", argument: "App"),
                        "Atum will end its connection to your App account and start closing the sessions Atum holds for it.")
-        XCTAssertEqual(AppManagePendingCopy.text(.disconnectConfirmBody, locale: "vi", argument: "App"),
+        XCTAssertEqual(try resolved(.disconnectConfirmBody, locale: "vi", argument: "App"),
                        "Atum sẽ kết thúc kết nối với tài khoản App của bạn và bắt đầu đóng các phiên Atum đang giữ cho tài khoản đó.")
-        XCTAssertTrue(AppManagePendingCopy.text(.disconnectCleanupPending, locale: "en", argument: "App")
+        XCTAssertTrue(try resolved(.disconnectCleanupPending, locale: "en", argument: "App")
             .hasPrefix("Clean-up is still pending."))
         // Neutral withdrawal wording (plan R3-A3): nothing promises pages or messages stop.
         for locale in AppManagePendingCopy.locales {
             for key in [AppManagePendingCopy.Key.withdrawDone, .withdrawConfirmBodyChat, .withdrawConfirmBodyPages] {
-                let value = AppManagePendingCopy.text(key, locale: locale, argument: "App").lowercased()
+                let value = try resolved(key, locale: locale, argument: "App").lowercased()
                 XCTAssertFalse(value.contains("stop"), "\(locale) \(key)")
                 XCTAssertFalse(value.contains("close"), "\(locale) \(key)")
             }

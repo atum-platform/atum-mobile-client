@@ -45,19 +45,65 @@ final class ChatCopyContractTests: XCTestCase {
         }
     }
 
-    /// S3: the room notification menu's words resolve from the export once it is
-    /// pinned, and until then from desktop #155's generated table.
-    func testEveryNotificationMenuKeyResolvesOrIsPendingInEveryLocale() throws {
+    /// S3: every room notification menu key is pinned in the design export.
+    func testEveryNotificationMenuKeyResolvesInEveryLocale() throws {
         let copy = try AtumCopy()
         for locale in ["en", "vi", "ja", "zh", "zh-Hant"] {
             for key in ChatNotificationCopyKey.allCases {
-                if copy.contains(key.rawValue) {
-                    XCTAssertNoThrow(try copy.text(key.rawValue, locale: locale), "\(locale) \(key.rawValue)")
-                } else {
-                    XCTAssertNotEqual(ChatNotificationPendingCopy.text(key, locale: locale), key.rawValue,
-                                      "\(locale) \(key.rawValue)")
-                }
+                let value = try copy.text(key.rawValue, locale: locale)
+                XCTAssertFalse(value.isEmpty, "\(locale) \(key.rawValue)")
             }
+        }
+        XCTAssertEqual(try copy.text(ChatNotificationCopyKey.modeMentions.rawValue, locale: "en"),
+                       "Mentions & keywords")
+        XCTAssertEqual(try copy.text(ChatNotificationCopyKey.modeOff.rawValue, locale: "vi"), "Tắt")
+    }
+
+    /// Wave 7 (W3-08/W3-09): retired pending-copy keys resolve directly from
+    /// the pinned design export across all five locales.
+    func testRetiredPendingCopyKeysResolveInEveryPinnedLocale() throws {
+        let copy = try AtumCopy()
+        let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
+        for locale in locales {
+            for key in AssistantRoutinePendingCopy.Key.allCases {
+                let args: [AtumCopy.Argument] = (copy.parameterKinds(key.exportKey) ?? []).map {
+                    $0 == "number" ? .number(2) : .text("Mai")
+                }
+                XCTAssertFalse(try copy.text(key.exportKey, locale: locale, arguments: args).isEmpty,
+                               "\(locale) \(key.exportKey)")
+            }
+            for count: Int64 in [0, 1, 3] {
+                XCTAssertFalse(
+                    try copy.text("src.matrix.assistant-card.copy.assistantCardCopies.routineCount",
+                                  locale: locale, arguments: [.number(count)]).isEmpty,
+                    "\(locale) routineCount(\(count))"
+                )
+            }
+            for key in AssistantRoutinePolishCopy.Key.allCases {
+                let args: [AtumCopy.Argument] = (copy.parameterKinds(key.exportKey) ?? []).map {
+                    $0 == "number" ? .number(5) : .text("8:30")
+                }
+                XCTAssertFalse(try copy.text(key.exportKey, locale: locale, arguments: args).isEmpty,
+                               "\(locale) \(key.exportKey)")
+            }
+            for key in AssistantShellPendingCopy.Key.allCases {
+                let args: [AtumCopy.Argument] = (copy.parameterKinds(key.exportKey) ?? []).map {
+                    $0 == "number" ? .number(1) : .text("Mai")
+                }
+                XCTAssertFalse(try copy.text(key.exportKey, locale: locale, arguments: args).isEmpty,
+                               "\(locale) \(key.exportKey)")
+            }
+            for key in AgentHomePendingCopy.Key.allCases {
+                guard let exportKey = AgentHomePendingCopy.exportKey(key) else { continue }
+                let args: [AtumCopy.Argument] = (copy.parameterKinds(exportKey) ?? []).map {
+                    $0 == "number" ? .number(1) : .text("10:00")
+                }
+                XCTAssertFalse(try copy.text(exportKey, locale: locale, arguments: args).isEmpty,
+                               "\(locale) \(exportKey)")
+            }
+            XCTAssertFalse(try copy.text("src.matrix.thread-copy.copy.allThreads", locale: locale).isEmpty, locale)
+            XCTAssertFalse(try copy.text("shared.matrix-company-copy.copy.joinInvitation",
+                                         locale: locale, arguments: [.text("Lan"), .text("Anka")]).isEmpty, locale)
         }
     }
 
@@ -132,8 +178,7 @@ final class ChatCopyContractTests: XCTestCase {
     }
 
     /// Chat parity S4/S5 (ML1 UI): the group thread and shared pin words read
-    /// exported keys in every pinned locale. `allThreads` is pending desktop
-    /// #156 copy (`GroupThreadsPendingCopy`) until the export carries it.
+    /// exported keys in every pinned locale.
     func testGroupThreadAndPinKeysResolveInEveryPinnedLocale() throws {
         let copy = try AtumCopy()
         let pinned = "src.matrix.mobile-copy.mobileScreensCopy.teamSpace.pinned."

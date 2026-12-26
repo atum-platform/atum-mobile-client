@@ -12,12 +12,5 @@
     "ja": "%1$@人のグループ",
     "zh": "%1$@ 人群聊",
     "zh-Hant": "%1$@ 人群組"
-  },
-  "openConversation": {
-    "en": "Open conversation with %1$@",
-    "vi": "Mở cuộc trò chuyện với %1$@",
-    "ja": "%1$@との会話を開く",
-    "zh": "打开与 %1$@ 的对话",
-    "zh-Hant": "開啟與 %1$@ 的對話"
   }
 }

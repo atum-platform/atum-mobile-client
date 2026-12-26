@@ -16,9 +16,9 @@ final class AccountDeletionReplayCustodyTests: XCTestCase {
     private func reply(_ status: Int, _ name: String) throws -> AccountDeletionHTTPReply {
         AccountDeletionHTTPReply(status: status, body: try fixture(name))
     }
-    private func makeService(custody: MemoryCustody? = nil) throws -> ReplayFakeService {
-        let service = ReplayFakeService(status: try reply(200, "status-none.response.json"), bearer: Self.bearer)
-        service.custody = custody
+    private func makeService() throws -> StubAccountDeletionService {
+        let service = StubAccountDeletionService(status: try reply(200, "status-none.response.json"), bearer: Self.bearer)
+        service.keepError = URLError(.cannotWriteToFile)
         return service
     }
 
@@ -26,7 +26,9 @@ final class AccountDeletionReplayCustodyTests: XCTestCase {
     /// that were sent, before the answer is known.
     func testLostAnswerLeavesTheBearerAndBytesInCustody() async throws {
         let custody = MemoryCustody()
-        let service = try makeService(custody: custody)
+        let service = try makeService()
+        var custodyHeldAtFirstSend: Bool?
+        service.onFirstSend = { custodyHeldAtFirstSend = custody.stored != nil }
         service.replies = [.failure(URLError(.timedOut))]
         let flow = AccountDeletionFlow(service: service, custody: custody, accountID: Self.account)
         await flow.load(); flow.proceed(); await flow.confirm()
@@ -35,7 +37,7 @@ final class AccountDeletionReplayCustodyTests: XCTestCase {
         XCTAssertEqual(stored.bearer, Self.bearer)
         XCTAssertEqual(stored.body, service.sent.first)
         XCTAssertEqual(stored.accountID, Self.account)
-        XCTAssertEqual(service.custodyHeldAtFirstSend, true, "custody is taken before the first byte leaves")
+        XCTAssertEqual(custodyHeldAtFirstSend, true, "custody is taken before the first byte leaves")
         XCTAssertFalse(String(describing: stored).contains(Self.bearer))
         XCTAssertFalse(String(reflecting: stored).contains(Self.bearer))
     }
@@ -149,7 +151,7 @@ final class AccountDeletionReplayCustodyTests: XCTestCase {
     func testNothingIsSentWithoutDurableCustody() async throws {
         let refusing = MemoryCustody()
         refusing.failsSave = true
-        let service = try makeService(custody: refusing)
+        let service = try makeService()
         service.replies = [.success(try reply(202, "accepted.response.json"))]
         let flow = AccountDeletionFlow(service: service, custody: refusing, accountID: Self.account)
         await flow.load(); flow.proceed(); await flow.confirm()
@@ -160,7 +162,7 @@ final class AccountDeletionReplayCustodyTests: XCTestCase {
         XCTAssertTrue(refusing.records.isEmpty)
 
         let custody = MemoryCustody()
-        let bearerless = try makeService(custody: custody)
+        let bearerless = try makeService()
         bearerless.channelHasBearer = false
         bearerless.replies = [.success(try reply(202, "accepted.response.json"))]
         let second = AccountDeletionFlow(service: bearerless, custody: custody, accountID: Self.account)
@@ -348,45 +350,3 @@ private final class TestClock: @unchecked Sendable {
     init(_ now: Date) { self.now = now }
 }
 
-@MainActor
-private final class ReplayFakeService: AccountDeletionService {
-    let statusReply: AccountDeletionHTTPReply
-    let bearer: String
-    var statusReads = 0
-    var replies: [Result<AccountDeletionHTTPReply, Error>] = []
-    var sent: [Data] = []
-    var channelsOpened = 0
-    var kept: [AccountDeletionReceipt] = []
-    var custody: MemoryCustody?
-    var custodyHeldAtFirstSend: Bool?
-    var keepFails = false
-    var channelHasBearer = true
-    var discards = 0
-
-    init(status: AccountDeletionHTTPReply, bearer: String) { statusReply = status; self.bearer = bearer }
-
-    func status() async throws -> AccountDeletionHTTPReply { statusReads += 1; return statusReply }
-    func reauthenticate(nonce: String) async throws -> AccountDeletionReauthProof {
-        AccountDeletionReauthProof(idToken: "header.payload.signature") { [weak self] in self?.discards += 1 }
-    }
-    func openSubmission() async throws -> AccountDeletionSubmission {
-        channelsOpened += 1
-        return Channel(owner: self)
-    }
-    func keep(_ receipt: AccountDeletionReceipt) throws {
-        if keepFails { throw URLError(.cannotWriteToFile) }
-        kept.append(receipt)
-    }
-
-    @MainActor final class Channel: AccountDeletionSubmission {
-        weak var owner: ReplayFakeService?
-        init(owner: ReplayFakeService) { self.owner = owner }
-        var replayBearer: String? { owner?.channelHasBearer == false ? nil : owner?.bearer }
-        func send(_ body: Data) async throws -> AccountDeletionHTTPReply {
-            guard let owner else { throw URLError(.cancelled) }
-            if owner.sent.isEmpty { owner.custodyHeldAtFirstSend = owner.custody?.stored != nil }
-            owner.sent.append(body)
-            return try owner.replies.removeFirst().get()
-        }
-    }
-}

@@ -1,18 +1,4 @@
 {
-  "featureTitle": {
-    "en": "Pause memory",
-    "vi": "Tạm dừng ghi nhớ",
-    "ja": "記憶を一時停止",
-    "zh": "暂停记忆",
-    "zh-Hant": "暫停記憶"
-  },
-  "featureFullTitle": {
-    "en": "Pause memory for this chat",
-    "vi": "Tạm dừng ghi nhớ cho cuộc trò chuyện này",
-    "ja": "このチャットの記憶を一時停止",
-    "zh": "为此对话暂停记忆",
-    "zh-Hant": "為此對話暫停記憶"
-  },
   "menuPauseAction": {
     "en": "Pause memory",
     "vi": "Tạm dừng ghi nhớ",

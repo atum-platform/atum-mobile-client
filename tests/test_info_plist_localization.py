@@ -63,14 +63,12 @@ class InfoPlistLocalizationTests(unittest.TestCase):
     def test_apple_sources_purpose_strings_are_the_locked_c0_copy(self):
         # REQ-APPLE-INTEGRATIONS-01 Wave 3: Neon's C0 section A, five locales,
         # the plist's base (vi) text equal to the projected vi value, and the
-        # same table as AppleSourcesPendingCopy.purposeStrings.
+        # same table as the test-only AppleSourcesPurposeStrings.json fixture.
         generated = json.loads(MODULE.OUTPUT.read_text())
         plist = (ROOT / "ios/App/Info.plist").read_text()
         project = (ROOT / "ios/project.yml").read_text()
-        swift = (ROOT / "ios/Sources/AtumChat/AppleSourcesPendingCopy.swift").read_text()
-        self.assertIn('named: "AppleSourcesPurposeStrings"', swift)
         purpose_strings = json.loads(
-            (ROOT / "ios/Sources/AtumChat/Resources/AppleSourcesPurposeStrings.json").read_text()
+            (ROOT / "ios/Tests/AtumChat/Fixtures/AppleSourcesPurposeStrings.json").read_text()
         )
         self.assertEqual(set(MODULE.APPLE_PENDING), {"NSCalendarsFullAccessUsageDescription",
                                                      "NSRemindersFullAccessUsageDescription",

@@ -99,7 +99,7 @@ final class AssistantReachabilityBinderTests: XCTestCase {
     func testLateAnswerFromTheOldAccountNeverLands() async {
         let binder = AssistantReachabilityBinder()
         let gate = BinderGate()
-        let slow = BinderFakeAPI(policy: try! policy(revision: 9), gate: gate)
+        let slow = BinderFakeAPI(policy: try! policy(revision: 9), beforeRead: { await gate.wait() })
         binder.activate(owner: owner1, assistantID: assistantA, client: slow)
         let read = Task { await binder.store.refreshPolicy() }
         await gate.waitUntilArrived()
@@ -177,68 +177,4 @@ private actor BinderGate {
     }
 }
 
-@MainActor
-private final class BinderFakeAPI: AssistantReachabilityAPI {
-    let policy: AssistantAccessPolicy?
-    let readError: (any Error)?
-    let gate: BinderGate?
-    private(set) var policyReads = 0
-
-    init(policy: AssistantAccessPolicy?, readError: (any Error)? = nil, gate: BinderGate? = nil) {
-        self.policy = policy
-        self.readError = readError
-        self.gate = gate
-    }
-
-    func readAssistantAccessPolicy(assistantID: NativeID) async throws -> AssistantAccessPolicy {
-        policyReads += 1
-        if let gate { await gate.wait() }
-        if let readError { throw readError }
-        guard let policy else { throw AssistantReachabilityWireError.unavailable }
-        return policy
-    }
-
-    func updateAssistantAccessPolicy(assistantID: NativeID,
-                                     _ request: AssistantAccessPolicyUpdateRequest,
-                                     isCurrent: @escaping NativeDispatchGate) async throws -> AssistantAccessPolicy {
-        throw AssistantReachabilityWireError.unavailable
-    }
-
-    func listAssistantContactBlocks(assistantID: NativeID) async throws -> AssistantContactBlocksResponse {
-        AssistantContactBlocksResponse(blocks: [])
-    }
-
-    func blockAssistantContact(assistantID: NativeID,
-                               _ request: AssistantContactBlockRequest,
-                               isCurrent: @escaping NativeDispatchGate) async throws -> AssistantContactBlockResponse {
-        throw AssistantReachabilityWireError.unavailable
-    }
-
-    func unblockAssistantContact(assistantID: NativeID,
-                                 _ request: AssistantContactUnblockRequest,
-                                 isCurrent: @escaping NativeDispatchGate) async throws -> AssistantContactUnblockResponse {
-        throw AssistantReachabilityWireError.unavailable
-    }
-
-    func listAssistantStrangers(assistantID: NativeID) async throws -> AssistantStrangersListResponse {
-        throw AssistantReachabilityWireError.disabled
-    }
-
-    func approveAssistantStranger(assistantID: NativeID, sessionID: NativeID,
-                                  _ request: AssistantStrangerApproveRequest,
-                                  isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerApproveResponse {
-        throw AssistantReachabilityWireError.unavailable
-    }
-
-    func blockAssistantStranger(assistantID: NativeID, sessionID: NativeID,
-                                _ request: AssistantStrangerBlockRequest,
-                                isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerBlockResponse {
-        throw AssistantReachabilityWireError.unavailable
-    }
-
-    func unblockAssistantStranger(assistantID: NativeID,
-                                  sessionID: NativeID,
-                                  isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerUnblockResponse {
-        throw AssistantReachabilityWireError.unavailable
-    }
-}
+private typealias BinderFakeAPI = StubAssistantReachabilityAPI

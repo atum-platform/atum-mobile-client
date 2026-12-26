@@ -74,13 +74,15 @@ final class PhoneModelPickerCopyTests: XCTestCase {
         }
     }
 
-    func testTheFilterButtonNamesWhatItIsFilteringBy() {
-        XCTAssertEqual(PhoneModelPickerPendingCopy.text(.filterWith, arguments: [.text("Yêu thích, Atum")],
-                                                        locale: "vi"),
+    func testTheFilterButtonNamesWhatItIsFilteringBy() throws {
+        let pin = try AtumCopy()
+        XCTAssertEqual(try pin.text(PhonePickerCopyKey.filterWith.rawValue, locale: "vi",
+                                    arguments: [.text("Yêu thích, Atum")]),
                        "Lọc: Yêu thích, Atum")
-        XCTAssertEqual(PhoneModelPickerPendingCopy.text(.filterWith, arguments: [.text("Atum")], locale: "en"),
+        XCTAssertEqual(try pin.text(PhonePickerCopyKey.filterWith.rawValue, locale: "en",
+                                    arguments: [.text("Atum")]),
                        "Filter: Atum")
-        XCTAssertEqual(PhoneModelPickerPendingCopy.text(.filter, locale: "vi"), "Lọc")
+        XCTAssertEqual(try pin.text(PhonePickerCopyKey.filter.rawValue, locale: "vi"), "Lọc")
     }
 
     /// T3's picker chrome is phone-first: every shipped locale carries its
@@ -102,17 +104,18 @@ final class PhoneModelPickerCopyTests: XCTestCase {
         }
     }
 
-    func testTheLineUpTaglinesAreTheDesktopWords() {
+    func testTheLineUpTaglinesAreTheDesktopWords() throws {
+        let pin = try AtumCopy()
         XCTAssertEqual(PhoneModelPickerPendingCopy.text(.taglineEveryday, locale: "vi"),
                        "Phù hợp tác vụ hàng ngày")
         XCTAssertEqual(PhoneModelPickerPendingCopy.text(.taglineHard, locale: "vi"),
                        "Phù hợp với tác vụ khó khăn")
-        XCTAssertEqual(PhoneModelPickerPendingCopy.text(.subscriptions, locale: "vi"),
+        XCTAssertEqual(try pin.text(PhonePickerCopyKey.subscriptions.rawValue, locale: "vi"),
                        "Gói đăng ký")
         XCTAssertEqual(PhoneModelPickerPendingCopy.text(.taglineEveryday, locale: "en"),
                        "Good for everyday tasks")
         // No model row ever carries the old relative-cost line.
-        for key in PhonePickerCopyKey.allCases {
+        for key in PhoneModelPickerPendingCopy.keys {
             XCTAssertFalse(PhoneModelPickerPendingCopy.text(key, locale: "vi").contains("20×"))
         }
     }

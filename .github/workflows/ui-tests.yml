@@ -277,6 +277,18 @@ jobs:
           print(report)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               print(f"- {report}", file=summary)
+              if failures > 0:
+                  for item in result.get("testFailures") or []:
+                      if not isinstance(item, dict):
+                          line = f"FAIL: {item}"
+                      else:
+                          name = item.get("testIdentifierString") or item.get("testName") or "<unknown test>"
+                          target = item.get("targetName")
+                          msg = " ".join(str(item.get("failureText") or "").split())
+                          label = f"{target}/{name}" if target and not str(name).startswith(f"{target}/") else str(name)
+                          line = f"FAIL: {label}" + (f" — {msg}" if msg else "")
+                      print(f"  {line}")
+                      print(f"  - {line}", file=summary)
           if executed <= 0:
               raise SystemExit("::error::The UI shard executed zero tests")
           ' "$result"

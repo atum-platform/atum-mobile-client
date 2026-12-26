@@ -9,14 +9,14 @@ final class ChatMemoryPresentationTests: XCTestCase {
 
     // MARK: - Copy table
 
-    func testAll115KeysHaveAllFiveLocalesAsNonEmptyNFCStrings() {
+    func testAll113KeysHaveAllFiveLocalesAsNonEmptyNFCStrings() {
         XCTAssertEqual(Copy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
-        XCTAssertEqual(Copy.Key.allCases.count, 115)
+        XCTAssertEqual(Copy.Key.allCases.count, 113)
         XCTAssertEqual(Set(Copy.tables.keys), Set(Copy.locales))
         var strings = 0
         for locale in Copy.locales {
             let table = Copy.tables[locale] ?? [:]
-            XCTAssertEqual(table.count, 115, locale)
+            XCTAssertEqual(table.count, 113, locale)
             for key in Copy.Key.allCases {
                 let value = table[key] ?? ""
                 XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(locale) \(key)")
@@ -27,21 +27,21 @@ final class ChatMemoryPresentationTests: XCTestCase {
                 strings += 1
             }
         }
-        XCTAssertEqual(strings, 575)
+        XCTAssertEqual(strings, 565)
     }
 
     func testExportKeysUseTheSharedPrefix() {
-        XCTAssertEqual(Copy.Key.featureTitle.exportKey, "src.matrix.chat-memory-copy.copies.featureTitle")
+        XCTAssertEqual(Copy.Key.menuPauseAction.exportKey, "src.matrix.chat-memory-copy.copies.menuPauseAction")
         XCTAssertEqual(Copy.Key.stateOffResumedSubtitle.exportKey,
                        "src.matrix.chat-memory-copy.copies.stateOffResumedSubtitle")
-        XCTAssertEqual(Set(Copy.Key.allCases.map(\.exportKey)).count, 115)
+        XCTAssertEqual(Set(Copy.Key.allCases.map(\.exportKey)).count, 113)
         for key in Copy.Key.allCases {
             XCTAssertTrue(key.exportKey.hasPrefix(Copy.Key.namespace), "\(key)")
         }
     }
 
     func testLockedStringsVerbatim() {
-        XCTAssertEqual(Copy.text(.featureFullTitle, locale: "en"), "Pause memory for this chat")
+        XCTAssertEqual(Copy.text(.menuPauseAction, locale: "en"), "Pause memory")
         XCTAssertEqual(Copy.text(.badgeActive, locale: "vi"), "Đã tạm dừng ghi nhớ")
         XCTAssertEqual(Copy.text(.badgeActive, locale: "ja"), "記憶を一時停止中")
         XCTAssertEqual(Copy.text(.badgeActive, locale: "zh"), "记忆已暂停")
@@ -156,21 +156,21 @@ final class ChatMemoryPresentationTests: XCTestCase {
     }
 
     func testLocaleSpellingsAndExportPrecedence() {
-        XCTAssertEqual(Copy.text(.featureTitle, locale: "zh_TW"), "暫停記憶")
-        XCTAssertEqual(Copy.text(.featureTitle, locale: "zh-Hant-HK"), "暫停記憶")
-        XCTAssertEqual(Copy.text(.featureTitle, locale: "zh-Hans"), "暂停记忆")
-        XCTAssertEqual(Copy.text(.featureTitle, locale: "vi-VN"), "Tạm dừng ghi nhớ")
-        XCTAssertEqual(Copy.text(.featureTitle, locale: "ko"), "Pause memory")
+        XCTAssertEqual(Copy.text(.menuPauseAction, locale: "zh_TW"), "暫停記憶")
+        XCTAssertEqual(Copy.text(.menuPauseAction, locale: "zh-Hant-HK"), "暫停記憶")
+        XCTAssertEqual(Copy.text(.menuPauseAction, locale: "zh-Hans"), "暂停记忆")
+        XCTAssertEqual(Copy.text(.menuPauseAction, locale: "vi-VN"), "Tạm dừng ghi nhớ")
+        XCTAssertEqual(Copy.text(.menuPauseAction, locale: "ko"), "Pause memory")
 
         var asked: [String] = []
-        let pinned = Copy.text(.featureTitle, locale: "en") { exportKey, _ in
+        let pinned = Copy.text(.menuPauseAction, locale: "en") { exportKey, _ in
             asked.append(exportKey)
             return "Pinned"
         }
         XCTAssertEqual(pinned, "Pinned")
-        XCTAssertEqual(asked, ["src.matrix.chat-memory-copy.copies.featureTitle"])
-        XCTAssertEqual(Copy.text(.featureTitle, locale: "en") { _, _ in nil }, "Pause memory")
-        XCTAssertEqual(Copy.text(.featureTitle, locale: "en") { _, _ in "" }, "Pause memory")
+        XCTAssertEqual(asked, ["src.matrix.chat-memory-copy.copies.menuPauseAction"])
+        XCTAssertEqual(Copy.text(.menuPauseAction, locale: "en") { _, _ in nil }, "Pause memory")
+        XCTAssertEqual(Copy.text(.menuPauseAction, locale: "en") { _, _ in "" }, "Pause memory")
         let resumed = Copy.text(.stateOffResumedSubtitle, locale: "en", arguments: [.text("9:00")]) { _, arguments in
             arguments == [.text("9:00")] ? "Pinned 9:00" : nil
         }

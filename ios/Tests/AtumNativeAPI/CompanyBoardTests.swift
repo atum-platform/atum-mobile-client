@@ -17,7 +17,7 @@ final class CompanyBoardTests: XCTestCase {
     private static let teammate = String(repeating: "B", count: 43)
 
     override func tearDown() {
-        BoardURLProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -369,7 +369,7 @@ final class CompanyBoardTests: XCTestCase {
     @MainActor
     private func makeClient() -> NativeDomainClient {
         NativeDomainClient(testAuthorization: { _ in "bearer-token-1" },
-                           protocolClasses: [BoardURLProtocol.self],
+                           protocolClasses: [StubURLProtocol.self],
                            onAuthenticationFailure: { _ in })
     }
 
@@ -380,7 +380,7 @@ final class CompanyBoardTests: XCTestCase {
         let pageBody = try data(pageObject(cards: [cardObject()], nextCursor: "Y2FyZHM6MTAw"))
         let cardBody = try fixtureData("card.response.json")
         let applied = try data(appliedObject(cardObject()))
-        BoardURLProtocol.state.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.value(forHTTPHeaderField: "X-Atum-Company-Board"), "1.1")
             XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-capabilities"))
             XCTAssertNil(request.value(forHTTPHeaderField: "Atum-Company-Invites"))
@@ -397,7 +397,7 @@ final class CompanyBoardTests: XCTestCase {
             case ("POST", base + "/commands"):
                 XCTAssertNil(request.url?.query)
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
-                let body = try? JSONSerialization.jsonObject(with: BoardURLProtocol.body(of: request)) as? [String: Any]
+                let body = try? JSONSerialization.jsonObject(with: StubURLProtocol.body(of: request) ?? Data()) as? [String: Any]
                 XCTAssertEqual(body?["operation"] as? String, "patch")
                 XCTAssertEqual(body?["expectedCardRevision"] as? Int, 5)
                 return (200, ["Content-Type": "application/json"], applied)
@@ -416,7 +416,7 @@ final class CompanyBoardTests: XCTestCase {
                                               operation: .patch(expectedRevision: 5, CompanyBoardPatch(priority: .low)))
         let answer = try await client.companyBoardCommand(companyID: companyID, command: command, isCurrent: { true })
         XCTAssertEqual(answer.card.id, Self.cardA)
-        XCTAssertEqual(BoardURLProtocol.state.requestCount, 4)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 4)
 
         // Refusals: 403/404 at the headers (even with an unusable body), 400, a malformed
         // or foreign answer. An outage is a transport failure instead.
@@ -424,7 +424,7 @@ final class CompanyBoardTests: XCTestCase {
         let foreignCard = try data(cardObject { $0["cardId"] = "77000000-0000-4000-8000-000000000099" })
         for (status, body) in [(403, Data()), (404, Data("{}".utf8)), (400, Data("{}".utf8)),
                                (200, Data("{}".utf8)), (200, foreignPage), (200, foreignCard)] {
-            BoardURLProtocol.state.handler = { _ in
+            StubURLProtocol.state.tupleHandler = { _ in
                 (status, status == 403 ? ["Content-Length": "9999999"] : ["Content-Type": "application/json"], body)
             }
             do {
@@ -440,7 +440,7 @@ final class CompanyBoardTests: XCTestCase {
                 XCTFail("command \(status) must be refused")
             } catch { XCTAssertTrue(error is CompanyBoardRefused, "command \(status): \(error)") }
         }
-        BoardURLProtocol.state.handler = { _ in (503, [:], Data()) }
+        StubURLProtocol.state.tupleHandler = { _ in (503, [:], Data()) }
         do {
             _ = try await client.companyBoardPage(companyID: companyID, cursor: nil, isCurrent: { true })
             XCTFail("503 is an outage")
@@ -449,7 +449,7 @@ final class CompanyBoardTests: XCTestCase {
         }
 
         // The gate is honoured before anything is sent, and a bad cursor is never sent.
-        let sent = BoardURLProtocol.state.requestCount
+        let sent = StubURLProtocol.state.requestCount
         do {
             _ = try await client.companyBoardPage(companyID: companyID, cursor: nil, isCurrent: { false })
             XCTFail("A closed gate must not dispatch")
@@ -471,7 +471,7 @@ final class CompanyBoardTests: XCTestCase {
                                                   isCurrent: { true })
             XCTFail("A command without a body must be refused")
         } catch { XCTAssertEqual(error as? NativeDomainClientFailure, .invalidRequest) }
-        XCTAssertEqual(BoardURLProtocol.state.requestCount, sent)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, sent)
     }
 
     @MainActor
@@ -498,7 +498,7 @@ final class CompanyBoardTests: XCTestCase {
                 } catch {}
             }
         }
-        XCTAssertEqual(BoardURLProtocol.state.requestCount, 0)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
 
         // The page query is fixed: open cards, a full page, an optional cursor, in order.
         let valid = [URLQueryItem(name: "includeArchived", value: "false"), URLQueryItem(name: "limit", value: "100")]
@@ -624,7 +624,7 @@ final class CompanyBoardTests: XCTestCase {
             store.select(companyID: a)
             await read.value
             XCTAssertTrue(read.isCancelled)
-            XCTAssertEqual(BoardURLProtocol.state.requestCount, 0)
+            XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
             XCTAssertNil(store.active)
         }
     }
@@ -864,7 +864,7 @@ final class CompanyBoardTests: XCTestCase {
                                                operation: .archive(expectedRevision: 5))
         let conflict = try fixtureData("stale-conflict.response.json")
         for status in [200, 409] {
-            BoardURLProtocol.state.handler = { _ in (status, ["Content-Type": "application/json"], conflict) }
+            StubURLProtocol.state.tupleHandler = { _ in (status, ["Content-Type": "application/json"], conflict) }
             let result = try await client.companyBoardCommand(companyID: company, command: command, isCurrent: { true })
             guard case .conflict(_, 5, 6) = result else { return XCTFail("Missing current card") }
         }
@@ -872,7 +872,7 @@ final class CompanyBoardTests: XCTestCase {
         mismatched["expectedCardRevision"] = 4
         for invalid in [try data(appliedObject(cardObject())), try data(mismatched),
                         Data(#"{"schemaVersion":1,"error":{"code":"conflict"}}"#.utf8)] {
-            BoardURLProtocol.state.handler = { _ in (409, ["Content-Type": "application/json"], invalid) }
+            StubURLProtocol.state.tupleHandler = { _ in (409, ["Content-Type": "application/json"], invalid) }
             do {
                 _ = try await client.companyBoardCommand(companyID: company, command: command, isCurrent: { true })
                 XCTFail("409 without a matching stale projection")
@@ -1184,66 +1184,4 @@ private final class DeferredBoardAPI: CompanyBoardAPI {
         heldCommand = nil
         continuation.resume(with: outcome)
     }
-}
-
-private final class BoardURLProtocolState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _handler: ((URLRequest) -> (Int, [String: String], Data))?
-    private var _requestCount = 0
-
-    var handler: ((URLRequest) -> (Int, [String: String], Data))? {
-        get { lock.withLock { _handler } }
-        set { lock.withLock { _handler = newValue } }
-    }
-
-    var requestCount: Int { lock.withLock { _requestCount } }
-
-    func handle(_ request: URLRequest) -> (Int, [String: String], Data) {
-        let handler = lock.withLock { () -> ((URLRequest) -> (Int, [String: String], Data))? in
-            _requestCount += 1
-            return _handler
-        }
-        return handler?(request) ?? (500, [:], Data())
-    }
-
-    func reset() {
-        lock.withLock {
-            _handler = nil
-            _requestCount = 0
-        }
-    }
-}
-
-private final class BoardURLProtocol: URLProtocol {
-    static let state = BoardURLProtocolState()
-
-    /// URLSession hands a protocol the body as a stream.
-    static func body(of request: URLRequest) -> Data {
-        if let body = request.httpBody { return body }
-        guard let stream = request.httpBodyStream else { return Data() }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4_096)
-        while stream.hasBytesAvailable {
-            let read = stream.read(&buffer, maxLength: buffer.count)
-            guard read > 0 else { break }
-            data.append(buffer, count: read)
-        }
-        return data
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let (status, headers, body) = Self.state.handle(request)
-        let url = request.url ?? URL(string: "https://api.atumplatform.com")!
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }

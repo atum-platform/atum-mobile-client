@@ -27,8 +27,4 @@ enum ConversationPendingCopy {
     static func conversationGroup(_ value: Int, locale: String) -> String {
         format("conversationGroup", value: String(value), locale: locale)
     }
-
-    static func openConversation(_ value: String, locale: String) -> String {
-        format("openConversation", value: value, locale: locale)
-    }
 }

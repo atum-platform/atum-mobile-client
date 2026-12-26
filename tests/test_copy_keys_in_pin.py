@@ -74,13 +74,6 @@ PENDING = {
     "src.matrix.team-space.activity-copy.copy.threadReply",
     "src.matrix.team-space.activity-copy.copy.title",
     "src.matrix.team-space.activity-copy.copy.unread",
-    "src.matrix.team-space.drafts-copy.copy.emptyBody",
-    "src.matrix.team-space.drafts-copy.copy.emptyTitle",
-    "src.matrix.team-space.drafts-copy.copy.failed",
-    "src.matrix.team-space.drafts-copy.copy.open",
-    "src.matrix.team-space.drafts-copy.copy.roomDraft",
-    "src.matrix.team-space.drafts-copy.copy.threadDraft",
-    "src.matrix.team-space.drafts-copy.copy.title",
     "src.matrix.team-space.pinned-copy.copy.noPinnedMessages",
     "src.matrix.team-space.pinned-copy.copy.pinnedMessageCount.one",
     "src.matrix.team-space.pinned-copy.copy.pinnedMessageCount.other",
@@ -203,17 +196,9 @@ PENDING_TABLE_READERS = {
         ROOT / "ios/App/Company/TeamSpaceCopy.swift",
         "TeamSpaceWave1PendingCopy.tables[",
     ),
-    ROOT / "ios/Sources/AtumChat/Resources/TeamSpaceWave3PendingCopy.json": (
-        ROOT / "ios/App/Company/TeamSpaceCopy.swift",
-        "TeamSpaceWave3PendingCopy.tables[",
-    ),
     ROOT / "ios/Sources/AtumChat/Resources/PhoneModelPickerPendingCopy.json": (
         ROOT / "ios/App/Chat/Views/PhoneModelPickerCopy.swift",
         "PhoneModelPickerPendingCopy.text(",
-    ),
-    ROOT / "ios/Sources/AtumChat/Resources/GroupThreadsPendingCopy.json": (
-        ROOT / "ios/App/Chat/Threads/GroupThreadsCopy.swift",
-        "GroupThreadsPendingCopy.tables[",
     ),
 }
 

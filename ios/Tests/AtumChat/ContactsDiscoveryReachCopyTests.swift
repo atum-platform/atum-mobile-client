@@ -13,22 +13,22 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
     typealias Copy = ContactsDiscoveryReachPendingCopy
     typealias P = AssistantReachabilityPresentation
 
-    /// Canonical SHA-256 over all 197 × 5 = 985 `(key\tlocale\tvalue\n)` records
-    /// derived from the 2026-12-15 locked Contacts-only Default-ON table.
+    /// Canonical SHA-256 over all 145 × 5 = 725 `(key\tlocale\tvalue\n)` records
+    /// derived from the active subset of the 2026-12-15 locked Contacts-only Default-ON table.
     private static let expectedCanonicalSHA256 =
-        "e0e1df18ececaf4e5447ba8d49ab8132b123561cfd4dcc704738cea30aefc1f1"
+        "3f28bf9e7008a5e43952bdc50f8357988f26ad9470811e6cffcdc1ecf1a99224"
 
-    // MARK: - 1. Locked 5-Locale Copy Table Integrity (197 × 5 = 985)
+    // MARK: - 1. Locked 5-Locale Copy Table Integrity (145 × 5 = 725)
 
-    func testAll197KeysHaveAllFiveLocalesAsNonEmptyNFCStrings() {
+    func testAll145KeysHaveAllFiveLocalesAsNonEmptyNFCStrings() {
         XCTAssertEqual(Copy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
-        XCTAssertEqual(Copy.Key.allCases.count, 197)
+        XCTAssertEqual(Copy.Key.allCases.count, 145)
         XCTAssertEqual(Set(Copy.tables.keys), Set(Copy.locales))
 
         var totalStrings = 0
         for locale in Copy.locales {
             let table = Copy.tables[locale] ?? [:]
-            XCTAssertEqual(table.count, 197, "Locale \(locale) must carry all 197 keys")
+            XCTAssertEqual(table.count, 145, "Locale \(locale) must carry all 145 keys")
             for key in Copy.Key.allCases {
                 let value = table[key] ?? ""
                 XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(locale) \(key)")
@@ -41,7 +41,7 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
                 totalStrings += 1
             }
         }
-        XCTAssertEqual(totalStrings, 985)
+        XCTAssertEqual(totalStrings, 725)
     }
 
     func testCanonicalDigestMatchesLockedMarkdownSpecVerbatim() {
@@ -61,8 +61,8 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
 
     func testExportKeysUseSharedNamespaceAndAreUnique() {
         XCTAssertEqual(Copy.Key.namespace, "src.matrix.contacts-discovery-reach-copy.copies.")
-        XCTAssertEqual(Copy.Key.inviteAcceptTitle.exportKey,
-                       "src.matrix.contacts-discovery-reach-copy.copies.inviteAcceptTitle")
+        XCTAssertEqual(Copy.Key.inviteAcceptFromTitle.exportKey,
+                       "src.matrix.contacts-discovery-reach-copy.copies.inviteAcceptFromTitle")
         XCTAssertEqual(Copy.Key.reachToggleSubtitleOn.exportKey,
                        "src.matrix.contacts-discovery-reach-copy.copies.reachToggleSubtitleOn")
         XCTAssertEqual(Copy.Key.reachBlocklistSummary.exportKey,
@@ -71,7 +71,7 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
                        "src.matrix.contacts-discovery-reach-copy.copies.visitorTemporarilyUnavailableNotice")
 
         let allExportKeys = Copy.Key.allCases.map(\.exportKey)
-        XCTAssertEqual(Set(allExportKeys).count, 197)
+        XCTAssertEqual(Set(allExportKeys).count, 145)
         for key in Copy.Key.allCases {
             XCTAssertTrue(key.exportKey.hasPrefix(Copy.Key.namespace), "\(key)")
         }
@@ -134,22 +134,22 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
         XCTAssertEqual(Copy.format("%1$lld left", arguments: [.text("oops")]), "%1$lld left")
 
         // Locale normalization
-        XCTAssertEqual(Copy.text(.keepAction, locale: "en-US"), "Keep")
-        XCTAssertEqual(Copy.text(.keepAction, locale: "vi_VN"), "Giữ lại")
-        XCTAssertEqual(Copy.text(.keepAction, locale: "ja-JP"), "残す")
-        XCTAssertEqual(Copy.text(.keepAction, locale: "zh-Hans-CN"), "保留")
-        XCTAssertEqual(Copy.text(.keepAction, locale: "zh_TW"), "保留")
+        XCTAssertEqual(Copy.text(.reachConfirmAction, locale: "en-US"), "Turn on")
+        XCTAssertEqual(Copy.text(.reachConfirmAction, locale: "vi_VN"), "Bật")
+        XCTAssertEqual(Copy.text(.reachConfirmAction, locale: "ja-JP"), "オンにする")
+        XCTAssertEqual(Copy.text(.reachConfirmAction, locale: "zh-Hans-CN"), "开启")
+        XCTAssertEqual(Copy.text(.reachConfirmAction, locale: "zh_TW"), "開啟")
         XCTAssertEqual(Copy.text(.policyModeOnlyMeLabel, locale: "zh-Hant-HK"), "僅限自己")
         XCTAssertEqual(Copy.text(.policyModeOnlyMeLabel, locale: "fr-FR"), "Only me")
 
         // Pinned export wins when non-empty; empty/nil falls back to pending table
-        let exportOverride = Copy.text(.keepAction, locale: "en") { exportKey, _ in
-            exportKey == Copy.Key.keepAction.exportKey ? "Pinned Keep" : nil
+        let exportOverride = Copy.text(.reachConfirmAction, locale: "en") { exportKey, _ in
+            exportKey == Copy.Key.reachConfirmAction.exportKey ? "Pinned Turn on" : nil
         }
-        XCTAssertEqual(exportOverride, "Pinned Keep")
+        XCTAssertEqual(exportOverride, "Pinned Turn on")
 
-        let fallback = Copy.text(.keepAction, locale: "vi") { _, _ in "" }
-        XCTAssertEqual(fallback, "Giữ lại")
+        let fallback = Copy.text(.reachConfirmAction, locale: "vi") { _, _ in "" }
+        XCTAssertEqual(fallback, "Bật")
     }
 
     // MARK: - 3. Voice, Jargon & Terminology Compliance Rules
@@ -294,7 +294,6 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
             .reachToggleSubtitleOff: "Off — only you can message your assistant.",
             .reachDefaultsNote: "On for saved contacts by default — capped at US$0.50 per contact and US$10 total per month.",
             .reachBlocklistSummary: "Block any contact anytime from their profile, or turn this off with one tap.",
-            .reachOnboardingTitle: "Saved contacts can message your assistant",
             .reachOnboardingBody: "People you save in Personal Contacts can chat with your assistant by default, capped at %1$@ per contact and %2$@ total per month from your prepaid Protons. Turn it off or block anyone anytime.",
             .reachTurnOffConfirmBody: "Saved contacts won’t be able to message your assistant anymore. Friends you added individually aren’t affected.",
             .policyModeOnlyMeHelp: "Off — only you can message this assistant.",
@@ -306,7 +305,6 @@ final class ContactsDiscoveryReachCopyTests: XCTestCase {
             .reachToggleSubtitleOff: "Đang tắt — chỉ mình bạn có thể nhắn tin cho trợ lý.",
             .reachDefaultsNote: "Bật mặc định cho liên hệ đã lưu — giới hạn US$0.50 mỗi liên hệ và tổng US$10 mỗi tháng.",
             .reachBlocklistSummary: "Chặn bất kỳ liên hệ nào từ trang cá nhân của họ, hoặc tắt ngay chỉ với một chạm.",
-            .reachOnboardingTitle: "Liên hệ đã lưu có thể nhắn tin cho trợ lý",
             .reachOnboardingBody: "Những người bạn lưu trong Danh bạ cá nhân có thể trò chuyện với trợ lý theo mặc định, giới hạn %1$@ mỗi liên hệ và tổng %2$@ mỗi tháng từ Proton trả trước của bạn. Bạn có thể tắt hoặc chặn bất cứ lúc nào.",
             .reachTurnOffConfirmBody: "Liên hệ đã lưu sẽ không thể nhắn tin cho trợ lý nữa. Bạn bè bạn thêm riêng lẻ không bị ảnh hưởng.",
             .policyModeOnlyMeHelp: "Đang tắt — chỉ mình bạn có thể nhắn tin cho trợ lý này.",

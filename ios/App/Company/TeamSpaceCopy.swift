@@ -21,9 +21,9 @@ struct TeamSpaceCopy {
         return table?[locale] ?? table?["en"] ?? key
     }
 
-    /// The wave 2 and wave 3 generated desktop tables.
+    /// The generated desktop pending tables for keys not yet in the pinned export.
     private static func pending(_ key: String) -> [String: String]? {
-        TeamSpacePendingCopy.tables[key] ?? TeamSpaceWave3PendingCopy.tables[key]
+        TeamSpacePendingCopy.tables[key]
             ?? TeamSpaceWave1PendingCopy.tables[key] ?? TeamSpaceWave1Round2Copy.tables[key]
     }
 
@@ -181,7 +181,7 @@ struct TeamSpaceCopy {
     var working: String { text(Self.team + "working") }
     func refusal(_ reason: String) -> String? {
         let key = Self.team + "refusal." + reason
-        return design.copy.contains(key) || TeamSpaceWave3PendingCopy.tables[key] != nil
+        return design.copy.contains(key)
             || TeamSpaceWave1PendingCopy.tables[key] != nil ? text(key) : nil
     }
 
