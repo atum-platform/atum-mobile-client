@@ -6,52 +6,7 @@ import XCTest
 /// "Xóa"; "Thử lại" follows the failure kind. A recording source stands in
 /// for the SDK's room queue.
 final class SendQueueRulesTests: XCTestCase {
-    /// Records the SDK calls in order and models one room queue's enabled
-    /// flag the way the SDK does: only `enableSendQueue` turns it on.
-    final class RecordingSource: ChatTimelineSource, @unchecked Sendable {
-        private let lock = NSLock()
-        private var _calls = [String]()
-        private var _queueEnabled: Bool
-        let outputs: AsyncStream<ChatTimelineOutput>
-
-        init(queueEnabled: Bool) {
-            _queueEnabled = queueEnabled
-            outputs = AsyncStream { $0.finish() }
-        }
-
-        private func locked<T>(_ body: () -> T) -> T {
-            lock.lock()
-            defer { lock.unlock() }
-            return body()
-        }
-
-        var calls: [String] { locked { _calls } }
-        var queueEnabled: Bool { locked { _queueEnabled } }
-
-        private func record(_ call: String) { locked { _calls.append(call) } }
-
-        func start() async {}
-        func stop() async {}
-        func send(text: String, replyTo eventID: String?) async throws {
-            record(eventID.map { "sendReply(\(text),\($0))" } ?? "send(\(text))")
-        }
-        func send(attachment: OutgoingChatAttachment, caption: String?, replyTo eventID: String?) async throws {
-            record("sendAttachment(\(attachment.filename),\(caption ?? "nil"),\(eventID ?? "nil"))")
-        }
-        func edit(_ item: ChatEventRef, text: String) async throws { record("edit") }
-        func redact(_ item: ChatEventRef) async throws { record("redact") }
-        func toggleReaction(_ item: ChatEventRef, key: String) async throws { record("react") }
-        func isSendQueueEnabled() async -> Bool { queueEnabled }
-        func enableSendQueue() async {
-            record("enableSendQueue")
-            locked { _queueEnabled = true }
-        }
-        func retrySend(_ item: ChatEventRef) async throws { record("retrySend(\(item))") }
-        func abortSend(_ item: ChatEventRef) async throws { record("abortSend(\(item))") }
-        func paginateBackwards(numEvents: UInt16) async throws -> Bool { false }
-        func sendReceipt(_ receipt: ChatReceipt) async throws {}
-        func fetchReplyDetails(eventID: String) async {}
-    }
+    typealias RecordingSource = StubChatTimelineSource
 
     /// Collects the wake-ups the rules report for the log line.
     final class Wakes: @unchecked Sendable {
