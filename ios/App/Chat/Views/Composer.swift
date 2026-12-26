@@ -991,6 +991,13 @@ private struct ComposerTextEditor: UIViewRepresentable {
         view.pasteHandler.claim = { providers in
             mediaComposer.importItemProviders(providers, acceptsMedia: accepts, scope: scope)
         }
+        view.pasteHandler.claimTransform = { provider, isFirstInTurn in
+            mediaComposer.importItemProviders([provider], acceptsMedia: accepts, scope: scope,
+                                              clearExistingRefusal: isFirstInTurn)
+        }
+        view.pasteHandler.claimImages = { images in
+            mediaComposer.importImages(images, acceptsMedia: accepts, scope: scope)
+        }
         view.pasteHandler.scope = scope
         view.pasteHandler.accepts = accepts
         view.pasteHandler.apply(to: view)

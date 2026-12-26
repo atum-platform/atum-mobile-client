@@ -69,8 +69,103 @@ final class AttachmentPreparerTests: XCTestCase {
 
         XCTAssertEqual((prepared.filename as NSString).lastPathComponent, prepared.filename)
         XCTAssertTrue(prepared.filename.hasPrefix("portrait."))
-        XCTAssertEqual(URL(fileURLWithPath: prepared.filePath).deletingLastPathComponent(), folder)
+        let stagedURL = URL(fileURLWithPath: prepared.filePath).standardizedFileURL
+        XCTAssertEqual(stagedURL.lastPathComponent, prepared.filename,
+                       "MatrixRustSDK Timeline.sendAttachment derives the event filename from Path::file_name")
+        XCTAssertEqual(stagedURL.deletingLastPathComponent().deletingLastPathComponent(),
+                       folder.standardizedFileURL,
+                       "staged attachment must stay inside its UUID subdirectory under the staging root")
         XCTAssertTrue(FileManager.default.fileExists(atPath: prepared.filePath))
+        XCTAssertNotNil(prepared.thumbnailWidth)
+        XCTAssertNotNil(prepared.thumbnailHeight)
+
+        await preparer.remove(prepared)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.filePath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagedURL.deletingLastPathComponent().path))
+        if let thumb = prepared.thumbnailPath {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: thumb))
+        }
+    }
+
+    func testPreparePhotoFromURLStreamsEXIFAndThumbnailDimensions() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attachment-preparer-url-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let sourceURL = folder.appendingPathComponent("IMG_4821.jpg")
+        try orientationSixJPEG().write(to: sourceURL)
+
+        let staging = folder.appendingPathComponent("staging", isDirectory: true)
+        let preparer = AttachmentPreparer(folder: staging)
+        let prepared = try await preparer.preparePhoto(
+            url: sourceURL, suggestedFilename: nil, type: .jpeg,
+            uploadLimit: AttachmentPreparer.fallbackUploadLimit
+        )
+        XCTAssertEqual(prepared.kind, .image(width: 90, height: 60, isAnimated: false))
+        XCTAssertEqual(prepared.filename, "IMG_4821.jpg")
+        XCTAssertEqual(URL(fileURLWithPath: prepared.filePath).lastPathComponent, "IMG_4821.jpg")
+        XCTAssertEqual(prepared.thumbnailWidth, 90)
+        XCTAssertEqual(prepared.thumbnailHeight, 60)
+    }
+
+    func testOpaquePNGScreenshotCompressesToJPEGWhileTransparentPNGStaysPNG() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attachment-preparer-alpha-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let preparer = AttachmentPreparer(folder: folder)
+
+        let opaquePNG = try pngData(alpha: 1.0)
+        let opaquePrepared = try await preparer.preparePhoto(
+            data: opaquePNG, suggestedFilename: "screenshot.png", type: .png,
+            uploadLimit: AttachmentPreparer.fallbackUploadLimit
+        )
+        XCTAssertEqual(opaquePrepared.mimetype, "image/jpeg")
+        XCTAssertEqual(opaquePrepared.filename, "screenshot.jpg")
+
+        let transparentPNG = try pngData(alpha: 0.4)
+        let transparentPrepared = try await preparer.preparePhoto(
+            data: transparentPNG, suggestedFilename: "sticker.png", type: .png,
+            uploadLimit: AttachmentPreparer.fallbackUploadLimit
+        )
+        XCTAssertEqual(transparentPrepared.mimetype, "image/png")
+        XCTAssertEqual(transparentPrepared.filename, "sticker.png")
+    }
+
+    func testPrepareFilePreservesCleanFilenameAndMIMEUnderSubdirectory() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attachment-preparer-file-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let sourceURL = folder.appendingPathComponent("Quarterly Report.pdf")
+        try Data("%PDF-1.4\n%%EOF\n".utf8).write(to: sourceURL)
+
+        let staging = folder.appendingPathComponent("staging", isDirectory: true)
+        let preparer = AttachmentPreparer(folder: staging)
+        let prepared = try await preparer.prepareFile(
+            url: sourceURL, uploadLimit: AttachmentPreparer.fallbackUploadLimit
+        )
+        XCTAssertEqual(prepared.kind, .file)
+        XCTAssertEqual(prepared.filename, "Quarterly Report.pdf")
+        XCTAssertEqual(prepared.mimetype, "application/pdf")
+        XCTAssertEqual(URL(fileURLWithPath: prepared.filePath).lastPathComponent, "Quarterly Report.pdf")
+    }
+
+    private func pngData(alpha: CGFloat) throws -> Data {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: alpha))
+        context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+        let image = try XCTUnwrap(context.makeImage())
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+            output, UTType.png.identifier as CFString, 1, nil
+        ))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
     }
 
     private func orientationSixJPEG() throws -> Data {

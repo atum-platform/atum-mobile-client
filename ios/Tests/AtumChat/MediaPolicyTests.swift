@@ -352,9 +352,16 @@ final class MediaPolicyTests: XCTestCase {
                 XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: items, accepts: true, scope: scope),
                                .media, "\(scope) \(items)")
             }
-            // `types(forItemSet:)` listed nothing but UIKit says it has an image.
+            // `types(forItemSet:)` listed nothing or only a private UIKit image type,
+            // but UIKit says the pasteboard carries an image.
             XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: [], hasImages: true, accepts: true,
                                                                   scope: scope), .media)
+            XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: [["com.apple.uikit.image"]],
+                                                                  hasImages: true, accepts: true,
+                                                                  scope: scope), .media)
+            XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: [[UTType.utf8PlainText.identifier]],
+                                                                  hasImages: true, accepts: true,
+                                                                  scope: scope), .text)
             XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: [], accepts: true, scope: scope), .text)
         }
         // Staging follows the scope: every photo is admitted; a file only in
@@ -531,6 +538,16 @@ final class MediaPolicyTests: XCTestCase {
         let custom = MediaAttachmentIntakePolicy.planBatch(incomingCount: 3, existingCount: -1, maximumItems: 2)
         XCTAssertEqual(custom.admittedCount, 2)
         XCTAssertEqual(custom.refusal, .tooMany(limit: 2))
+        XCTAssertEqual(MediaAttachmentIntakePolicy.pasteRoute(itemTypes: [[UTType.utf8PlainText.identifier]],
+                                                              hasImages: false, accepts: true, scope: .all), .text)
+        let withThumb = OutgoingChatAttachment(
+            id: "thumb-1", kind: .image(width: 1200, height: 800, isAnimated: false),
+            filePath: "/tmp/thumb-1/photo.jpg", thumbnailPath: "/tmp/thumb-1-thumbnail.jpg",
+            thumbnailWidth: 800, thumbnailHeight: 533,
+            filename: "photo.jpg", mimetype: "image/jpeg", byteSize: 42_000
+        )
+        XCTAssertEqual(withThumb.thumbnailWidth, 800)
+        XCTAssertEqual(withThumb.thumbnailHeight, 533)
     }
 
     private func classify(_ types: [UTType]) -> MediaAttachmentIntakePolicy.Classification {

@@ -443,7 +443,14 @@ public enum MediaAttachmentIntakePolicy {
             case .textOnly, .unsupported: false
             }
         }
-        return carriesMedia ? .media : .text
+        if carriesMedia { return .media }
+        // Private UIKit image representations (e.g. `com.apple.uikit.image`) do
+        // not conform to `UTType.image`, so `classify` returns `.unsupported`.
+        // When UIKit reports images and no item is clipboard text, take the media route.
+        if hasImages, !itemTypes.contains(where: { classify(typeIdentifiers: $0) == .textOnly }) {
+            return .media
+        }
+        return .text
     }
 
     public static func classify(typeIdentifiers: [String]) -> Classification {

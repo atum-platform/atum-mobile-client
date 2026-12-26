@@ -542,4 +542,74 @@ final class S4S5StateTests: XCTestCase {
         XCTAssertEqual(media.items.map(\.id), ["img-1"])
         XCTAssertEqual(media.refusal, .textOnly)
     }
+
+    @MainActor
+    func testImportImagesFallbackStagesPastedUIImagesAndRespectsScope() async throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 18)).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 18))
+        }
+        let closed = ChatMediaComposerState()
+        XCTAssertFalse(closed.importImages([image], acceptsMedia: true, scope: .none))
+        XCTAssertTrue(closed.items.isEmpty)
+
+        let state = ChatMediaComposerState()
+        XCTAssertTrue(state.importImages([image], acceptsMedia: true, scope: .photosOnly))
+        for _ in 0..<200 where !state.canSend { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(state.items.count, 1)
+        let outgoing = try XCTUnwrap(state.items.first?.outgoing)
+        XCTAssertEqual(outgoing.kind, .image(width: 24, height: 18, isAnimated: false))
+        XCTAssertEqual(outgoing.mimetype, "image/jpeg")
+        state.discardAll()
+    }
+
+    @MainActor
+    func testImportItemProvidersDownsamplesRawPhotoExceedingUploadLimit() async throws {
+        let largeImage = UIGraphicsImageRenderer(size: CGSize(width: 1_200, height: 900)).pngData { context in
+            for y in stride(from: 0, to: 900, by: 20) {
+                UIColor(hue: CGFloat(y) / 900.0, saturation: 0.8, brightness: 0.9, alpha: 1).setFill()
+                context.fill(CGRect(x: 0, y: y, width: 1_200, height: 20))
+            }
+        }
+        // Tight upload limit smaller than the raw PNG but larger than the downsampled JPEG.
+        let tightLimit = UInt64(max(1, largeImage.count - 1))
+        let state = ChatMediaComposerState()
+        state.setUploadLimit(tightLimit)
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+            completion(largeImage, nil)
+            return nil
+        }
+        XCTAssertTrue(state.importItemProviders([provider], acceptsMedia: true, scope: .all))
+        for _ in 0..<200 where state.isPreparing { try await Task.sleep(for: .milliseconds(25)) }
+        let outgoing = try XCTUnwrap(state.items.first?.outgoing,
+                                     "raw PNG exceeding uploadLimit should be downsampled to JPEG instead of pre-rejected")
+        XCTAssertLessThanOrEqual(outgoing.byteSize, tightLimit)
+        XCTAssertEqual(outgoing.mimetype, "image/jpeg")
+        XCTAssertNil(state.refusal)
+        state.discardAll()
+    }
+
+    @MainActor
+    func testMultiItemImportPreservesEarlierRefusalWhenClearExistingRefusalIsFalse() {
+        let state = ChatMediaComposerState()
+        let pdf = NSItemProvider()
+        pdf.registerDataRepresentation(forTypeIdentifier: UTType.pdf.identifier, visibility: .all) { completion in
+            completion(nil, nil)
+            return nil
+        }
+        let png = NSItemProvider()
+        png.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { completion in
+            completion(nil, nil)
+            return nil
+        }
+        XCTAssertTrue(state.importItemProviders([pdf], acceptsMedia: true, scope: .photosOnly,
+                                                clearExistingRefusal: true))
+        XCTAssertEqual(state.refusal, .photosOnly)
+        XCTAssertTrue(state.importItemProviders([png], acceptsMedia: true, scope: .photosOnly,
+                                                clearExistingRefusal: false))
+        XCTAssertEqual(state.refusal, .photosOnly,
+                       "subsequent items in the same paste/drop batch must not erase earlier refusals")
+        state.discardAll()
+    }
 }
