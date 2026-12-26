@@ -140,7 +140,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
                 authCalls.append(forceRefresh)
                 return forceRefresh ? "fixture-bearer-refreshed" : "fixture-bearer-initial"
             },
-            protocolClasses: [GoogleCoreTestURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
 
         let statusJSON = Data("""
@@ -452,7 +452,7 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         GoogleCoreTestURLProtocol.reset()
         let client = NativeDomainClient(
             testAuthorization: { _ in "fixture-owner-jwt" },
-            protocolClasses: [GoogleCoreTestURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
 
         let digest1 = String(repeating: "a", count: 64)
@@ -966,95 +966,20 @@ private final class StubGoogleProposalsAPI: GoogleProposalsAPI {
     }
 }
 
-private final class GoogleCoreTestURLProtocol: URLProtocol {
-    struct RecordedRequest: Sendable {
-        let method: String
-        let url: URL
-        let headers: [String: String]
-        let body: Data?
-    }
-
-    enum QueuedResponse: Sendable {
-        case http(status: Int, body: Data, contentType: String)
-        case redirect(URL)
-    }
-
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var queue: [QueuedResponse] = []
-    nonisolated(unsafe) private static var _recorded: [RecordedRequest] = []
-
-    static var recorded: [RecordedRequest] { lock.withLock { _recorded } }
-
-    static func reset() {
-        lock.withLock {
-            queue.removeAll()
-            _recorded.removeAll()
-        }
-    }
-
+private enum GoogleCoreTestURLProtocol {
+    static var recorded: [StubURLProtocol.CapturedRequest] { StubURLProtocol.state.captured }
+    static func reset() { StubURLProtocol.state.reset() }
     static func enqueue(status: Int, body: Data, contentType: String = "application/json") {
-        lock.withLock { queue.append(.http(status: status, body: body, contentType: contentType)) }
-    }
-
-    static func enqueueRedirect(to location: URL) {
-        lock.withLock { queue.append(.redirect(location)) }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let entry = RecordedRequest(
-            method: request.httpMethod ?? "",
-            url: request.url!,
-            headers: request.allHTTPHeaderFields ?? [:],
-            body: Self.readBody(from: request)
+        StubURLProtocol.state.enqueue(
+            .raw(body, status: status, headers: ["Content-Type": contentType]),
+            defaultReply: .init(error: URLError(.resourceUnavailable))
         )
-        let next: QueuedResponse? = Self.lock.withLock {
-            Self._recorded.append(entry)
-            return Self.queue.isEmpty ? nil : Self.queue.removeFirst()
-        }
-        guard let next else {
-            client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
-            return
-        }
-        switch next {
-        case let .http(status, body, contentType):
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: status,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": contentType]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: body)
-            client?.urlProtocolDidFinishLoading(self)
-        case let .redirect(location):
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 302,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Location": location.absoluteString]
-            )!
-            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: location), redirectResponse: response)
-        }
     }
-
-    override func stopLoading() {}
-
-    private static func readBody(from request: URLRequest) -> Data? {
-        if let body = request.httpBody { return body }
-        guard let stream = request.httpBodyStream else { return nil }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4_096)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            guard count > 0 else { break }
-            data.append(buffer, count: count)
-        }
-        return data
+    static func enqueueRedirect(to location: URL) {
+        StubURLProtocol.state.enqueue(
+            .init(redirect: location),
+            defaultReply: .init(error: URLError(.resourceUnavailable))
+        )
     }
 }
 

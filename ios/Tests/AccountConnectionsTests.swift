@@ -368,7 +368,7 @@ final class AccountConnectionsTests: XCTestCase {
                 probe.refreshes.append(forceRefresh)
                 return "rotating-token"
             },
-            protocolClasses: [AccountConnectionsProtocol.self],
+            protocolClasses: [StubURLProtocol.self],
             testStoredAuthorization: { probe.stored },
             onAuthenticationFailure: { _ in probe.failures += 1 })
         let response = try WorkPlanReadinessTests.fixture("response")
@@ -406,7 +406,7 @@ final class AccountConnectionsTests: XCTestCase {
 
     func testTheReadPostsTheDesktopsOperationAndDecodesTheRegistry() async throws {
         let client = NativeDomainClient(testAuthorization: { _ in "native-token" },
-                                        protocolClasses: [AccountConnectionsProtocol.self])
+                                        protocolClasses: [StubURLProtocol.self])
         AccountConnectionsProtocol.reset(answers: [
             (200, AccountConnectionsTests.fixture),
             (200, Data(#"{"profile":"atum.account-connections/1","connections":[{"id":"x"}]}"#.utf8)),
@@ -440,7 +440,7 @@ final class AccountConnectionsTests: XCTestCase {
                 probe.refreshes.append(forceRefresh)
                 return forceRefresh ? "refreshed-token" : "rotating-token"
             },
-            protocolClasses: [AccountConnectionsProtocol.self],
+            protocolClasses: [StubURLProtocol.self],
             testStoredAuthorization: { probe.stored },
             onAuthenticationFailure: { _ in probe.failures += 1 })
 
@@ -585,7 +585,7 @@ final class AccountConnectionsTests: XCTestCase {
 
     func testWorkSelectionPreservesStructuredConsentRefusalsAndConflict() async throws {
         let client = NativeDomainClient(testAuthorization: { _ in "owner-fixture" },
-                                        protocolClasses: [AccountConnectionsProtocol.self])
+                                        protocolClasses: [StubURLProtocol.self])
         let agent = try NativeID("11111111-1111-4111-8111-11111111abcd")
         let selection = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5"))
         AccountConnectionsProtocol.reset(answers: [
@@ -611,7 +611,7 @@ final class AccountConnectionsTests: XCTestCase {
     private func client(replies: [String]) -> NativeDomainClient {
         AccountConnectionsProtocol.reset(answers: replies.map { (200, Data($0.utf8)) })
         return NativeDomainClient(testAuthorization: { _ in "owner-fixture" },
-                                  protocolClasses: [AccountConnectionsProtocol.self])
+                                  protocolClasses: [StubURLProtocol.self])
     }
 
     private func assertRequest(_ expected: [String: Any]) throws {
@@ -640,52 +640,19 @@ final class AccountConnectionsTests: XCTestCase {
     var stored: String? = "stored-token"
 }
 
-private final class AccountConnectionsProtocol: URLProtocol, @unchecked Sendable {
-    struct Seen { let method: String; let path: String; let authorization: String?; let body: Data?; let version: String? }
-    nonisolated(unsafe) static var seen: Seen?
-    nonisolated(unsafe) private static var answers: [(Int, Data)] = []
-    nonisolated(unsafe) static var requests = 0
-
+private enum AccountConnectionsProtocol {
+    static var seen: StubURLProtocol.CapturedRequest? { StubURLProtocol.state.captured.last }
+    static var requests: Int { StubURLProtocol.state.requestCount }
     static func reset(answers: [(Int, Data)]) {
-        self.answers = answers
-        requests = 0
-        seen = nil
+        StubURLProtocol.state.reset()
+        StubURLProtocol.state.enqueue(
+            answers.map { .json($0.1, status: $0.0) },
+            defaultReply: .init(error: URLError(.resourceUnavailable))
+        )
     }
+}
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        Self.seen = Seen(method: request.httpMethod ?? "", path: request.url?.path ?? "",
-                         authorization: request.value(forHTTPHeaderField: "Authorization"),
-                         body: Self.body(of: request),
-                         version: request.value(forHTTPHeaderField: "Atum-Device-Service-Version"))
-        Self.requests += 1
-        guard !Self.answers.isEmpty else {
-            XCTFail("Unexpected device-services request")
-            client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
-            return
-        }
-        let (status, data) = Self.answers.removeFirst()
-        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
-                                                              headerFields: ["Content-Type": "application/json"])!,
-                            cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-    override func stopLoading() {}
-
-    private static func body(of request: URLRequest) -> Data? {
-        if let body = request.httpBody { return body }
-        guard let stream = request.httpBodyStream else { return nil }
-        stream.open()
-        defer { stream.close() }
-        var result = Data()
-        var bytes = [UInt8](repeating: 0, count: 4_096)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&bytes, maxLength: bytes.count)
-            guard count > 0 else { break }
-            result.append(bytes, count: count)
-        }
-        return result
-    }
+private extension StubURLProtocol.CapturedRequest {
+    var authorization: String? { value(forHTTPHeaderField: "Authorization") }
+    var version: String? { value(forHTTPHeaderField: "Atum-Device-Service-Version") }
 }

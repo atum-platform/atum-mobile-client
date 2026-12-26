@@ -276,7 +276,7 @@ import XCTest
         ], eligibility: [eligibility([pick, otherPick, dropped])])
         let first = PhoneModelPickerWorkSelection(agentPrincipal: agent, client: client, isCurrent: { true })
         let replacement = NativeDomainClient(
-            testAuthorization: { _ in "owner-fixture" }, protocolClasses: [WorkSelectionFixture.self]
+            testAuthorization: { _ in "owner-fixture" }, protocolClasses: [StubURLProtocol.self]
         )
         let reopened = PhoneModelPickerWorkSelection(agentPrincipal: agent, client: replacement, isCurrent: { true })
         await first.reload()
@@ -562,7 +562,7 @@ import XCTest
                         eligibility: [WorkSelectionFixture.Reply] = [.init(200, #"{"plans":[]}"#)])
         -> NativeDomainClient {
         WorkSelectionFixture.reset(replies, eligibility: eligibility)
-        return NativeDomainClient(testAuthorization: { _ in "owner-fixture" }, protocolClasses: [WorkSelectionFixture.self])
+        return NativeDomainClient(testAuthorization: { _ in "owner-fixture" }, protocolClasses: [StubURLProtocol.self])
     }
 
     private func picker(_ replies: [WorkSelectionFixture.Reply], plans: [WorkModelSelection],
@@ -626,8 +626,8 @@ private final class HeldWorkReply: @unchecked Sendable {
     }
 }
 
-private final class WorkSelectionFixture: URLProtocol, @unchecked Sendable {
-    struct Reply {
+private enum WorkSelectionFixture {
+    struct Reply: @unchecked Sendable {
         let status: Int
         let body: Data
         let held: HeldWorkReply?
@@ -661,51 +661,23 @@ private final class WorkSelectionFixture: URLProtocol, @unchecked Sendable {
             self.replies = replies
             self.eligibility = eligibility
         }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let seen = Request(path: request.url?.path, method: request.httpMethod,
-                           authorization: request.value(forHTTPHeaderField: "Authorization"),
-                           deviceServicesVersion: request.value(forHTTPHeaderField: "Atum-Device-Service-Version"),
-                           effortVersion: request.value(forHTTPHeaderField: "X-Atum-Work-Selection-Effort"),
-                           body: requestBody())
-        let reply: Reply? = Self.lock.withLock {
-            Self.observed.append(seen)
-            if seen.body?["operation"] as? String == "work_plan_eligibility_read" {
-                return Self.eligibility.count > 1 ? Self.eligibility.removeFirst() : Self.eligibility.first
+        StubURLProtocol.state.reset()
+        StubURLProtocol.state.handler = { request in
+            let body = (StubURLProtocol.body(of: request).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
+            let seen = Request(path: request.url?.path, method: request.httpMethod,
+                               authorization: request.value(forHTTPHeaderField: "Authorization"),
+                               deviceServicesVersion: request.value(forHTTPHeaderField: "Atum-Device-Service-Version"),
+                               effortVersion: request.value(forHTTPHeaderField: "X-Atum-Work-Selection-Effort"),
+                               body: body)
+            let reply: Reply? = Self.lock.withLock {
+                Self.observed.append(seen)
+                if seen.body?["operation"] as? String == "work_plan_eligibility_read" {
+                    return Self.eligibility.count > 1 ? Self.eligibility.removeFirst() : Self.eligibility.first
+                }
+                return Self.replies.isEmpty ? nil : Self.replies.removeFirst()
             }
-            return Self.replies.isEmpty ? nil : Self.replies.removeFirst()
+            guard let reply else { return .init(error: URLError(.unsupportedURL)) }
+            return .init(status: reply.status, chunks: [reply.body], deferSend: reply.held.map { held in { held.hold($0) } })
         }
-        guard let reply else {
-            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
-            return
-        }
-        let respond = {
-            let response = HTTPURLResponse(url: self.request.url!, statusCode: reply.status,
-                                           httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
-            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            self.client?.urlProtocol(self, didLoad: reply.body)
-            self.client?.urlProtocolDidFinishLoading(self)
-        }
-        if let held = reply.held { held.hold(respond) }
-        else { respond() }
-    }
-    override func stopLoading() {}
-
-    private func requestBody() -> [String: Any]? {
-        var data = request.httpBody ?? Data()
-        if let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var bytes = [UInt8](repeating: 0, count: 4_096)
-            while stream.hasBytesAvailable {
-                let count = stream.read(&bytes, maxLength: bytes.count)
-                guard count > 0 else { break }
-                data.append(bytes, count: count)
-            }
-        }
-        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 }

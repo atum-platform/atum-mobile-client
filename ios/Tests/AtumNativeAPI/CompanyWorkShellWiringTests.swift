@@ -17,7 +17,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
     private let clientDeviceID = try! NativeID("88888888-8888-4888-8888-888888888888")
 
     override func tearDown() {
-        CompanyWorkTestURLProtocol.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -94,7 +94,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
         let domain = NativeDomainClient(testAuthorization: { _ in
             XCTFail("Unexpected authorization")
             return "unused"
-        }, protocolClasses: [CompanyWorkTestURLProtocol.self])
+        }, protocolClasses: [StubURLProtocol.self])
         let root = "https://api.atumplatform.com/api/matrix/v1/"
         let work = root + "companies/\(companyA.rawValue)/work"
         let caps = root + "company-capabilities"
@@ -118,7 +118,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
                 XCTFail("Accepted invalid route")
             } catch NativeDomainClientFailure.invalidRequest {}
         }
-        XCTAssertEqual(CompanyWorkTestURLProtocol.requestCount, 0)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
     }
 
     func testPostRefusalAfterOneRefreshStopsWithoutRejectingNewBearer() async throws {
@@ -126,10 +126,10 @@ final class CompanyWorkShellWiringTests: XCTestCase {
         let domain = NativeDomainClient(testAuthorization: { refresh in
             authCalls.append(refresh)
             return refresh ? "new-token" : "old-token"
-        }, protocolClasses: [CompanyWorkTestURLProtocol.self], onAuthenticationFailure: { _ in
+        }, protocolClasses: [StubURLProtocol.self], onAuthenticationFailure: { _ in
             XCTFail("A Company Work refusal must not reject the OAuth session")
         })
-        CompanyWorkTestURLProtocol.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.value(forHTTPHeaderField: "x-atum-company-work-contract"), "1")
             XCTAssertNil(request.value(forHTTPHeaderField: "Atum-Company-Invites"))
@@ -147,7 +147,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
             XCTAssertEqual(try CompanyWorkPlatformErrorResponse.decode(response.body).error, .badHostProof)
         }
         XCTAssertEqual(authCalls, [false, true, false, true])
-        XCTAssertEqual(CompanyWorkTestURLProtocol.requestCount, 4)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 4)
     }
 
     func testDomainClientCapabilitiesSendsCompanyWorkHeaderOnlyAndRefreshes401() async throws {
@@ -157,7 +157,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
                 authCalls.append(forceRefresh)
                 return forceRefresh ? "fresh-bearer-token" : "stale-bearer-token"
             },
-            protocolClasses: [CompanyWorkTestURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
 
         let responseJSON = """
@@ -174,7 +174,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
         }
         """
 
-        CompanyWorkTestURLProtocol.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.url?.path, "/api/matrix/v1/company-capabilities")
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Company-Work"), "1")
@@ -192,7 +192,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
         XCTAssertTrue(capabilities.isEnabled(for: companyA))
         XCTAssertFalse(capabilities.isEnabled(for: companyB))
         XCTAssertEqual(authCalls, [false, true])
-        XCTAssertEqual(CompanyWorkTestURLProtocol.requestCount, 2)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 2)
     }
 
     func testDomainClientStructured401RefusalDoesNotTriggerOAuthRefresh() async throws {
@@ -202,10 +202,10 @@ final class CompanyWorkShellWiringTests: XCTestCase {
                 authCalls.append(forceRefresh)
                 return forceRefresh ? "refreshed-token" : "valid-token"
             },
-            protocolClasses: [CompanyWorkTestURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
 
-        CompanyWorkTestURLProtocol.handler = { [companyA] request in
+        StubURLProtocol.state.tupleHandler = { [companyA] request in
             XCTAssertEqual(request.url?.path, "/api/matrix/v1/companies/\(companyA.rawValue)/work")
             XCTAssertEqual(request.value(forHTTPHeaderField: "x-atum-company-work-contract"), "1")
             return (
@@ -224,7 +224,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
             XCTAssertEqual(status, 401)
         }
         XCTAssertEqual(authCalls, [false], "Structured Company Work 401 must not trigger OAuth bearer refresh")
-        XCTAssertEqual(CompanyWorkTestURLProtocol.requestCount, 1)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 1)
     }
 
     func testDomainClientDispatchGateCancelsBeforeDispatchAndOfflineMapsToOffline() async throws {
@@ -235,7 +235,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
         let flags = Flags()
         let domainClient = NativeDomainClient(
             testAuthorization: { _ in "valid-token" },
-            protocolClasses: [CompanyWorkTestURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
 
         let gatedClient = CompanyWorkClient(
@@ -250,11 +250,11 @@ final class CompanyWorkShellWiringTests: XCTestCase {
         } catch let error as CompanyWorkClientError {
             XCTAssertEqual(error, .cancelled)
         }
-        XCTAssertEqual(CompanyWorkTestURLProtocol.requestCount, 0)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
 
         flags.current = true
         flags.offline = true
-        CompanyWorkTestURLProtocol.handler = { _ in
+        StubURLProtocol.state.tupleHandler = { _ in
             throw URLError(.notConnectedToInternet)
         }
         do {
@@ -291,7 +291,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
         // 2. Bind live client with capability enabled for companyA only
         let domainClient = NativeDomainClient(
             testAuthorization: { _ in "live-token" },
-            protocolClasses: [CompanyWorkTestURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
         let capJSON = """
         {
@@ -333,7 +333,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
           }
         }
         """
-        CompanyWorkTestURLProtocol.handler = { [companyA] request in
+        StubURLProtocol.state.tupleHandler = { [companyA] request in
             if request.url?.path == "/api/matrix/v1/company-capabilities" {
                 return (200, ["Content-Type": "application/json"], Data(capJSON.utf8))
             }
@@ -483,49 +483,6 @@ private final class RecordingAsyncPhoneKeyStore: AsyncCancellablePhoneApprovalKe
         let key = role == .identity ? identityPrivateKey : approvalPrivateKey
         return try key.signature(for: bytes).rawRepresentation
     }
-}
-
-private final class CompanyWorkTestURLProtocol: URLProtocol, @unchecked Sendable {
-    typealias Handler = @Sendable (URLRequest) throws -> (Int, [String: String], Data)
-    private static let state = OSAllocatedUnfairLock(initialState: (handler: Handler?.none, count: 0))
-
-    static var handler: Handler? {
-        get { state.withLock { $0.handler } }
-        set { state.withLock { $0.handler = newValue } }
-    }
-
-    static var requestCount: Int {
-        state.withLock { $0.count }
-    }
-
-    static func reset() {
-        state.withLock { $0 = (nil, 0) }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let handler: Handler? = Self.state.withLock {
-            $0.count += 1
-            return $0.handler
-        }
-        guard let handler, let url = request.url else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        do {
-            let (status, headers, data) = try handler(request)
-            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }
 
 private final class InMemoryCompanyWorkClient: CompanyWorkClientProtocol, @unchecked Sendable {

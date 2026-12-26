@@ -13,7 +13,7 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
     private nonisolated static let accountB = "acct-owner-b"
 
     override func tearDown() {
-        ChatMemoryStubProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -186,7 +186,7 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
         let specialRoom = "!a+b&c=d:chat.atumplatform.com"
         let requestID = "11111111-1111-4111-8111-111111111111"
 
-        ChatMemoryStubProtocol.state.handler = { request in
+        StubURLProtocol.state.throwingHandler = { request in
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer token-1")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json")
             XCTAssertFalse(request.httpShouldHandleCookies)
@@ -231,7 +231,7 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
 
         let client = ChatMemoryClient(
             testAuthorization: { _ in "token-1" },
-            protocolClasses: [ChatMemoryStubProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
 
         let list = try await client.listRooms()
@@ -257,13 +257,13 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
     }
 
     func testClientRejectsInvalidRoomIDBeforeNetwork() async {
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             XCTFail("Must not hit network for non-canonical room alias")
             return .status(500)
         }
         let client = ChatMemoryClient(
             testAuthorization: { _ in "token-1" },
-            protocolClasses: [ChatMemoryStubProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
         do {
             _ = try await client.fetchRoom(roomID: "#alias:chat.atumplatform.com")
@@ -273,18 +273,18 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
-        XCTAssertEqual(ChatMemoryStubProtocol.state.requestCount, 0)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
     }
 
     func testClientRejectsMismatchedResponseRoomIDAsUnknown() async {
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .json("""
             {"roomId":"\(Self.secondRoom)","eligible":true,"capability":{"enforced":true},"state":"excluded","generation":1,"enforcement":"confirmed","knowledgeBase":"purged"}
             """)
         }
         let client = ChatMemoryClient(
             testAuthorization: { _ in "token-1" },
-            protocolClasses: [ChatMemoryStubProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
         do {
             _ = try await client.fetchRoom(roomID: Self.primaryRoom)
@@ -305,17 +305,17 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
         )
         let client = ChatMemoryClient(
             testAuthorization: { _ in "token-1" },
-            protocolClasses: [ChatMemoryStubProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
 
         // 400 invalid
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .json(#"{"error":"invalid","message":"bad field"}"#, status: 400)
         }
         await assertChatMemoryFailure(.invalidRequest) { try await client.setRoomMemory(putReq) }
 
         // 403 not_owner_room
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .json(#"{"error":"not_owner_room"}"#, status: 403)
         }
         await assertChatMemoryFailure(.notOwnerRoom) { try await client.setRoomMemory(putReq) }
@@ -324,7 +324,7 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
         let expectedConflictRoom = try makeRoom(
             roomId: Self.primaryRoom, state: .excluded, generation: 2, enforcement: .confirmed, knowledgeBase: .purged
         )
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .json("""
             {"error":"generation_conflict","room":{"roomId":"\(Self.primaryRoom)","eligible":true,"capability":{"enforced":true},"state":"excluded","generation":2,"enforcement":"confirmed","knowledgeBase":"purged"}}
             """, status: 409)
@@ -334,13 +334,13 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
         }
 
         // 409 enforcement_unavailable
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .json(#"{"error":"enforcement_unavailable"}"#, status: 409)
         }
         await assertChatMemoryFailure(.enforcementUnavailable) { try await client.setRoomMemory(putReq) }
 
         // 422 ineligible
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .json(#"{"error":"ineligible","reason":"company_cos_room"}"#, status: 422)
         }
         await assertChatMemoryFailure(.ineligible(reason: .companyCosRoom, room: nil)) {
@@ -348,32 +348,32 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
         }
 
         // 503 JSON unavailable -> .unavailable
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .json(#"{"error":"unavailable"}"#, status: 503)
         }
         await assertChatMemoryFailure(.unavailable) { try await client.setRoomMemory(putReq) }
 
         // 503 proxy HTML -> .unavailable (not invalidResponse / not did-not-apply)
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .raw(Data("<html>503</html>".utf8), status: 503, contentType: "text/html")
         }
         await assertChatMemoryFailure(.unavailable) { try await client.setRoomMemory(putReq) }
 
         // 502 / 500 -> .unknown
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .raw(Data("<html>502</html>".utf8), status: 502, contentType: "text/html")
         }
         await assertChatMemoryFailure(.unknown) { try await client.setRoomMemory(putReq) }
 
         // Network timeout -> .unknown
-        ChatMemoryStubProtocol.state.handler = { _ in
-            .error(URLError(.timedOut))
+        StubURLProtocol.state.throwingHandler = { _ in
+            .init(error: URLError(.timedOut))
         }
         await assertChatMemoryFailure(.unknown) { try await client.setRoomMemory(putReq) }
 
         // Redirect 302 -> refused -> .unknown
-        ChatMemoryStubProtocol.state.handler = { _ in
-            .redirect(location: "https://example.invalid/redirect")
+        StubURLProtocol.state.throwingHandler = { _ in
+            .init(redirect: URL(string: "https://example.invalid/redirect")!)
         }
         await assertChatMemoryFailure(.unknown) { try await client.fetchRoom(roomID: Self.primaryRoom) }
     }
@@ -382,7 +382,7 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
         var refreshCalls = 0
         var authFailures = 0
 
-        ChatMemoryStubProtocol.state.handler = { request in
+        StubURLProtocol.state.throwingHandler = { request in
             let auth = request.value(forHTTPHeaderField: "Authorization")
             if auth == "Bearer expired-token" {
                 return .json(#"{"error":"unauthorized"}"#, status: 401)
@@ -399,7 +399,7 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
                 }
                 return "expired-token"
             },
-            protocolClasses: [ChatMemoryStubProtocol.self],
+            protocolClasses: [StubURLProtocol.self],
             onAuthenticationFailure: { _ in authFailures += 1 }
         )
 
@@ -407,11 +407,11 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
         XCTAssertEqual(list.revision, 1)
         XCTAssertEqual(refreshCalls, 1)
         XCTAssertEqual(authFailures, 0)
-        XCTAssertEqual(ChatMemoryStubProtocol.state.requestCount, 2)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 2)
 
         // Terminal 401 after refresh -> reports failure and throws .unauthorized.
-        ChatMemoryStubProtocol.state.reset()
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.reset()
+        StubURLProtocol.state.throwingHandler = { _ in
             .json(#"{"error":"unauthorized"}"#, status: 401)
         }
         await assertChatMemoryFailure(.unauthorized) { try await client.listRooms() }
@@ -421,22 +421,22 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
 
     func testClientDispatchGateAbortsBeforeSendAndBefore401Retry() async {
         var current = false
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             XCTFail("Stale dispatch gate must block request before URLSession start")
             return .status(200)
         }
         let client = ChatMemoryClient(
             testAuthorization: { _ in "token-1" },
-            protocolClasses: [ChatMemoryStubProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
         await assertChatMemoryFailure(.cancelled) {
             try await client.listRooms(isCurrent: { current })
         }
-        XCTAssertEqual(ChatMemoryStubProtocol.state.requestCount, 0)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
 
         // Now allow first attempt (gets 401), then flip gate to false during refresh -> retry MUST NOT fire!
         current = true
-        ChatMemoryStubProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .json(#"{"error":"unauthorized"}"#, status: 401)
         }
         let gatedClient = ChatMemoryClient(
@@ -447,12 +447,12 @@ final class ChatMemoryContractAndStoreTests: XCTestCase {
                 }
                 return "token-1"
             },
-            protocolClasses: [ChatMemoryStubProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
         await assertChatMemoryFailure(.cancelled) {
             try await gatedClient.listRooms(isCurrent: { current })
         }
-        XCTAssertEqual(ChatMemoryStubProtocol.state.requestCount, 1)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 1)
     }
 
     // MARK: - 3. ChatMemoryStore Display States & Badge Rule
@@ -1162,103 +1162,4 @@ private final class MockChatMemoryClient: ChatMemoryClientProtocol {
         guard let nextSetRoomMemory else { throw ChatMemoryFailure.unknown }
         return try await nextSetRoomMemory(request)
     }
-}
-
-private enum ChatMemoryStubReply: Sendable {
-    case response(status: Int, contentType: String, body: Data)
-    case redirect(location: String)
-    case error(any Error)
-
-    static func json(_ text: String, status: Int = 200) -> Self {
-        .response(status: status, contentType: "application/json", body: Data(text.utf8))
-    }
-
-    static func raw(_ data: Data, status: Int, contentType: String) -> Self {
-        .response(status: status, contentType: contentType, body: data)
-    }
-
-    static func status(_ code: Int) -> Self {
-        .response(status: code, contentType: "application/json", body: Data())
-    }
-}
-
-private final class ChatMemoryStubState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _handler: (@Sendable (URLRequest) throws -> ChatMemoryStubReply)?
-    private var _requestCount = 0
-
-    var handler: (@Sendable (URLRequest) throws -> ChatMemoryStubReply)? {
-        get { lock.withLock { _handler } }
-        set { lock.withLock { _handler = newValue } }
-    }
-
-    var requestCount: Int {
-        lock.withLock { _requestCount }
-    }
-
-    func recordAndHandle(_ request: URLRequest) throws -> ChatMemoryStubReply {
-        let currentHandler: (@Sendable (URLRequest) throws -> ChatMemoryStubReply)? = lock.withLock {
-            _requestCount += 1
-            return _handler
-        }
-        guard let currentHandler else {
-            return .status(500)
-        }
-        return try currentHandler(request)
-    }
-
-    func reset() {
-        lock.withLock {
-            _handler = nil
-            _requestCount = 0
-        }
-    }
-}
-
-private final class ChatMemoryStubProtocol: URLProtocol {
-    static let state = ChatMemoryStubState()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        do {
-            let reply = try Self.state.recordAndHandle(request)
-            switch reply {
-            case let .error(error):
-                client?.urlProtocol(self, didFailWithError: error)
-            case let .redirect(location):
-                let url = request.url ?? ChatMemoryContract.endpointURL
-                let redirectResponse = HTTPURLResponse(
-                    url: url,
-                    statusCode: 302,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: ["Location": location]
-                )!
-                let targetRequest = URLRequest(url: URL(string: location)!)
-                client?.urlProtocol(self, wasRedirectedTo: targetRequest, redirectResponse: redirectResponse)
-            case let .response(status, contentType, body):
-                let url = request.url ?? ChatMemoryContract.endpointURL
-                let headers = [
-                    "Content-Type": contentType,
-                    "Content-Length": String(body.count),
-                ]
-                let response = HTTPURLResponse(
-                    url: url,
-                    statusCode: status,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: headers
-                )!
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                if !body.isEmpty {
-                    client?.urlProtocol(self, didLoad: body)
-                }
-                client?.urlProtocolDidFinishLoading(self)
-            }
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }

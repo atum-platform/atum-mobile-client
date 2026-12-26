@@ -9,7 +9,7 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
     private let room2 = "!room02:chat.atumplatform.com"
 
     override func tearDown() {
-        InitiatorURLProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -25,7 +25,7 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
                 authCounter?.record(forceRefresh: forceRefresh)
                 return forceRefresh ? "bearer-token-refreshed" : "bearer-token-1"
             },
-            protocolClasses: [InitiatorURLProtocol.self],
+            protocolClasses: [StubURLProtocol.self],
             onAuthenticationFailure: onAuthenticationFailure
         )
     }
@@ -34,11 +34,11 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         _ object: Any,
         status: Int = 200,
         headers: [String: String] = [:]
-    ) -> InitiatorStubResponse {
+    ) -> StubURLProtocol.Reply {
         let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         var merged = ["Content-Type": "application/json"]
         for (k, v) in headers { merged[k] = v }
-        return .http(status: status, headers: merged, body: data)
+        return .init(status: status, headers: merged, body: data)
     }
 
     private func validResponseJSON(
@@ -150,7 +150,7 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         let noteResult = await client.startContactAssistant(ownerMxid: bobMXID, introNote: tooLongNote)
         XCTAssertEqual(noteResult, .failed(.invalidOwnerMxid))
 
-        XCTAssertTrue(InitiatorURLProtocol.state.capturedRequests.isEmpty, "Zero network traffic allowed on invalid input")
+        XCTAssertTrue(StubURLProtocol.state.captured.isEmpty, "Zero network traffic allowed on invalid input")
         XCTAssertEqual(authCounter.totalCalls, 0, "Authorization must not run on invalid input")
     }
 
@@ -158,11 +158,11 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
     func testStartContactAssistantBlocksWhenIsCurrentIsFalseBeforeNetwork() async {
         let authCounter = AuthCounter()
         let client = makeClient(authCounter: authCounter)
-        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON()))
+        StubURLProtocol.state.enqueue(jsonStub(validResponseJSON()))
 
         let result = await client.startContactAssistant(ownerMxid: bobMXID, isCurrent: { false })
         XCTAssertEqual(result, .failed(.cancelled))
-        XCTAssertTrue(InitiatorURLProtocol.state.capturedRequests.isEmpty, "isCurrent == false must block before network")
+        XCTAssertTrue(StubURLProtocol.state.captured.isEmpty, "isCurrent == false must block before network")
         XCTAssertEqual(authCounter.totalCalls, 0, "isCurrent == false must block before authorization")
     }
 
@@ -173,7 +173,7 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         let client = makeClient()
 
         // 1) state: "active", sessionId: null, reused: true
-        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(
+        StubURLProtocol.state.enqueue(jsonStub(validResponseJSON(
             room: room1,
             state: "active",
             sessionId: NSNull(),
@@ -193,7 +193,7 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         XCTAssertEqual(active.attribution.kind, "assistant")
 
         // Verify strict request shape and headers (no cookies, no x-atum-principal, no introNote key).
-        let req1 = try XCTUnwrap(InitiatorURLProtocol.state.capturedRequests.first)
+        let req1 = try XCTUnwrap(StubURLProtocol.state.captured.first)
         XCTAssertEqual(req1.httpMethod, "POST")
         XCTAssertEqual(req1.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/public-agents/start")
         XCTAssertNil(req1.url?.query)
@@ -207,7 +207,7 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         XCTAssertEqual(bodyObj["ownerMxid"] as? String, bobMXID)
 
         // 2) state: "preparing", non-null sessionId, reused: false, with trimmed introNote
-        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(
+        StubURLProtocol.state.enqueue(jsonStub(validResponseJSON(
             room: room2,
             state: "preparing",
             sessionId: "sess-12345",
@@ -222,13 +222,13 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         XCTAssertEqual(preparing.sessionId, "sess-12345")
         XCTAssertFalse(preparing.reused)
 
-        let req2 = try XCTUnwrap(InitiatorURLProtocol.state.capturedRequests.last)
+        let req2 = try XCTUnwrap(StubURLProtocol.state.captured.last)
         let bodyObj2 = try XCTUnwrap(JSONSerialization.jsonObject(with: req2.bodyData) as? [String: Any])
         XCTAssertEqual(Set(bodyObj2.keys), ["ownerMxid", "introNote"])
         XCTAssertEqual(bodyObj2["introNote"] as? String, "Hello Bob’s assistant")
 
         // 3) sessionId and reused omitted entirely on the wire
-        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(
+        StubURLProtocol.state.enqueue(jsonStub(validResponseJSON(
             room: room1,
             state: "active",
             sessionId: nil,
@@ -240,7 +240,7 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         }
         XCTAssertNil(minimal.sessionId)
         XCTAssertFalse(minimal.reused)
-        let req3 = try XCTUnwrap(InitiatorURLProtocol.state.capturedRequests.last)
+        let req3 = try XCTUnwrap(StubURLProtocol.state.captured.last)
         let bodyObj3 = try XCTUnwrap(JSONSerialization.jsonObject(with: req3.bodyData) as? [String: Any])
         XCTAssertEqual(Set(bodyObj3.keys), ["ownerMxid"], "Whitespace-only introNote must be omitted")
     }
@@ -253,13 +253,13 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
 
         // Bad room IDs (missing '!', missing ':', whitespace, empty) -> .malformed
         for badRoom in ["room1:chat.atumplatform.com", "!nocolon", "", "!bad room:chat.atumplatform.com"] {
-            InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(room: badRoom)))
+            StubURLProtocol.state.enqueue(jsonStub(validResponseJSON(room: badRoom)))
             let result = await client.startContactAssistant(ownerMxid: bobMXID)
             XCTAssertEqual(result, .failed(.malformed), "Expected .malformed for room=\(badRoom)")
         }
 
         // Non-JSON 200 OK -> .malformed
-        InitiatorURLProtocol.state.enqueue(.http(
+        StubURLProtocol.state.enqueue(.http(
             status: 200,
             headers: ["Content-Type": "text/html"],
             body: Data("<html>ok</html>".utf8)
@@ -268,43 +268,43 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         XCTAssertEqual(htmlResult, .failed(.malformed))
 
         // Invalid state -> .malformed
-        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(state: "paused")))
+        StubURLProtocol.state.enqueue(jsonStub(validResponseJSON(state: "paused")))
         let badStateResult = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(badStateResult, .failed(.malformed))
 
         // Invalid attribution kind / non-human ownerMxid -> .malformed
-        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(kind: "human")))
+        StubURLProtocol.state.enqueue(jsonStub(validResponseJSON(kind: "human")))
         let badKindResult = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(badKindResult, .failed(.malformed))
 
-        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(ownerMxid: "@agent-abc:chat.atumplatform.com")))
+        StubURLProtocol.state.enqueue(jsonStub(validResponseJSON(ownerMxid: "@agent-abc:chat.atumplatform.com")))
         let badOwnerResult = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(badOwnerResult, .failed(.malformed))
 
         // A valid response for a different person must never authorize a room join.
-        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(ownerMxid: carolMXID)))
+        StubURLProtocol.state.enqueue(jsonStub(validResponseJSON(ownerMxid: carolMXID)))
         let wrongContact = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(wrongContact, .failed(.malformed))
 
         // Forbidden credential field inside additive response -> .malformed
         var poisoned = validResponseJSON()
         poisoned["accessToken"] = "secret-leak"
-        InitiatorURLProtocol.state.enqueue(jsonStub(poisoned))
+        StubURLProtocol.state.enqueue(jsonStub(poisoned))
         let poisonedResult = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(poisonedResult, .failed(.malformed))
 
         // 302 redirect -> refused (never followed) -> .malformed
         let redirectTarget = URL(string: "https://evil.example/steal")!
-        InitiatorURLProtocol.state.enqueue(.redirect(to: redirectTarget, status: 302))
+        StubURLProtocol.state.enqueue(.redirect(to: redirectTarget, status: 302))
         let redirectResult = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(redirectResult, .failed(.malformed))
         XCTAssertFalse(
-            InitiatorURLProtocol.state.capturedRequests.contains(where: { $0.url?.host == "evil.example" }),
+            StubURLProtocol.state.captured.contains(where: { $0.url?.host == "evil.example" }),
             "Redirect target must never be contacted"
         )
 
         // Transport/network failure -> .network
-        InitiatorURLProtocol.state.enqueue(.transportError(URLError(.notConnectedToInternet)))
+        StubURLProtocol.state.enqueue(.transportError(URLError(.notConnectedToInternet)))
         let networkResult = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(networkResult, .failed(.network))
     }
@@ -320,8 +320,8 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         }
 
         // Initial 401 -> single refresh -> 200 OK succeeds without terminal failure.
-        InitiatorURLProtocol.state.enqueue(jsonStub(["error": "matrix_401"], status: 401))
-        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON(room: room1, state: "active")))
+        StubURLProtocol.state.enqueue(jsonStub(["error": "matrix_401"], status: 401))
+        StubURLProtocol.state.enqueue(jsonStub(validResponseJSON(room: room1, state: "active")))
         let recovered = await client.startContactAssistant(ownerMxid: bobMXID)
         guard case let .started(response) = recovered else {
             return XCTFail("Expected .started after 401 refresh, got \(recovered)")
@@ -329,13 +329,13 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         XCTAssertEqual(response.room, room1)
         XCTAssertEqual(authFailures, 0)
         XCTAssertEqual(authCounter.refreshCalls, 1)
-        let pair1 = InitiatorURLProtocol.state.capturedRequests.suffix(2)
+        let pair1 = StubURLProtocol.state.captured.suffix(2)
         XCTAssertEqual(pair1.first?.value(forHTTPHeaderField: "Authorization"), "Bearer bearer-token-1")
         XCTAssertEqual(pair1.last?.value(forHTTPHeaderField: "Authorization"), "Bearer bearer-token-refreshed")
 
         // Terminal 401 (both initial and refreshed bearer rejected) -> .unauthorized + observer notified once.
-        InitiatorURLProtocol.state.enqueue(jsonStub(["error": "matrix_401"], status: 401))
-        InitiatorURLProtocol.state.enqueue(jsonStub(["error": "matrix_401"], status: 401))
+        StubURLProtocol.state.enqueue(jsonStub(["error": "matrix_401"], status: 401))
+        StubURLProtocol.state.enqueue(jsonStub(["error": "matrix_401"], status: 401))
         let terminal = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(terminal, .failed(.unauthorized))
         XCTAssertEqual(authFailures, 1)
@@ -347,15 +347,15 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
                 if forceRefresh { stillCurrent = false }
                 return forceRefresh ? "bearer-token-refreshed" : "bearer-token-1"
             },
-            protocolClasses: [InitiatorURLProtocol.self],
+            protocolClasses: [StubURLProtocol.self],
             onAuthenticationFailure: { _ in authFailures += 1 }
         )
-        let countBefore = InitiatorURLProtocol.state.capturedRequests.count
-        InitiatorURLProtocol.state.enqueue(jsonStub(["error": "matrix_401"], status: 401))
-        InitiatorURLProtocol.state.enqueue(jsonStub(validResponseJSON()))
+        let countBefore = StubURLProtocol.state.captured.count
+        StubURLProtocol.state.enqueue(jsonStub(["error": "matrix_401"], status: 401))
+        StubURLProtocol.state.enqueue(jsonStub(validResponseJSON()))
         let gated = await gatedClient.startContactAssistant(ownerMxid: bobMXID, isCurrent: { stillCurrent })
         XCTAssertEqual(gated, .failed(.cancelled))
-        XCTAssertEqual(InitiatorURLProtocol.state.capturedRequests.count, countBefore + 1, "Retry must not fire once isCurrent flips false")
+        XCTAssertEqual(StubURLProtocol.state.captured.count, countBefore + 1, "Retry must not fire once isCurrent flips false")
         XCTAssertEqual(authFailures, 1)
     }
 
@@ -367,28 +367,28 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
 
         // 403 across every refusal reason and plain 403 -> .notAllowed
         for reason in ["friends_only", "blocked", "invite_denied", "not_available", "public_agent_unavailable"] {
-            InitiatorURLProtocol.state.enqueue(jsonStub([
+            StubURLProtocol.state.enqueue(jsonStub([
                 "error": "matrix_403",
                 "details": ["reason": reason],
             ], status: 403))
             let result = await client.startContactAssistant(ownerMxid: bobMXID)
             XCTAssertEqual(result, .failed(.notAllowed), "403 reason=\(reason) must map to .notAllowed")
         }
-        InitiatorURLProtocol.state.enqueue(.http(status: 403, headers: ["Content-Type": "text/plain"], body: Data("Forbidden".utf8)))
+        StubURLProtocol.state.enqueue(.http(status: 403, headers: ["Content-Type": "text/plain"], body: Data("Forbidden".utf8)))
         let plain403 = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(plain403, .failed(.notAllowed))
 
         // 404 -> .noAssistantAvailable
-        InitiatorURLProtocol.state.enqueue(jsonStub(["error": "matrix_404", "details": ["reason": "not_found"]], status: 404))
+        StubURLProtocol.state.enqueue(jsonStub(["error": "matrix_404", "details": ["reason": "not_found"]], status: 404))
         let notFoundJSON = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(notFoundJSON, .failed(.noAssistantAvailable))
 
-        InitiatorURLProtocol.state.enqueue(.http(status: 404, headers: ["Content-Type": "text/plain"], body: Data("Not Found".utf8)))
+        StubURLProtocol.state.enqueue(.http(status: 404, headers: ["Content-Type": "text/plain"], body: Data("Not Found".utf8)))
         let notFoundPlain = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(notFoundPlain, .failed(.noAssistantAvailable))
 
         // 429 with Retry-After (mixed case) and without Retry-After -> .rateLimited
-        InitiatorURLProtocol.state.enqueue(jsonStub(
+        StubURLProtocol.state.enqueue(jsonStub(
             ["error": "matrix_429", "details": ["reason": "rate_limited"]],
             status: 429,
             headers: ["Retry-After": "45"]
@@ -396,7 +396,7 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         let rateLimitedWithHeader = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(rateLimitedWithHeader, .failed(.rateLimited(retryAfterSeconds: 45)))
 
-        InitiatorURLProtocol.state.enqueue(jsonStub(
+        StubURLProtocol.state.enqueue(jsonStub(
             ["error": "matrix_429", "details": ["reason": "rate_limited"]],
             status: 429,
             headers: ["retry-after": "120"]
@@ -404,7 +404,7 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         let rateLimitedLowercase = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(rateLimitedLowercase, .failed(.rateLimited(retryAfterSeconds: 120)))
 
-        InitiatorURLProtocol.state.enqueue(jsonStub(
+        StubURLProtocol.state.enqueue(jsonStub(
             ["error": "matrix_429", "details": ["reason": "rate_limited"]],
             status: 429
         ))
@@ -412,11 +412,11 @@ final class AssistantReachabilityInitiatorTests: XCTestCase {
         XCTAssertEqual(rateLimitedNoHeader, .failed(.rateLimited(retryAfterSeconds: nil)))
 
         // 503 / 5xx -> .unavailable
-        InitiatorURLProtocol.state.enqueue(jsonStub(["error": "matrix_503"], status: 503))
+        StubURLProtocol.state.enqueue(jsonStub(["error": "matrix_503"], status: 503))
         let unavailable503 = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(unavailable503, .failed(.unavailable))
 
-        InitiatorURLProtocol.state.enqueue(.http(status: 502, headers: ["Content-Type": "text/html"], body: Data("Bad Gateway".utf8)))
+        StubURLProtocol.state.enqueue(.http(status: 502, headers: ["Content-Type": "text/html"], body: Data("Bad Gateway".utf8)))
         let unavailable502 = await client.startContactAssistant(ownerMxid: bobMXID)
         XCTAssertEqual(unavailable502, .failed(.unavailable))
 
@@ -584,99 +584,14 @@ private final class AuthCounter {
     }
 }
 
-private enum InitiatorStubResponse {
-    case http(status: Int, headers: [String: String], body: Data)
-    case redirect(to: URL, status: Int)
-    case transportError(Error)
-}
-
-private final class InitiatorURLProtocolState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var queue: [InitiatorStubResponse] = []
-    private var captured: [URLRequest] = []
-
-    var capturedRequests: [URLRequest] {
-        lock.lock()
-        defer { lock.unlock() }
-        return captured
+private extension StubURLProtocol.Reply {
+    static func http(status: Int, headers: [String: String], body: Data) -> Self {
+        .init(status: status, headers: headers, chunks: body.isEmpty ? [] : [body])
     }
-
-    func enqueue(_ stub: InitiatorStubResponse) {
-        lock.lock()
-        queue.append(stub)
-        lock.unlock()
+    static func redirect(to target: URL, status: Int) -> Self {
+        .init(redirect: target, redirectStatus: status, redirectMethod: "GET")
     }
-
-    func recordAndDequeue(_ request: URLRequest) -> InitiatorStubResponse {
-        lock.lock()
-        defer { lock.unlock() }
-        captured.append(request)
-        if queue.isEmpty {
-            return .http(status: 503, headers: ["Content-Type": "application/json"], body: Data("{\"error\":\"matrix_503\"}".utf8))
-        }
-        return queue.removeFirst()
-    }
-
-    func reset() {
-        lock.lock()
-        queue.removeAll()
-        captured.removeAll()
-        lock.unlock()
-    }
-}
-
-private final class InitiatorURLProtocol: URLProtocol {
-    static let state = InitiatorURLProtocolState()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let stub = Self.state.recordAndDequeue(request)
-        switch stub {
-        case let .http(status, headers, body):
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: status,
-                httpVersion: "HTTP/1.1",
-                headerFields: headers
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            if !body.isEmpty {
-                client?.urlProtocol(self, didLoad: body)
-            }
-            client?.urlProtocolDidFinishLoading(self)
-        case let .redirect(target, status):
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: status,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Location": target.absoluteString]
-            )!
-            var redirected = URLRequest(url: target)
-            redirected.httpMethod = "GET"
-            client?.urlProtocol(self, wasRedirectedTo: redirected, redirectResponse: response)
-        case let .transportError(error):
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
-private extension URLRequest {
-    var bodyData: Data {
-        if let httpBody { return httpBody }
-        guard let stream = httpBodyStream else { return Data() }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count <= 0 { break }
-            data.append(buffer, count: count)
-        }
-        return data
+    static func transportError(_ error: any Error) -> Self {
+        .init(error: error)
     }
 }

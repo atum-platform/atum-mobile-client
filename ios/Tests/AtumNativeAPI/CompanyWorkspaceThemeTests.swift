@@ -15,7 +15,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
     private static let companyB = "0b0b0b0b-0000-4000-8000-00000000000b"
 
     override func tearDown() {
-        ThemeURLProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -151,7 +151,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
     func testClientReadsFixedRouteAndRejectsForeignCompanyAndRefusals() async throws {
         let companyID = try NativeID(Self.fixtureCompanyID)
         let derived = try fixtureData("derived")
-        ThemeURLProtocol.state.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(request.url?.path, "/api/matrix/v1/companies/\(Self.fixtureCompanyID)/theme")
             XCTAssertNil(request.url?.query)
@@ -166,24 +166,24 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
 
         // A theme answered for another company is never adopted.
         let foreign = try derivedData(companyID: Self.companyB)
-        ThemeURLProtocol.state.handler = { _ in (200, ["Content-Type": "application/json"], foreign) }
+        StubURLProtocol.state.tupleHandler = { _ in (200, ["Content-Type": "application/json"], foreign) }
         await assertFailsClosed(client, companyID)
 
         for status in [403, 404] {
-            ThemeURLProtocol.state.handler = { _ in (status, ["Content-Type": "text/html"], Data("no".utf8)) }
+            StubURLProtocol.state.tupleHandler = { _ in (status, ["Content-Type": "text/html"], Data("no".utf8)) }
             await assertFailsClosed(client, companyID)
         }
         let refusal = try fixtureData("403")
-        ThemeURLProtocol.state.handler = { _ in (403, ["Content-Type": "application/json"], refusal) }
+        StubURLProtocol.state.tupleHandler = { _ in (403, ["Content-Type": "application/json"], refusal) }
         await assertFailsClosed(client, companyID)
 
         // The gate is honoured before anything is sent.
-        let sent = ThemeURLProtocol.state.requestCount
+        let sent = StubURLProtocol.state.requestCount
         do {
             _ = try await client.companyWorkspaceTheme(companyID: companyID, isCurrent: { false })
             XCTFail("A closed gate must not dispatch")
         } catch {}
-        XCTAssertEqual(ThemeURLProtocol.state.requestCount, sent)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, sent)
     }
 
     @MainActor
@@ -200,7 +200,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
     @MainActor
     private func makeClient() -> NativeDomainClient {
         NativeDomainClient(testAuthorization: { _ in "bearer-token-1" },
-                           protocolClasses: [ThemeURLProtocol.self],
+                           protocolClasses: [StubURLProtocol.self],
                            onAuthenticationFailure: { _ in })
     }
 
@@ -297,7 +297,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
             store.select(companyID: a)
             await read.value
             XCTAssertTrue(read.isCancelled)
-            XCTAssertEqual(ThemeURLProtocol.state.requestCount, 0)
+            XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
             XCTAssertNil(store.activeTokens)
         }
     }
@@ -532,8 +532,8 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         let companyID = try NativeID(Self.fixtureCompanyID)
         let derived = try fixtureData("derived")
         let expectedBody = try fixtureObject("set")
-        let sentBodies = ThemeLockedBox<[Data]>([])
-        ThemeURLProtocol.state.handler = { request in
+        let sentBodies = TestLockedBox<[Data]>([])
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.httpMethod, "PUT")
             XCTAssertEqual(request.url?.path, "/api/matrix/v1/companies/\(Self.fixtureCompanyID)/theme")
             XCTAssertNil(request.url?.query)
@@ -552,7 +552,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
 
         // Reset: the `off` fixture is `2 → 2 + 1`.
         let off = try fixtureData("off")
-        ThemeURLProtocol.state.handler = { _ in (200, ["Content-Type": "application/json"], off) }
+        StubURLProtocol.state.tupleHandler = { _ in (200, ["Content-Type": "application/json"], off) }
         let reset = try CompanyWorkspaceThemeWriteRequest(requestId: "theme-reset-1", expectedAvatarRevision: 2,
                                                           expectedThemeRevision: 1, action: .reset)
         let saved = try await client.updateCompanyWorkspaceTheme(companyID: companyID, request: reset,
@@ -566,7 +566,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         let client = makeClient()
         let request = try setRequest()
         func answer(_ status: Int, _ body: Data, type: String = "application/json") {
-            ThemeURLProtocol.state.handler = { _ in (status, ["Content-Type": type], body) }
+            StubURLProtocol.state.tupleHandler = { _ in (status, ["Content-Type": type], body) }
         }
 
         answer(409, try fixtureData("409"))
@@ -611,25 +611,25 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         }
 
         // The gate is honoured before anything is sent.
-        let sent = ThemeURLProtocol.state.requestCount
+        let sent = StubURLProtocol.state.requestCount
         do {
             _ = try await client.updateCompanyWorkspaceTheme(companyID: companyID, request: request,
                                                              isCurrent: { false })
             XCTFail("A closed gate must not dispatch")
         } catch {}
-        XCTAssertEqual(ThemeURLProtocol.state.requestCount, sent)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, sent)
     }
 
     @MainActor
     func testClientRefreshesTheBearerOnceThenReportsTerminalRejection() async throws {
         let companyID = try NativeID(Self.fixtureCompanyID)
         let derived = try fixtureData("derived")
-        let rejected = ThemeLockedBox<Int>(0)
+        let rejected = TestLockedBox<Int>(0)
         let client = NativeDomainClient(testAuthorization: { refresh in refresh ? "bearer-token-2" : "bearer-token-1" },
-                                        protocolClasses: [ThemeURLProtocol.self],
+                                        protocolClasses: [StubURLProtocol.self],
                                         onAuthenticationFailure: { _ in rejected.mutate { $0 += 1 } })
-        let bodies = ThemeLockedBox<[Data]>([])
-        ThemeURLProtocol.state.handler = { request in
+        let bodies = TestLockedBox<[Data]>([])
+        StubURLProtocol.state.tupleHandler = { request in
             bodies.mutate { $0.append(Self.body(request) ?? Data()) }
             return request.value(forHTTPHeaderField: "Authorization") == "Bearer bearer-token-2"
                 ? (200, ["Content-Type": "application/json"], derived)
@@ -642,7 +642,7 @@ final class CompanyWorkspaceThemeTests: XCTestCase {
         XCTAssertEqual(bodies.value[0], bodies.value[1], "the one replay carries the same request id")
         XCTAssertEqual(rejected.value, 0)
 
-        ThemeURLProtocol.state.handler = { _ in (401, ["Content-Type": "text/plain"], Data()) }
+        StubURLProtocol.state.tupleHandler = { _ in (401, ["Content-Type": "text/plain"], Data()) }
         do {
             _ = try await client.updateCompanyWorkspaceTheme(companyID: companyID, request: setRequest(),
                                                              isCurrent: { true })
@@ -1194,65 +1194,5 @@ private final class DeferredThemeAPI: CompanyWorkspaceThemeAPI {
         let continuation = try XCTUnwrap(pending[slot].continuation)
         pending[slot].continuation = nil
         continuation.resume(with: outcome)
-    }
-}
-
-private final class ThemeURLProtocolState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _handler: ((URLRequest) -> (Int, [String: String], Data))?
-    private var _requestCount = 0
-
-    var handler: ((URLRequest) -> (Int, [String: String], Data))? {
-        get { lock.withLock { _handler } }
-        set { lock.withLock { _handler = newValue } }
-    }
-
-    var requestCount: Int { lock.withLock { _requestCount } }
-
-    func handle(_ request: URLRequest) -> (Int, [String: String], Data) {
-        let handler = lock.withLock { () -> ((URLRequest) -> (Int, [String: String], Data))? in
-            _requestCount += 1
-            return _handler
-        }
-        return handler?(request) ?? (500, [:], Data())
-    }
-
-    func reset() {
-        lock.withLock {
-            _handler = nil
-            _requestCount = 0
-        }
-    }
-}
-
-private final class ThemeURLProtocol: URLProtocol {
-    static let state = ThemeURLProtocolState()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let (status, headers, body) = Self.state.handle(request)
-        let url = request.url ?? URL(string: "https://api.atumplatform.com")!
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-}
-
-/// What the URL protocol saw, read back on the test's actor.
-private final class ThemeLockedBox<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _value: Value
-
-    init(_ value: Value) { _value = value }
-
-    var value: Value { lock.withLock { _value } }
-
-    func mutate(_ change: (inout Value) -> Void) {
-        lock.withLock { change(&_value) }
     }
 }

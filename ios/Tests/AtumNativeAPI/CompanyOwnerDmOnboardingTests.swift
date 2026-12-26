@@ -10,8 +10,13 @@ final class CompanyOwnerDmOnboardingTests: XCTestCase {
     private static let dmRoomID = "!cos-dm-owner:atum.example"
     private static let botUserID = "@evelyn_bot:atum.example"
 
+    private func enqueueStub(status: Int, body: Data) {
+        let headers = body.isEmpty ? [:] : ["Content-Type": body.first == 60 ? "text/html" : "application/json"]
+        StubURLProtocol.state.enqueue(.raw(body, status: status, headers: headers), defaultReply: .raw(Data(), status: 500))
+    }
+
     override func tearDown() {
-        OnboardingStubURLProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -108,7 +113,7 @@ final class CompanyOwnerDmOnboardingTests: XCTestCase {
                 if forceRefresh, index + 1 < tokens.count { index += 1 }
                 return tokens[index]
             },
-            protocolClasses: [OnboardingStubURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
     }
 
@@ -276,10 +281,10 @@ final class CompanyOwnerDmOnboardingTests: XCTestCase {
 
         // GET 200
         let getBody = try statusJSON(convergenceState: "preparing", roomId: NSNull(), agentUserId: NSNull())
-        OnboardingStubURLProtocol.state.enqueue(status: 200, body: getBody)
+        enqueueStub(status: 200, body: getBody)
         let status = try await client.companyOnboardingStatus(companyID: company)
         XCTAssertEqual(status?.convergenceState, .preparing)
-        let getReq = try XCTUnwrap(OnboardingStubURLProtocol.state.recordedRequests.last)
+        let getReq = try XCTUnwrap(StubURLProtocol.state.requests.last)
         XCTAssertEqual(getReq.httpMethod, "GET")
         XCTAssertEqual(getReq.url?.path, "/api/matrix/v1/companies/\(Self.companyID)/onboarding")
         XCTAssertNil(getReq.url?.query)
@@ -287,15 +292,15 @@ final class CompanyOwnerDmOnboardingTests: XCTestCase {
         XCTAssertEqual(getReq.value(forHTTPHeaderField: "Authorization"), "Bearer tok-1")
 
         // GET 404 & 503 -> nil fallback
-        OnboardingStubURLProtocol.state.enqueue(status: 404, body: Data("<html>Not found</html>".utf8))
+        enqueueStub(status: 404, body: Data("<html>Not found</html>".utf8))
         let notFoundStatus = try await client.companyOnboardingStatus(companyID: company)
         XCTAssertNil(notFoundStatus)
-        OnboardingStubURLProtocol.state.enqueue(status: 503, body: Data())
+        enqueueStub(status: 503, body: Data())
         let unavailableStatus = try await client.companyOnboardingStatus(companyID: company)
         XCTAssertNil(unavailableStatus)
 
         // GET mismatched companyId -> CompanyAPIError.invalid
-        OnboardingStubURLProtocol.state.enqueue(status: 200, body: try statusJSON(companyId: Self.otherCompanyID))
+        enqueueStub(status: 200, body: try statusJSON(companyId: Self.otherCompanyID))
         do {
             _ = try await client.companyOnboardingStatus(companyID: company)
             XCTFail("Expected companyId mismatch to throw")
@@ -305,14 +310,14 @@ final class CompanyOwnerDmOnboardingTests: XCTestCase {
 
         // POST retry 200 -> exact closed JSON body
         let postBody = try statusJSON(convergenceState: "ready", roomId: Self.dmRoomID, agentUserId: Self.botUserID)
-        OnboardingStubURLProtocol.state.enqueue(status: 200, body: postBody)
+        enqueueStub(status: 200, body: postBody)
         let retried = try await client.retryCompanyOnboarding(companyID: company, requestID: reqID)
         XCTAssertEqual(retried?.convergenceState, .ready)
         XCTAssertEqual(retried?.roomId, Self.dmRoomID)
-        let postReq = try XCTUnwrap(OnboardingStubURLProtocol.state.recordedRequests.last)
+        let postReq = try XCTUnwrap(StubURLProtocol.state.requests.last)
         XCTAssertEqual(postReq.httpMethod, "POST")
         XCTAssertEqual(postReq.url?.path, "/api/matrix/v1/companies/\(Self.companyID)/onboarding")
-        let sentBody = try XCTUnwrap(OnboardingStubURLProtocol.state.recordedBodies.last)
+        let sentBody = try XCTUnwrap(StubURLProtocol.state.requestBodies.compactMap { $0 }.last)
         let sentObject = try XCTUnwrap(JSONSerialization.jsonObject(with: sentBody) as? [String: Any])
         XCTAssertEqual(Set(sentObject.keys), ["schemaVersion", "requestId", "action"])
         XCTAssertEqual(sentObject["schemaVersion"] as? Int, 1)
@@ -320,7 +325,7 @@ final class CompanyOwnerDmOnboardingTests: XCTestCase {
         XCTAssertEqual(sentObject["action"] as? String, "retry")
 
         // POST 503 -> nil fallback
-        OnboardingStubURLProtocol.state.enqueue(status: 503, body: Data("{\"error\":\"unavailable\"}".utf8))
+        enqueueStub(status: 503, body: Data("{\"error\":\"unavailable\"}".utf8))
         let retryUnavailable = try await client.retryCompanyOnboarding(companyID: company, requestID: reqID)
         XCTAssertNil(retryUnavailable)
     }
@@ -560,61 +565,4 @@ private final class FakeOnboardingAPI: CompanyOnboardingAPI {
         let next = retryResults.removeFirst()
         return try next.get()
     }
-}
-
-private final class OnboardingStubURLProtocol: URLProtocol {
-    final class State: @unchecked Sendable {
-        private let lock = NSLock()
-        private var responses = [(status: Int, body: Data)]()
-        private(set) var recordedRequests = [URLRequest]()
-        private(set) var recordedBodies = [Data]()
-
-        func reset() {
-            lock.lock(); defer { lock.unlock() }
-            responses.removeAll()
-            recordedRequests.removeAll()
-            recordedBodies.removeAll()
-        }
-
-        func enqueue(status: Int, body: Data) {
-            lock.lock(); defer { lock.unlock() }
-            responses.append((status, body))
-        }
-
-        func next(for request: URLRequest, body: Data?) -> (status: Int, body: Data) {
-            lock.lock(); defer { lock.unlock() }
-            recordedRequests.append(request)
-            if let body { recordedBodies.append(body) }
-            return responses.isEmpty ? (500, Data()) : responses.removeFirst()
-        }
-    }
-
-    static let state = State()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let body: Data? = request.httpBody ?? request.httpBodyStream.map { stream in
-            stream.open()
-            defer { stream.close() }
-            var data = Data()
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while stream.hasBytesAvailable {
-                let read = stream.read(&buffer, maxLength: buffer.count)
-                if read > 0 { data.append(buffer, count: read) } else { break }
-            }
-            return data
-        }
-        let next = Self.state.next(for: request, body: body)
-        let response = HTTPURLResponse(
-            url: request.url!, statusCode: next.status, httpVersion: "HTTP/1.1",
-            headerFields: next.body.isEmpty ? [:] : ["Content-Type": next.body.first == 60 ? "text/html" : "application/json"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: next.body)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }

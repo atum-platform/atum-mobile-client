@@ -4,60 +4,6 @@ import XCTest
 
 // MARK: - Deterministic URLProtocol Stub
 
-private final class WorkMobileSyncStubURLProtocol: URLProtocol {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
-
-    static func install(_ newHandler: @escaping @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)) {
-        lock.withLock { handler = newHandler }
-    }
-
-    static func clear() {
-        lock.withLock { handler = nil }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let current = Self.lock.withLock { Self.handler }
-        guard let current else {
-            client?.urlProtocol(self, didFailWithError: URLError(.unknown))
-            return
-        }
-        var requestCopy = request
-        if requestCopy.httpBody == nil, let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var data = Data()
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            while stream.hasBytesAvailable {
-                let count = stream.read(&buffer, maxLength: buffer.count)
-                if count > 0 { data.append(buffer, count: count) } else { break }
-            }
-            requestCopy.httpBody = data
-        }
-        do {
-            let (response, data) = try current(requestCopy)
-            if (300..<400).contains(response.statusCode),
-               let location = response.value(forHTTPHeaderField: "Location"),
-               let redirectURL = URL(string: location, relativeTo: requestCopy.url)?.absoluteURL {
-                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: redirectURL), redirectResponse: response)
-                return
-            }
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            if !data.isEmpty {
-                client?.urlProtocol(self, didLoad: data)
-            }
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
 // MARK: - Scripted Test Doubles for Store Tests
 
 private final class ScriptedMobileSyncPlatform: WorkMobileSyncPlatformAPI, @unchecked Sendable {
@@ -137,7 +83,7 @@ private final class ScriptedMobileSyncTunnel: WorkMobileSyncTunnelAPI, @unchecke
 @available(macOS 14.0, *)
 final class WorkMobileSyncTests: XCTestCase {
     override func tearDown() {
-        WorkMobileSyncStubURLProtocol.clear()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -294,10 +240,10 @@ final class WorkMobileSyncTests: XCTestCase {
     func testPlatformHostsAndAssertionRequestsAndErrorCodeMapping() async throws {
         let client = NativeDomainClient(
             testAuthorization: { forceRefresh in forceRefresh ? "refreshed-token" : "initial-token" },
-            protocolClasses: [WorkMobileSyncStubURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
 
-        WorkMobileSyncStubURLProtocol.install { request in
+        StubURLProtocol.state.install { request in
             XCTAssertEqual(request.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/work/mobile-sync/hosts")
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer initial-token")
@@ -318,7 +264,7 @@ final class WorkMobileSyncTests: XCTestCase {
         XCTAssertEqual(hostsResponse.revision, "rev-abc")
         XCTAssertEqual(hostsResponse.hosts.count, 1)
 
-        WorkMobileSyncStubURLProtocol.install { request in
+        StubURLProtocol.state.install { request in
             XCTAssertEqual(request.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/work/mobile-sync/assertion")
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer initial-token")
@@ -354,7 +300,7 @@ final class WorkMobileSyncTests: XCTestCase {
             (503, "signer_unavailable", .signerUnavailable),
         ]
         for (status, code, expected) in errorCases {
-            WorkMobileSyncStubURLProtocol.install { request in
+            StubURLProtocol.state.install { request in
                 let response = HTTPURLResponse(
                     url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
                     headerFields: ["Content-Type": "application/json"]
@@ -374,10 +320,10 @@ final class WorkMobileSyncTests: XCTestCase {
 
     @MainActor
     func testDirectTunnelExchangeAndBrowserSessionCookieExtractionAndRedirectRefusal() async throws {
-        let tunnelClient = WorkMobileSyncClient(protocolClasses: [WorkMobileSyncStubURLProtocol.self])
+        let tunnelClient = WorkMobileSyncClient(protocolClasses: [StubURLProtocol.self])
         let origin = try WorkMobileSyncEndpointValidator.validatedOriginURL(from: "https://mac-air.atumplatform.com")
 
-        WorkMobileSyncStubURLProtocol.install { request in
+        StubURLProtocol.state.install { request in
             XCTAssertEqual(request.url?.absoluteString, "https://mac-air.atumplatform.com/api/atum/desktop-peer/exchange")
             XCTAssertEqual(request.httpMethod, "POST")
             let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
@@ -396,7 +342,7 @@ final class WorkMobileSyncTests: XCTestCase {
 
         // Browser session returning 204 with Set-Cookie must extract cookie without leaking to shared storage.
         let sharedCountBefore = HTTPCookieStorage.shared.cookies(for: origin)?.count ?? 0
-        WorkMobileSyncStubURLProtocol.install { request in
+        StubURLProtocol.state.install { request in
             XCTAssertEqual(request.url?.absoluteString, "https://mac-air.atumplatform.com/api/auth/browser-session")
             XCTAssertEqual(request.httpMethod, "POST")
             let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
@@ -421,7 +367,7 @@ final class WorkMobileSyncTests: XCTestCase {
         XCTAssertEqual(HTTPCookieStorage.shared.cookies(for: origin)?.count ?? 0, sharedCountBefore)
 
         // Redirect must be strictly refused.
-        WorkMobileSyncStubURLProtocol.install { request in
+        StubURLProtocol.state.install { request in
             let response = HTTPURLResponse(
                 url: request.url!, statusCode: 302, httpVersion: "HTTP/1.1",
                 headerFields: ["Location": "https://evil.example.com/steal"]
@@ -834,7 +780,7 @@ final class WorkMobileSyncTests: XCTestCase {
 
     @MainActor
     func testAnOutdatedMacAndARefusalAreReadFromTheMacsOwnAnswer() async throws {
-        let client = WorkMobileSyncClient(protocolClasses: [WorkMobileSyncStubURLProtocol.self])
+        let client = WorkMobileSyncClient(protocolClasses: [StubURLProtocol.self])
         let origin = try WorkMobileSyncEndpointValidator.validatedOriginURL(from: "https://mac-a.atumplatform.com")
         let cases: [(Int, String, WorkMobileSyncError)] = [
             (404, "", .peerUpdateRequired), (405, "", .peerUpdateRequired), (426, "", .peerUpdateRequired),
@@ -844,7 +790,7 @@ final class WorkMobileSyncTests: XCTestCase {
             (503, #"{"error":"binding_revoked"}"#, .server(.unavailable)),
         ]
         for (status, body, expected) in cases {
-            WorkMobileSyncStubURLProtocol.install { request in
+            StubURLProtocol.state.install { request in
                 (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
                                  headerFields: ["Content-Type": "application/json"])!, Data(body.utf8))
             }
@@ -858,8 +804,8 @@ final class WorkMobileSyncTests: XCTestCase {
     @MainActor
     func testARouteThatIsMissingIsNotARemovedMac() async {
         let client = NativeDomainClient(testAuthorization: { _ in "native-token" },
-                                        protocolClasses: [WorkMobileSyncStubURLProtocol.self])
-        WorkMobileSyncStubURLProtocol.install { request in
+                                        protocolClasses: [StubURLProtocol.self])
+        StubURLProtocol.state.install { request in
             XCTAssertNil(request.value(forHTTPHeaderField: "x-atum-caller-kind"))
             XCTAssertFalse(String(decoding: request.httpBody ?? Data(), as: UTF8.self).contains("callerKind"),
                            "the phone never declares its own kind")

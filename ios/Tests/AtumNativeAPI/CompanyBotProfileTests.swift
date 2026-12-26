@@ -11,7 +11,7 @@ final class CompanyBotProfileTests: XCTestCase {
     private static let sampleAgentPrincipal = "22222222-2222-4222-8222-222222222222"
 
     override func tearDown() {
-        CompanyBotProfileURLProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -48,7 +48,7 @@ final class CompanyBotProfileTests: XCTestCase {
                 }
                 return tokens[index]
             },
-            protocolClasses: [CompanyBotProfileURLProtocol.self],
+            protocolClasses: [StubURLProtocol.self],
             onAuthenticationFailure: onAuthFailure
         )
     }
@@ -272,7 +272,7 @@ final class CompanyBotProfileTests: XCTestCase {
         let handleAssignedData = try packData("fixtures/handle-write-assigned.response.json")
         let handleCheckData = try packData("fixtures/handle-check.response.json")
 
-        CompanyBotProfileURLProtocol.state.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             let url = try XCTUnwrap(request.url)
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer bearer-token-1")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json")
@@ -323,12 +323,12 @@ final class CompanyBotProfileTests: XCTestCase {
         let checkRes = try await client.checkCompanyBotHandle(companyID: companyID, handle: "@evelyn_bot")
         XCTAssertTrue(checkRes.available)
         XCTAssertEqual(checkRes.handle, "evelyn_bot")
-        XCTAssertEqual(CompanyBotProfileURLProtocol.state.requestCount, 4)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 4)
     }
 
     @MainActor
     func testPathTraversalAndInjectionRejectedBeforeTransport() async throws {
-        CompanyBotProfileURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.tupleHandler = { _ in
             XCTFail("Transport MUST NOT be invoked for invalid companyId")
             return (500, [:], Data())
         }
@@ -350,7 +350,7 @@ final class CompanyBotProfileTests: XCTestCase {
                 XCTAssertEqual(error, .invalidRequest)
             }
         }
-        XCTAssertEqual(CompanyBotProfileURLProtocol.state.requestCount, 0)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
     }
 
     @MainActor
@@ -359,7 +359,7 @@ final class CompanyBotProfileTests: XCTestCase {
         let client = makeClient()
 
         // 404 bare HTML from older Shell -> `.disabled`
-        CompanyBotProfileURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.tupleHandler = { _ in
             (404, ["Content-Type": "text/html"], Data("<html>Not Found</html>".utf8))
         }
         do {
@@ -371,7 +371,7 @@ final class CompanyBotProfileTests: XCTestCase {
 
         // 403 denied -> `.forbidden`
         let deniedJSON = Data(#"{"schemaVersion":1,"error":{"code":"denied"}}"#.utf8)
-        CompanyBotProfileURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.tupleHandler = { _ in
             (403, ["Content-Type": "application/json"], deniedJSON)
         }
         do {
@@ -381,7 +381,7 @@ final class CompanyBotProfileTests: XCTestCase {
             XCTAssertEqual(error, .forbidden)
         }
 
-        CompanyBotProfileURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.tupleHandler = { _ in
             (403, ["Content-Type": "text/html"], Data("Denied".utf8))
         }
         do {
@@ -393,7 +393,7 @@ final class CompanyBotProfileTests: XCTestCase {
 
         // 429 rename_too_soon -> `.renameTooSoon(retryAfterSeconds: 2592000)`
         let renameTooSoonData = try packData("fixtures/error-rename-too-soon.response.json")
-        CompanyBotProfileURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.tupleHandler = { _ in
             (429, ["Content-Type": "application/json", "Retry-After": "2592000"], renameTooSoonData)
         }
         let handleReq = try CompanyBotHandleWriteRequest(requestId: NativeID(Self.sampleRequestID), handle: "@evelyn_bot")
@@ -406,7 +406,7 @@ final class CompanyBotProfileTests: XCTestCase {
 
         // Buggy server leaking definition on member view -> `.invalidResponse`
         let memberLeakData = try packData("fixtures/profile-view-member-leaks-definition.reject.json")
-        CompanyBotProfileURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.tupleHandler = { _ in
             (200, ["Content-Type": "application/json"], memberLeakData)
         }
         do {
@@ -424,7 +424,7 @@ final class CompanyBotProfileTests: XCTestCase {
 
         // 1. 401 refresh -> succeeds on retry with refreshed token.
         var attempts = 0
-        CompanyBotProfileURLProtocol.state.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             attempts += 1
             if attempts == 1 {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer stale-token")
@@ -439,8 +439,8 @@ final class CompanyBotProfileTests: XCTestCase {
         XCTAssertEqual(attempts, 2)
 
         // 2. Dispatch gate returning false blocks transport completely.
-        CompanyBotProfileURLProtocol.state.reset()
-        CompanyBotProfileURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.reset()
+        StubURLProtocol.state.tupleHandler = { _ in
             XCTFail("Dispatch gate should prevent transport")
             return (200, ["Content-Type": "application/json"], memberData)
         }
@@ -448,12 +448,12 @@ final class CompanyBotProfileTests: XCTestCase {
             _ = try await client.companyBotProfile(companyID: companyID, isCurrent: { false })
             XCTFail("Expected NativeDispatchBlocked")
         } catch is NativeDispatchBlocked {
-            XCTAssertEqual(CompanyBotProfileURLProtocol.state.requestCount, 0)
+            XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
         }
 
         // 3. Redirect is refused.
-        CompanyBotProfileURLProtocol.state.reset()
-        CompanyBotProfileURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.reset()
+        StubURLProtocol.state.tupleHandler = { _ in
             (302, ["Location": "https://evil.example/steal"], Data())
         }
         do {
@@ -959,66 +959,4 @@ private final class FakeCompanyBotProfileAPI: CompanyBotProfileAPI {
         guard let onHandleCheck else { throw CompanyBotProfileWireError.unavailable }
         return try await onHandleCheck(companyID, handle)
     }
-}
-
-private final class CompanyBotProfileURLProtocolState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _handler: ((URLRequest) throws -> (Int, [String: String], Data))?
-    private var _requestCount = 0
-
-    var handler: ((URLRequest) throws -> (Int, [String: String], Data))? {
-        get { lock.withLock { _handler } }
-        set { lock.withLock { _handler = newValue } }
-    }
-
-    var requestCount: Int {
-        lock.withLock { _requestCount }
-    }
-
-    func recordAndHandle(_ request: URLRequest) throws -> (Int, [String: String], Data) {
-        let activeHandler: ((URLRequest) throws -> (Int, [String: String], Data))? = lock.withLock {
-            _requestCount += 1
-            return _handler
-        }
-        guard let activeHandler else {
-            return (500, ["Content-Type": "application/json"], Data())
-        }
-        return try activeHandler(request)
-    }
-
-    func reset() {
-        lock.withLock {
-            _handler = nil
-            _requestCount = 0
-        }
-    }
-}
-
-private final class CompanyBotProfileURLProtocol: URLProtocol {
-    static let state = CompanyBotProfileURLProtocolState()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        do {
-            let (status, headers, body) = try Self.state.recordAndHandle(request)
-            let url = request.url ?? URL(string: "https://api.atumplatform.com")!
-            if (300..<400).contains(status), let location = headers["Location"], let target = URL(string: location) {
-                let redirectResponse = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: redirectResponse)
-                return
-            }
-            let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            if !body.isEmpty {
-                client?.urlProtocol(self, didLoad: body)
-            }
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
 }
