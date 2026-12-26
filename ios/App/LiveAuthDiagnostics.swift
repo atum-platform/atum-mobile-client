@@ -275,8 +275,6 @@ enum LiveFlowLog {
         case resumeKeys = "resume_keys"
         case recoveryJournal = "recovery_journal"
         case blockedRetry = "blocked_retry"
-        /// Foreground renewal of the 300 s Matrix access token.
-        case keepAlive = "keep_alive"
         /// W4 E3: a session or custody failure that kept the app and its
         /// chats on screen instead of a lock screen.
         case continuity

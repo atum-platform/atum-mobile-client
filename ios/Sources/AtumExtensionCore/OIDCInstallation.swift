@@ -10,7 +10,7 @@ public struct OIDCInstallation: Sendable, Equatable {
 @MainActor public final class OIDCInstallationMarker {
     private let directory: URL
     private let validatesPlatformProtection: Bool
-    private var file: URL { directory.appendingPathComponent("installation-v1.json") }
+    private nonisolated var file: URL { directory.appendingPathComponent("installation-v1.json") }
     public convenience init() {
         self.init(directory: URL.applicationSupportDirectory.appendingPathComponent("AtumIdentity", isDirectory: true))
     }
@@ -31,7 +31,9 @@ public struct OIDCInstallation: Sendable, Equatable {
     }
     #endif
 
-    public func load() throws -> OIDCInstallation? {
+    /// Copy-only lookup for synchronous SDK reloads. All marker writes
+    /// remain isolated to the main actor.
+    public nonisolated func load() throws -> OIDCInstallation? {
         do {
             guard FileManager.default.fileExists(atPath: file.path) else { return nil }
             let attributes = try FileManager.default.attributesOfItem(atPath: file.path)

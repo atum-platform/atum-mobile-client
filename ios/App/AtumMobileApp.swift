@@ -186,7 +186,7 @@ private struct LiveScenePhaseReader: View {
 }
 
 /// The app's scene phase for objects no view owns (revamp plan §2.8): one
-/// `SessionLifecycle` per Matrix runtime, replaced on every token renewal.
+/// `SessionLifecycle` per Matrix runtime, retained across token rotations.
 /// `LiveScenePhaseReader` delivers every change; an observer that attaches
 /// later is told the latest phase at once.
 @MainActor

@@ -128,7 +128,7 @@ public struct AgentsRead: Sendable {
                 onAuthenticationFailure: @escaping AuthenticationFailureObserver = { _ in }) {
         storedAuthorization = {
             guard isCurrent() else { return nil }
-            if let authority { return try? authority.stored(minimumValidity: Self.pollBearerMargin) }
+            if let authority { return try? authority.stored(minimumValidity: Self.pollBearerMargin, combinedOnly: true) }
             guard let ticket = try? combinedStore.resume(marker: marker), ticket.usesCombinedGrant,
                   ticket.session.expiresAt > Date().addingTimeInterval(Self.pollBearerMargin) else { return nil }
             return ticket.session.accessToken

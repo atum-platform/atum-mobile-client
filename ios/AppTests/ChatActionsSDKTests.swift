@@ -79,6 +79,47 @@ final class ChatActionsSDKTests: XCTestCase {
         await lifecycle.stop()
     }
 
+    func testRefreshRecoveryWakesSendOnlyFailureWithConsentAndRestartsStoppedSync() async throws {
+        for allowed in [false, true] {
+            let phases = LiveScenePhaseRelay()
+            phases.deliver(.active)
+            let client = LifecycleFixtureClient(noHandle: .init())
+            let service = LifecycleFixtureService(noHandle: .init())
+            let lifecycle = SessionLifecycle(client: client, syncService: service, scenePhases: phases,
+                sessionIsCurrent: { true }, refreshDomainReads: {}, transportChanged: { _ in },
+                sendQueueWakeScope: { _ in allowed ? .all : .rooms([]) })
+            let initial = expectation(description: "Foreground admission")
+            client.onWake = { initial.fulfill() }
+            lifecycle.start()
+            await fulfillment(of: [initial], timeout: 2)
+            await lifecycle.waitForScheduledSDKActions()
+            service.observer?.onUpdate(state: .running)
+            let starts = service.starts
+            let recovery = expectation(description: "One consent-checked wake")
+            client.onWake = { recovery.fulfill() }
+            if allowed { lifecycle.refreshSettled(recovered: true) }
+            client.listener?.onError(roomId: "!room:example.org", error: .Generic(msg: "transient", details: nil))
+            if !allowed { lifecycle.refreshSettled(recovered: false) }
+            await fulfillment(of: [recovery], timeout: 3)
+            XCTAssertEqual(service.starts, starts)
+            XCTAssertEqual(client.wakes, [allowed, allowed])
+            let restart = expectation(description: "Same sync service restarts after verified recovery")
+            service.onStart = { restart.fulfill() }
+            service.observer?.onUpdate(state: .error)
+            await Task.yield()
+            lifecycle.refreshSettled(recovered: true)
+            await fulfillment(of: [restart], timeout: 3)
+            XCTAssertEqual(service.starts, starts + 1)
+            client.onWake = nil
+            service.onStart = nil
+            await lifecycle.stop()
+            client.listener?.onError(roomId: "!room:example.org", error: .Generic(msg: "late", details: nil))
+            lifecycle.refreshSettled(recovered: true)
+            await lifecycle.waitForScheduledSDKActions()
+            XCTAssertEqual(client.wakes.count, 2)
+        }
+    }
+
     func testRetiredForegroundTripNeverStartsSync() async {
         let phases = LiveScenePhaseRelay()
         let client = LifecycleFixtureClient(noHandle: .init())
@@ -469,7 +510,11 @@ private final class LifecycleFixtureService: SyncService, @unchecked Sendable {
     @MainActor private(set) var starts = 0
     @MainActor private(set) var stops = 0
     @MainActor var onStart: (() -> Void)?
-    override func state(listener: SyncServiceStateObserver) -> TaskHandle { LifecycleFixtureHandle(noHandle: .init()) }
+    private(set) var observer: SyncServiceStateObserver?
+    override func state(listener: SyncServiceStateObserver) -> TaskHandle {
+        observer = listener
+        return LifecycleFixtureHandle(noHandle: .init())
+    }
     override func start() async {
         await MainActor.run {
             starts += 1
@@ -484,8 +529,10 @@ private final class LifecycleFixtureClient: Client, @unchecked Sendable {
     @MainActor var onWake: (() -> Void)?
 
     override func rooms() -> [Room] { [] }
+    private(set) var listener: SendQueueRoomErrorListener?
     override func subscribeToSendQueueStatus(listener: SendQueueRoomErrorListener) -> TaskHandle {
-        LifecycleFixtureHandle(noHandle: .init())
+        self.listener = listener
+        return LifecycleFixtureHandle(noHandle: .init())
     }
     override func subscribeToSendQueueUpdates(listener: SendQueueRoomUpdateListener) async throws -> TaskHandle {
         LifecycleFixtureHandle(noHandle: .init())

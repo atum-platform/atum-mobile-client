@@ -1,3 +1,4 @@
+import AtumExtensionCore
 import AtumNativeAPI
 import AtumVoiceNote
 import CryptoKit
@@ -276,17 +277,18 @@ enum CaptureReconcile {
 }
 
 extension LiveMatrixSession {
-    func captureHistory(roomID: String, from: String?, limit: Int = 50) async throws -> CaptureReconcile.Page {
+    func captureHistory(roomID: String, from: String?, limit: Int = 50,
+                        isCurrent: NativeDispatchGate = { true }) async throws -> CaptureReconcile.Page {
         var query = [URLQueryItem(name: "dir", value: "b"), URLQueryItem(name: "limit", value: String(limit))]
         if let from { query.append(URLQueryItem(name: "from", value: from)) }
         let response = try await homeserverRequest(path: captureRoomPath(roomID) + "/messages",
-                                                    queryItems: query, timeout: 10)
+                                                    queryItems: query, timeout: 10, isCurrent: isCurrent)
         guard response.status == 200 else { throw CaptureRoomFailure.unavailable }
         return try JSONDecoder().decode(CaptureReconcile.Page.self, from: response.body)
     }
 
     func captureReconcile(roomID: String, sender: String, match: CaptureReconcile.Match,
-                          boundary: String?, isCurrent: @MainActor () -> Bool = { true }) async throws -> CaptureReconcile.Result {
+                          boundary: String?, isCurrent: NativeDispatchGate = { true }) async throws -> CaptureReconcile.Result {
         func checkScope() throws {
             try Task.checkCancellation()
             guard isCurrent() else { throw CaptureRoomFailure.unavailable }
@@ -296,7 +298,7 @@ extension LiveMatrixSession {
         return try await CaptureReconcile.scan(sender: sender, match: match, boundary: boundary,
                                                read: { token in
             try checkScope()
-            let page = try await self.captureHistory(roomID: roomID, from: token)
+            let page = try await self.captureHistory(roomID: roomID, from: token, isCurrent: isCurrent)
             try checkScope()
             return page
         }, decrypt: { id in

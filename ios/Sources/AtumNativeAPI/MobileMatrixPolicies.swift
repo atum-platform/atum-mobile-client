@@ -1,23 +1,5 @@
 import Foundation
 
-/// Small, platform-neutral policies shared by the live iOS adapter and its
-/// host tests. These values are behavior contracts, not Matrix credentials or
-/// SDK state.
-public enum MobileMatrixVerificationPolicy {
-    /// Each human-controlled leg may wait this long. The access grant must
-    /// outlive both legs plus a small transport/refresh margin before a new
-    /// ceremony starts; otherwise the phone can expire after the Mac accepts
-    /// but before SAS symbols arrive.
-    public static let phaseTimeoutSeconds: TimeInterval = 120
-    public static let minimumSessionLifetimeSeconds: TimeInterval =
-        (phaseTimeoutSeconds * 2) + 30
-
-    public static func requiresRefresh(expiresAt: Date, now: Date) -> Bool {
-        let remaining = expiresAt.timeIntervalSince(now)
-        return !remaining.isFinite || remaining <= minimumSessionLifetimeSeconds
-    }
-}
-
 public enum MobileMatrixLeasePolicy {
     /// Pinned candidate SDK lease duration and the same release margin used by
     /// its cross-process restore conformance tests.

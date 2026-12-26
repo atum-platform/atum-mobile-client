@@ -41,7 +41,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     @ObservationIgnored private var recovery: Task<Void, Never>?
     @ObservationIgnored private var recentRefresh = Date.distantPast
     @ObservationIgnored private var retryAfter = Date.distantPast
-    @ObservationIgnored private var queueDisabled = false
+    @ObservationIgnored private var queueFailure: Date?
     @ObservationIgnored private let refreshDomainReads: @MainActor () -> Void
     @ObservationIgnored private let transportChanged: @MainActor (SessionLifecyclePolicy.SyncState) -> Void
     @ObservationIgnored private let sendQueueWakeScope: @MainActor (_ readsServer: Bool) async -> SendQueueWakeScope
@@ -191,13 +191,18 @@ final class SessionLifecycle: SessionLifecycleControlling {
     // as proof of an authentication failure.
     func refreshSettled(recovered: Bool) {
         recentRefresh = Date()
-        if recovered { retryAfter = .distantPast }
-        if queueDisabled || syncState == .error { scheduleRecovery() }
+        if recovered {
+            retryAfter = .distantPast
+            recovery?.cancel()
+            recovery = nil
+        }
+        if let queueFailure, Date().timeIntervalSince(queueFailure) > 35 { self.queueFailure = nil }
+        if queueFailure != nil || syncState == .error { scheduleRecovery() }
     }
 
     private func queueFailed() {
         guard started else { return }
-        queueDisabled = true
+        queueFailure = Date()
         if Date().timeIntervalSince(recentRefresh) < 35 { scheduleRecovery() }
     }
 
@@ -211,14 +216,18 @@ final class SessionLifecycle: SessionLifecycleControlling {
             guard self.started, self.scenePhases.phase == .active else { return }
             self.retryAfter = Date().addingTimeInterval(30)
             guard self.sessionIsCurrent() else { return }
+            if self.retryAt() > Date() {
+                self.scheduleRecovery()
+                return
+            }
             if self.syncState == .error {
                 self.enqueueWhileCurrent { [weak self] in
                     guard let self, self.scenePhases.phase == .active, self.syncState == .error else { return }
                     await self.syncService.start()
                 }
             }
-            if self.queueDisabled {
-                self.queueDisabled = false
+            if self.queueFailure != nil {
+                self.queueFailure = nil
                 self.wakeSendQueues(reason: "auth_recovered")
             }
         }

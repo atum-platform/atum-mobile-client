@@ -370,14 +370,6 @@ public struct MatrixStoredSession: Codable, Sendable, Equatable, CustomStringCon
         }
     }
 
-    public func hasReadyCombinedSuccessor(to previous: MatrixCustodyTicket, marker: OIDCInstallationMarker,
-                                          now: Date = Date()) -> Bool {
-        guard previous.usesCombinedGrant, let successor = try? resume(marker: marker), successor.usesCombinedGrant else {
-            return false
-        }
-        return successor.session.expiresAt > now && successor.envelope != previous.envelope
-    }
-
     /// Classify a stranded combined envelope even when a journaled refresh
     /// prevents opening a ready session.
     public func containsCombinedGrant(marker: OIDCInstallationMarker) throws -> Bool {
@@ -585,6 +577,12 @@ public struct MatrixCustodyTicket: Sendable, CustomStringConvertible, CustomDebu
     package init(envelope: MatrixCustodyRecord.Envelope) { self.envelope = envelope }
     package func hasPendingAttempt(_ id: UUID) -> Bool {
         envelope.refreshAttempt == id && envelope.refreshRetryAt == nil
+    }
+
+    public func requireInstallation(_ installation: OIDCInstallation?) throws {
+        guard installation?.id == envelope.installationID, installation?.generation == generation else {
+            throw MatrixCustodyFailure.recoveryRequired
+        }
     }
 
     /// Neither expiry nor a spend journal changes who owns a live client.

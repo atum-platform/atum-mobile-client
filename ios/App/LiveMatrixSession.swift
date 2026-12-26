@@ -1,6 +1,7 @@
 import Foundation
 import os
 import AtumChat
+import AtumExtensionCore
 import AtumNativeAPI
 import MatrixRustSDK
 import Observation
@@ -256,12 +257,6 @@ enum LiveMatrixSessionError: Equatable, Sendable {
     case timelineUnavailable, sendUnavailable, callbackFailed
 }
 
-struct LiveMatrixSessionDisplaySnapshot: Equatable, Sendable {
-    let accountID: String
-    let rooms: [LiveMatrixRoomRow]
-    let previews: RosterPreview
-}
-
 enum LiveMatrixRosterProvenance {
     case awaitingCache, sdkCache, synced
 }
@@ -315,7 +310,6 @@ final class LiveMatrixSession {
     @ObservationIgnored private var appleBridge: AppleDeviceBridge?
     @ObservationIgnored private var appleBridgeEpoch: UInt64?
     var hasAppleBridge: Bool { appleBridge != nil }
-    var hasPendingAppleRequests: Bool { (appleBridge?.pendingRequestCount ?? 0) > 0 }
     private var roomListener: LiveMatrixRoomListListener?
     @ObservationIgnored private var rosterPhaseToken: LiveScenePhaseRelay.Token?
     @ObservationIgnored private var rosterIgnoredUsers: TypingIgnoredUsers?
@@ -355,14 +349,9 @@ final class LiveMatrixSession {
 
     init(runtime: MatrixLiveRuntime,
          avatarThumbnailScope: MatrixAvatarThumbnailCache.Scope,
-         displaySnapshot: LiveMatrixSessionDisplaySnapshot? = nil,
          cachedRoster: [ChatListSnapshot.Room] = []) {
         self.runtime = runtime
         self.avatarThumbnailScope = avatarThumbnailScope
-        if let displaySnapshot, displaySnapshot.accountID == runtime.ticket.session.userID {
-            rooms = displaySnapshot.rooms
-            rosterPreviews = displaySnapshot.previews
-        }
         for row in cachedRoster {
             guard row.kind != .invitation, let roomID = row.previewRoomKey, roomID.hasPrefix("!") else { continue }
             if cachedRosterRoomIDs.insert(roomID).inserted { cachedRosterOrder.append(roomID) }
@@ -373,11 +362,6 @@ final class LiveMatrixSession {
                 rosterPreviews.restoreCachedIdentity(.init(senderID: nil, backingEventIDs: []), for: roomID)
             }
         }
-    }
-
-    var displaySnapshot: LiveMatrixSessionDisplaySnapshot {
-        LiveMatrixSessionDisplaySnapshot(accountID: runtime.ticket.session.userID,
-                                         rooms: rooms, previews: rosterPreviewEvidence)
     }
 
     var rosterPreviewEvidence: RosterPreview { roomListener?.previewSnapshot() ?? rosterPreviews }
@@ -949,23 +933,6 @@ final class LiveMatrixSession {
         await establishSession(sessionEpoch: epoch)
     }
 
-    func suspendForRuntimeReplacement(
-        retaining forcedError: LiveMatrixSessionError? = nil
-    ) async -> LiveMatrixSessionDisplaySnapshot {
-        let snapshot = displaySnapshot
-        let retainedError = forcedError ?? error ?? .startupFailed
-        let replies = appleBridge?.beginGracefulStop()
-        let epoch = fenceCallbacksForTeardown()
-        await replies?.value
-        guard sessionEpoch == epoch else { return snapshot }
-        runtime.stopObservingRosterAuthentication(for: self)
-        await discardLiveResources()
-        guard sessionEpoch == epoch else { return snapshot }
-        isLoadingRooms = false
-        error = retainedError
-        return snapshot
-    }
-
     private var custodyRetry: Task<Void, Never>?
 
     private func custodyUnavailable() {
@@ -1267,20 +1234,20 @@ final class LiveMatrixSession {
         )
     }
 
-    /// Authenticated HTTPS homeserver call backed directly by `MatrixHomeserverHTTP.send`
+    /// Authenticated HTTPS homeserver call backed directly by `MatrixHomeserverHTTP.sendAuthorized`
     /// (pooled ephemeral `AtumHTTPTransport`, no cookies, strict redirect refusal,
     /// session-currency dispatch gate).
     func homeserverRequest(
         path: String, method: String = "GET", queryItems: [URLQueryItem] = [],
         body: Data? = nil, timeout: TimeInterval = MatrixHomeserverHTTP.defaultTimeout,
-        acceptedStatuses: Set<Int>? = nil
+        acceptedStatuses: Set<Int>? = nil, isCurrent: NativeDispatchGate = { true }
     ) async throws -> MatrixHomeserverHTTP.Response {
         try Task.checkCancellation()
         try runtime.requireCurrent()
         let response = try await MatrixHomeserverHTTP.sendAuthorized(
             timeout: timeout, acceptedStatuses: acceptedStatuses,
             replaySafe: ["GET", "HEAD", "PUT", "DELETE"].contains(method),
-            dispatchGate: { (try? self.runtime.requireCurrent()) != nil },
+            dispatchGate: { isCurrent() && (try? self.runtime.requireCurrent()) != nil },
             authorize: { [runtime] in try await runtime.accessToken(rejecting: $0) }
         ) { token in
             try MatrixHomeserverHTTP.makeRequest(

@@ -679,6 +679,32 @@ final class LiveAppModel {
         stage = newStage
     }
 
+    private(set) var confirmedSessionEnds = 0
+
+    func attachRefreshFixtureConversation(_ store: LiveConversationStore) {
+        conversation = store
+    }
+
+    func installRefreshFixture(runtime: MatrixLiveRuntime, installation: OIDCInstallation,
+                               store: MatrixSessionKeychain, domain: OIDCDomainKeychain,
+                               observeSDK: Bool) throws -> LiveMatrixSession {
+        let fixture = Context(installation: installation, sessionStore: store, domainStore: domain,
+                              runtime: runtime, domainRefresh: nil)
+        context = fixture
+        stage = .signedIn(LiveAccountSummary(matrixUserID: runtime.ticket.session.userID,
+                                            displayName: nil, avatarURL: nil))
+        isSceneActive = true
+        bindRefresh(fixture)
+        let scope = MatrixAvatarThumbnailCache.shared.beginAccountScope(sessionGeneration: installation.generation)
+        let matrix = LiveMatrixSession(runtime: runtime, avatarThumbnailScope: scope)
+        liveMatrix = matrix
+        matrix.onSessionInvalid = { [weak self, weak runtime] in
+            if let runtime { self?.deliverRefusal(runtime) }
+        }
+        if observeSDK { try runtime.observeRosterAuthentication(for: matrix) }
+        return matrix
+    }
+
     func endStrandedSessionForTesting() async {
         await endStrandedSession()
     }
@@ -1649,6 +1675,13 @@ final class LiveAppModel {
             signOutFailureToken &+= 1
             return .failed
         }
+        // Preflight already closed spending. Delete the pusher while
+        // requireCurrent still admits this exact live client.
+        if usesLiveAccountCleanup { await removePushForSignOut(using: current.runtime) }
+        guard context?.runtime === current.runtime else {
+            signOutInProgress = false
+            return .failed
+        }
         current.runtime.retireRefresh()
         phoneApprovals = nil
         applePurchases.bind(accountID: nil, api: nil)
@@ -1672,10 +1705,6 @@ final class LiveAppModel {
         sessionAccountDataTask?.cancel(); sessionAccountDataTask = nil
         sessionAccountDataRefreshed = nil
         roomMutationQueue.cancelAll(); pendingRoomMutations = [:]
-        // S3: delete the phone's pusher before anything about the session is
-        // ended, so the call still authenticates. Best effort: a failure is
-        // logged without the token and sign-out proceeds.
-        if usesLiveAccountCleanup { await removePushForSignOut(using: current.runtime) }
         // Bump the creation generation before `stop()` yields.
         roomCreation.clear()
         appleSources.beginSignOut()
@@ -1794,16 +1823,12 @@ final class LiveAppModel {
             let remaining = context ?? current
             personalChatRestoreSession.abortSignOut(installationID: remaining.installation.id)
             signOutInProgress = false
-            let refusal = error as? LocalSignOutFailure
-            if preserveHistory || refusal == .storageUnavailable || refusal == .identityChanged {
-                context = nil
-                domainClient = nil
-                launchFailureOutcome = .retryLaunch
-                stage = .unavailable
-            } else {
-                context = remaining
-                publishSignedIn(remaining, clearingCaptureFence: false)
-            }
+            // After retirement a restored namespace must pass bootstrap
+            // with a new client and owner.
+            context = nil
+            domainClient = nil
+            launchFailureOutcome = .retryLaunch
+            stage = .unavailable
             if let interruption = error as? RecoverySignOutInterruption { return .interrupted(interruption) }
             signOutFailureToken &+= 1
             return .failed
@@ -8035,8 +8060,8 @@ final class LiveAppModel {
         }
     }
 
-    /// No renewals run in the background: a refresh-token spend cut short by
-    /// suspension would strand custody. The next activation renews instead.
+    /// Close foreground admission. An already dispatched spend finishes
+    /// under the authority's assertion and journal.
     func sceneEnteredBackground() {
         isSceneActive = false
         cancelScheduledDomainReads(background: true)
@@ -8107,7 +8132,12 @@ final class LiveAppModel {
             guard let self, let runtime, context?.runtime === runtime else { return }
             switch event {
             case .refused:
-                self.deliverRefusal(runtime)
+                // Give the SDK hard-auth event first delivery. A dropped
+                // callback or a domain-only pull reaches the same gate.
+                Task { @MainActor [weak self, weak runtime] in
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if let runtime { self?.deliverRefusal(runtime) }
+                }
             case .recovered:
                 self.retryDomainReadsAfterAuthRecovery(reason: "bearer_renewed")
                 if let context { self.refreshLocalRecoveryKeyState(context) }
@@ -8123,19 +8153,23 @@ final class LiveAppModel {
         guard let runtime = context?.runtime else { return }
         deliverRefusal(runtime)
         guard !runtime.isPaused, !signOutInProgress else { return }
-        try? runtime.refreshAuthority?.reopen()
         if let current = context { refreshLocalRecoveryKeyState(current) }
     }
 
+    @ObservationIgnored private weak var pendingRefusal: MatrixLiveRuntime?
+
     private func deliverRefusal(_ runtime: MatrixLiveRuntime) {
-        guard context?.runtime === runtime, runtime.refreshAuthority?.confirmedRefusal == true else { return }
+        guard context?.runtime === runtime, pendingRefusal !== runtime,
+              runtime.refreshAuthority?.confirmedRefusal == true else { return }
+        pendingRefusal = runtime
         if let matrix = liveMatrix, matrix.runtime === runtime, !matrix.rosterAuthorizationWithdrawn {
             matrix.rosterAuthenticationWasWithdrawn()
         }
         // Also covers a dropped SDK event, absent delegate or domain-only pull.
         Task { @MainActor [weak self, weak runtime] in
-            guard let self, let runtime, self.context?.runtime === runtime,
-                  runtime.refreshAuthority?.confirmedRefusal == true else { return }
+            guard let self, let runtime, self.pendingRefusal === runtime else { return }
+            self.pendingRefusal = nil
+            guard self.context?.runtime === runtime, runtime.refreshAuthority?.confirmedRefusal == true else { return }
             await self.endStrandedSession()
         }
     }
@@ -9464,6 +9498,9 @@ final class LiveAppModel {
     /// account-scoped Drive access and cached bytes are withdrawn.
     private func endStrandedSession() async {
         guard case .signedIn = stage, !signOutInProgress else { return }
+        #if DEBUG
+        confirmedSessionEnds += 1
+        #endif
         let retiring = context
         signOutInProgress = true
         defer { signOutInProgress = false }
@@ -10436,8 +10473,7 @@ final class LiveAppModel {
     }
 
     private func publishSignedIn(_ current: Context, betaFeatures: Bool? = nil,
-                                 restoredAccount: OIDCRestoredAccount? = nil,
-                                 clearingCaptureFence: Bool = true) {
+                                 restoredAccount: OIDCRestoredAccount? = nil) {
         rejectedCombinedBearer = nil
         personalChatRestoreSession.begin(installationID: current.installation.id)
         if appAccountInstallationID != current.installation.id {
@@ -10457,9 +10493,7 @@ final class LiveAppModel {
         widgetRouter.widgetSessionReady(WidgetSnapshot.generation(for: current.installation.generation))
         stage = .signedIn(fallback)
         syncAppleSourcesAvailability()
-        if clearingCaptureFence {
-            accountAccessFenced = false
-        }
+        accountAccessFenced = false
         beginCompanyAccountScope(current.runtime.ticket.session.userID)
         bindRefresh(current)
         rebindMobileWorkStore()
@@ -13490,37 +13524,26 @@ final class LiveAppModel {
             checkHeldRecovery: { [weak self] id in
                 guard let self, self.currentCaptureOwner == owner else { throw CaptureQueue.Failure.accountChanged }
                 self.syncPrimaryCaptureDestinationCache()
-                // A runtime renewal mid-check retires the session; the check
-                // runs again, from the start, on its replacement.
-                return try await MobileSessionSwapRetry.run(
-                    current: { [weak self] in self?.currentCaptureSession(owner) },
-                    onRetry: { LiveFlowLog.capture(.heldCheck, outcome: "session_swapped") }
-                ) { session in
-                    try await session.delivery.checkHeldRecovery(
+                try Task.checkCancellation()
+                guard let session = self.currentCaptureSession(owner) else { throw CancellationError() }
+                return try await session.delivery.checkHeldRecovery(
                         id: id,
                         roster: { [weak self] in self?.captureRecoveryRoster() ?? .init(destinations: [], settled: false) },
                         syncObservedAt: { session.syncObservedAt },
                         refresh: { [weak self] wait in await self?.refreshForHeldRecovery(session, wait: wait) }
                     )
-                }
             },
             confirmHeldRecovery: { [weak self] proposal in
                 guard let self, self.currentCaptureOwner == owner else { throw CaptureQueue.Failure.accountChanged }
                 self.syncPrimaryCaptureDestinationCache()
-                // On a session swap the confirmation runs again on the
-                // replacement with every gate: the fresh check must still
-                // confirm exactly this proposal, or it comes back `.changed`.
-                let result = try await MobileSessionSwapRetry.run(
-                    current: { [weak self] in self?.currentCaptureSession(owner) },
-                    onRetry: { LiveFlowLog.capture(.heldConfirm, outcome: "session_swapped") }
-                ) { session in
-                    try await session.delivery.confirmHeldRecovery(
+                try Task.checkCancellation()
+                guard let session = self.currentCaptureSession(owner) else { throw CancellationError() }
+                let result = try await session.delivery.confirmHeldRecovery(
                         proposal,
                         roster: { [weak self] in self?.captureRecoveryRoster() ?? .init(destinations: [], settled: false) },
                         syncObservedAt: { session.syncObservedAt },
                         refresh: { [weak self] wait in await self?.refreshForHeldRecovery(session, wait: wait) }
                     )
-                }
                 if result == .queued, self.currentCaptureSession(owner) != nil {
                     _ = await self.wakeCaptureWork()?.value
                 }
@@ -13601,8 +13624,7 @@ final class LiveAppModel {
                 try? await Task.sleep(for: .milliseconds(250))
                 polls += 1
             }
-            // The checkpoint belongs to whichever session is live now: a
-            // renewal during the refresh replaced the one the check began on.
+            // Reacquire the owner-bound session after waiting for the roster.
             if let live = self.currentCaptureSession(session.owner) {
                 self.syncPrimaryCaptureDestinationCache()
                 let checkpoint = await self.captureCatchUpCheckpoint(live, force: true)
@@ -15654,8 +15676,8 @@ extension LiveAppModel {
         if let engine = activeAgentScreen, !engine.isStopped, engine.scope == scope { return engine }
         let engine = AgentScreen(
             scope: scope, isCurrent: isCurrent,
-            accessToken: { [weak self] in
-                guard let self, isCurrent(), let runtime = self.liveMatrix?.runtime else {
+            accessToken: { [weak self, weak runtime = matrix.runtime] in
+                guard let self, let runtime, isCurrent(), self.liveMatrix?.runtime === runtime else {
                     throw AgentScreenFailure.forbidden
                 }
                 try runtime.requireCurrent()

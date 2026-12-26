@@ -1,5 +1,6 @@
 import AtumExtensionCore
 import Foundation
+import os
 
 /// One per published runtime. A flight shares completion, never authorization.
 /// Every waiter (including the initiating request) must prove its own scope,
@@ -15,6 +16,10 @@ import Foundation
     private let beginAssertion: @MainActor () -> (@MainActor () -> Void)
     private let notify: @MainActor (Event) -> Void
     private let flight = MobileSharedFlight<Void>()
+    // Cancellation handlers can run off the main actor. Only the last
+    // departure before dispatch can prevent a spend. The journal owns it
+    // thereafter, independent of all waiter lifetimes.
+    private let waiters = OSAllocatedUnfairLock(initialState: Set<UUID>())
     private var refusal: UUID?
     private var retired = false
     private var suspended = false
@@ -61,7 +66,8 @@ import Foundation
     }
 
     public func stored(minimumValidity: TimeInterval = 0,
-                       rejecting rejection: MatrixBearerRejection? = nil) throws -> String {
+                       rejecting rejection: MatrixBearerRejection? = nil, combinedOnly: Bool = false) throws -> String {
+        guard !combinedOnly || ticket.usesCombinedGrant else { throw OIDCGrantFailure.reauthenticationRequired }
         try validate()
         guard !flight.isRunning, refusal == nil else { throw MatrixRefreshFailure.busy }
         let session = try store.readyTicket(matching: ticket, marker: marker).session
@@ -74,15 +80,29 @@ import Foundation
                             minimumValidity: TimeInterval = 0, combinedOnly: Bool = false) async throws -> String {
         guard !combinedOnly || ticket.usesCombinedGrant else { throw OIDCGrantFailure.reauthenticationRequired }
         try validate()
-        if flight.isRunning {
-            _ = try await flight.joinIfRunning()
-        } else if let token = try? stored(minimumValidity: minimumValidity, rejecting: rejection) {
+        if !flight.isRunning, let token = try? stored(minimumValidity: minimumValidity, rejecting: rejection) {
             return token
-        } else {
-            guard refusal == nil else { throw MatrixRefreshFailure.unavailable }
-            try await flight.run { [self] in
-                try await pull(rejection, minimumValidity: max(0, minimumValidity), combinedOnly: combinedOnly)
+        }
+        let id = UUID()
+        let waiters = waiters
+        waiters.withLock { _ = $0.insert(id) }
+        defer { waiters.withLock { _ = $0.remove(id) } }
+        try await withTaskCancellationHandler {
+            do {
+                if flight.isRunning {
+                    _ = try await flight.joinIfRunning()
+                } else {
+                    guard refusal == nil else { throw MatrixRefreshFailure.unavailable }
+                    try await flight.run { [self] in
+                        try await pull(rejection, minimumValidity: max(0, minimumValidity), combinedOnly: combinedOnly)
+                    }
+                }
+            } catch {
+                try validate()
+                throw error
             }
+        } onCancel: {
+            waiters.withLock { _ = $0.remove(id) }
         }
         return try stored(minimumValidity: minimumValidity, rejecting: rejection)
     }
@@ -97,6 +117,7 @@ import Foundation
                 refused: { [self] attempt in refusal = attempt }) { [self] in
                     try validate()
                     let now = Date()
+                    guard waiters.withLock({ !$0.isEmpty }) else { throw CancellationError() }
                     guard foreground(), now >= retryAt else { throw MatrixRefreshFailure.unavailable }
                     let active = try store.localTeardownTicket(matching: ticket, marker: marker)
                     if let issued, now < issued.until, now < active.session.expiresAt,
@@ -113,9 +134,10 @@ import Foundation
         } catch {
             if refusal != nil {
                 publish(.refused)
-            } else {
+            } else if !(error is CancellationError) {
                 if let failure = error as? OIDCRefreshFailure {
-                    retryAt = Date().addingTimeInterval(Double(max(3, failure.retryAfterSeconds ?? 0)))
+                    let minimum = failure.canRecoverLostResponse ? 30 : 3
+                    retryAt = Date().addingTimeInterval(Double(max(minimum, failure.retryAfterSeconds ?? 0)))
                 } else if error as? MatrixRefreshFailure != .unavailable,
                           error as? MatrixCustodyFailure != .refreshRequired {
                     retryAt = Date().addingTimeInterval(3)
