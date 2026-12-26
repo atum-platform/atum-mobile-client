@@ -355,10 +355,13 @@ import XCTest
         // A foreground refresh sees a changed selection inside the TTL.
         // All icons on one plan still share one account machine read.
         workRevision = 9
+        async let pickerRefresh: Void = sharedPicker.reload()
         async let refreshed = store.workSelection(for: targetAgent, revalidate: true)
         async let firstMac = store.planMachines(for: .codex, revalidate: true)
         async let secondMac = store.planMachines(for: .codex, revalidate: true)
         let (updated, first, second) = await (refreshed, firstMac, secondMac)
+        await pickerRefresh
+        XCTAssertEqual(sharedPicker.value?.readySnapshot?.revision, 9)
         XCTAssertEqual(updated?.revision, 9)
         XCTAssertEqual(first, second)
         XCTAssertEqual(bootstrapCalls, 3, "revalidation refreshes agent once and coalesces concurrent plan machine reads")
@@ -1880,10 +1883,17 @@ import XCTest
         ).toBatchResponse(etag: "\"go-11\"", now: nowDate)
 
         var fetchCount = 0
-        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults))
+        var clock = ContinuousClock.now
+        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults),
+                                            now: { clock })
         let transport = ModelBootstrapTransport(
-            fetchBootstrap: { _, _, _, _, _ in
+            fetchBootstrap: { _, _, revision, tag, _ in
                 fetchCount += 1
+                if fetchCount == 3 {
+                    XCTAssertEqual(revision, 11)
+                    XCTAssertEqual(tag, #""go-11""#)
+                    return .notModified
+                }
                 return .batch(fetchCount == 1 ? cloudBatch : goBatch)
             }
         )
@@ -1897,6 +1907,7 @@ import XCTest
             "warm picker starts with confirmed cloud selection"
         )
 
+        clock = clock.advanced(by: .seconds(31))
         _ = await store.bootstrap(for: agentA, force: true)
         XCTAssertEqual(picker.value?.readState, .unavailable)
         XCTAssertNil(picker.value?.readySnapshot)
@@ -1904,6 +1915,11 @@ import XCTest
             PhoneModelPickerProjection.cloudSelectionConfirmed(work: picker.value, expectsWork: true),
             "warm picker must not keep cloud confirmed after an opencode-go Work selection"
         )
+        clock = clock.advanced(by: .seconds(31))
+        let refreshed = await store.bootstrap(for: agentA)
+        XCTAssertEqual(fetchCount, 3)
+        XCTAssertEqual(refreshed.workSelectionState, .unavailable)
+        XCTAssertTrue(refreshed.isSettled, "304 must preserve an unsupported selection without reopening loading")
     }
 
     func testSolR3_P1_2_SuccessfulSaveFollowedByComposerRecordConfirmedSelectionPreservesPlaceFence() async throws {
@@ -2119,6 +2135,8 @@ import XCTest
         XCTAssertEqual(store.accountState.value?.accountConnectionsState, .ready)
         XCTAssertTrue(store.accountState.hasDegradedSources)
         XCTAssertFalse(store.isAccountFresh(), "degraded account must not masquerade as fresh")
+        let placeRead = await store.workSelection(for: agentA, revalidate: true)
+        XCTAssertNil(placeRead, "a degraded selection may render but cannot verify the assistant's place")
 
         // Chip warning & cold error MUST stay nil/false over the valid active model!
         let picker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))

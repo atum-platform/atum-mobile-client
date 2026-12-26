@@ -269,6 +269,27 @@ import XCTest
         XCTAssertEqual(store.macPairingPresence, .unknown)
         store.isOffline = false
         XCTAssertEqual(store.macPairingPresence, .confirmedNone)
+        store.applyBootstrap(.init(agents: [], planMachineStates: [.claude: .unavailable]))
+        XCTAssertEqual(store.macPairingPresence, .unknown, "an unavailable plan cannot verify cached empty machines")
+        await store.recoverOnReconnect(warmAccountIfCold: false)
+        XCTAssertEqual(store.macPairingPresence, .confirmedNone)
+    }
+
+    func testAccountRefreshStartedBeforeConnectCannotEraseLandedMac() async throws {
+        let store = LiveModelBootstrapStore(retryPolicy: .disabled)
+        let paired = registry(claudeDevices: [device(stale: false)])
+        var connectDuringRead = false
+        store.bind(accountID: "alice", transport: transport { [weak store] in
+            if connectDuringRead { store?.recordAccountConnectionsLanded(paired) }
+            return self.registry()
+        }, isCurrent: { true })
+        await store.warmAccount()
+        XCTAssertEqual(store.macPairingPresence, .confirmedNone)
+        connectDuringRead = true
+        await store.warmAccount(force: true)
+        XCTAssertEqual(store.accountState.value?.accountConnections, paired)
+        XCTAssertEqual(store.macPairingPresence, .paired)
+        XCTAssertFalse(store.isAccountWarmFresh())
     }
 
     func testConsolidatedIncludeAccountRefreshFailsClosedWhileSuspended() async throws {

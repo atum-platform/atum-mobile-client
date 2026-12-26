@@ -764,17 +764,6 @@ public final class LiveModelBootstrapStore {
                 return try await transport.writeWorkSelection(principal, selection, revision, {
                     pickerCurrent() && gate()
                 })
-            },
-            readMachines: { [weak self] plan, gate in
-                guard let self, pickerCurrent(), gate() else { throw NativeDomainClientFailure.cancelled }
-                if let cached = self.freshPlanMachines(for: plan) {
-                    return cached
-                }
-                guard let loaded = await self.planMachines(for: plan, force: false) else {
-                    throw NativeDomainClientFailure.invalidResponse
-                }
-                guard pickerCurrent(), gate() else { throw NativeDomainClientFailure.cancelled }
-                return loaded
             }
         )
         let picker = PhoneModelPickerWorkSelection(
@@ -794,6 +783,11 @@ public final class LiveModelBootstrapStore {
                 self.invalidate(agentPrincipal: agentPrincipal)
             }
         )
+        picker.reloadBootstrap = { [weak self] budget in
+            guard let self, pickerCurrent() else { return }
+            _ = await self.performBootstrap(for: agentPrincipal, force: false, budget: budget,
+                                            fromSilentRetry: false, bypassTTL: true)
+        }
         workPickers[agentPrincipal] = picker
         if let cached = entries[agentPrincipal] {
             syncWorkPicker(for: agentPrincipal, with: cached, fallbackToAccountMachines: true)
@@ -840,7 +834,6 @@ public final class LiveModelBootstrapStore {
         let generation = scopeGeneration
         let startWorkGeneration = workGeneration
         let startAccountEpoch = accountEpoch
-        let hadPriorAccount = accountState.value != nil
         let taskID = UUID()
         let current = workGate(generation: generation, workGeneration: startWorkGeneration)
         let task = Task<Void, Never> { @MainActor in
@@ -863,7 +856,7 @@ public final class LiveModelBootstrapStore {
                     current
                 )
             } ?? nil
-            guard current(), !Task.isCancelled else { return }
+            guard current(), !Task.isCancelled, self.accountEpoch == startAccountEpoch else { return }
             if let outcome {
                 switch outcome {
                 case let .batch(batch):
@@ -877,10 +870,8 @@ public final class LiveModelBootstrapStore {
                     }
                     return
                 case .notModified:
-                    if hadPriorAccount {
-                        if self.accountEpoch == startAccountEpoch {
-                            self.refreshAccountTimestamps(at: self.now(), clearDegraded: true)
-                        }
+                    if validator != nil, self.accountState.value != nil {
+                        self.refreshAccountTimestamps(at: self.now(), clearDegraded: true)
                         return
                     }
                 case .unsupported:
@@ -937,7 +928,6 @@ public final class LiveModelBootstrapStore {
         let generation = scopeGeneration
         let startWorkGeneration = workGeneration
         let startAccountEpoch = accountEpoch
-        let hadPriorEntry = entries[agentPrincipal] != nil
         let startEpoch = entries[agentPrincipal]?.epoch ?? 0
         let taskID = UUID()
         let current = scopeGate(generation: generation)
@@ -951,6 +941,7 @@ public final class LiveModelBootstrapStore {
                     self.inFlightAgentTasks[agentPrincipal] = nil
                 }
             }
+            guard current(), !Task.isCancelled else { return AgentEntry() }
             let hasDegradedPlanMachines = self.entries[agentPrincipal]?.degradedDomains.contains { domain in
                 if case .planMachines = domain { return true }
                 return false
@@ -964,14 +955,18 @@ public final class LiveModelBootstrapStore {
             let validator = (!force && !bypassTTL && self.entries[agentPrincipal]?.loadedAt != nil)
                 ? self.bootstrapValidators[scopeKey] : nil
 
-            var initial = self.entries[agentPrincipal] ?? AgentEntry()
-            if initial.offer == nil { initial.offerState = .loading }
-            if initial.destination == nil { initial.destinationState = .loading }
-            if workAllowed {
-                if initial.workSelection == nil { initial.workSelectionState = .loading }
-                if initial.planEligibility == nil { initial.planEligibilityState = .loading }
+            // A conditional read may return no body. Preserve settled absence
+            // (including unsupported Work selections) along with verified values.
+            if validator == nil {
+                var initial = self.entries[agentPrincipal] ?? AgentEntry()
+                if initial.offer == nil { initial.offerState = .loading }
+                if initial.destination == nil { initial.destinationState = .loading }
+                if workAllowed {
+                    if initial.workSelection == nil { initial.workSelectionState = .loading }
+                    if initial.planEligibility == nil { initial.planEligibilityState = .loading }
+                }
+                self.entries[agentPrincipal] = initial
             }
-            self.entries[agentPrincipal] = initial
 
             let consolidatedToken = includeAccount ? self.beginConsolidatedAccountRead() : nil
             defer { self.endConsolidatedAccountRead(consolidatedToken) }
@@ -989,12 +984,24 @@ public final class LiveModelBootstrapStore {
             var appliedAccountInBatch = false
             if let outcome {
                 switch outcome {
-                case let .batch(batch):
-                    self.recordBootstrapValidator(batch, for: scopeKey)
+                case let .batch(response):
+                    // A Connect landing supersedes the account portion of a
+                    // combined request, without discarding the agent's reply.
+                    let batch: ModelBootstrapBatchResponse
+                    if self.accountEpoch == startAccountEpoch {
+                        batch = response
+                        self.recordBootstrapValidator(batch, for: scopeKey)
+                    } else {
+                        batch = .init(agents: response.agents)
+                    }
                     self.applyBootstrap(batch, generation: generation, workGeneration: startWorkGeneration, force: force)
                     appliedAccountInBatch = batch.account != nil || !batch.planMachines.isEmpty
                     guard current(), !Task.isCancelled else { return AgentEntry() }
                     if let record = batch.agents.first(where: { $0.agentPrincipal == agentPrincipal }) {
+                        if includeAccount, !appliedAccountInBatch, self.accountState.value != nil {
+                            self.markAccountBootstrapFailed(force: force, workAllowed: workCurrent(),
+                                                            startAccountEpoch: startAccountEpoch)
+                        }
                         if !includeAccount, workCurrent() {
                             await self.resolveMissingRankedMachineFactsIfNeeded(
                                 for: agentPrincipal,
@@ -1015,7 +1022,7 @@ public final class LiveModelBootstrapStore {
                         return self.entries[agentPrincipal] ?? resolved
                     }
                 case .notModified:
-                    if hadPriorEntry, var updated = self.entries[agentPrincipal] {
+                    if validator != nil, var updated = self.entries[agentPrincipal] {
                         if updated.epoch == startEpoch {
                             let refreshedAt = self.now()
                             updated.loadedAt = updated.needsRevalidation ? nil : refreshedAt
@@ -1082,10 +1089,11 @@ public final class LiveModelBootstrapStore {
                 }
             }
             for (plan, state) in batch.planMachineStates where batch.planMachines[plan] == nil {
-                if state == .failed, accountPlanMachines[plan] != nil {
+                if state == .failed || state == .unavailable {
                     degradedAccountPlans.insert(plan)
                     planMachinesLoadedAt[plan] = nil
-                    accountPlanMachineStates[plan] = force ? .failed : .ready
+                    accountPlanMachineStates[plan] = !force && state == .failed && accountPlanMachines[plan] != nil
+                        ? .ready : state
                 } else {
                     accountPlanMachineStates[plan] = state
                     planMachinesLoadedAt[plan] = nil
@@ -1237,12 +1245,13 @@ public final class LiveModelBootstrapStore {
         guard !missingPlans.isEmpty, workCurrent(), !Task.isCancelled else { return }
 
         let accountScopeKey = BootstrapScopeKey(principals: [agentPrincipal], includeAccount: true)
+        let startAccountEpoch = accountEpoch
         let consolidatedToken = beginConsolidatedAccountRead()
         defer { endConsolidatedAccountRead(consolidatedToken) }
         let refreshOutcome: ModelBootstrapFetchOutcome? = await budget.withinOverall {
             try? await fetch([agentPrincipal], true, nil, nil, isCurrent)
         } ?? nil
-        guard isCurrent(), workCurrent(), !Task.isCancelled else { return }
+        guard isCurrent(), workCurrent(), !Task.isCancelled, accountEpoch == startAccountEpoch else { return }
         if case let .batch(accountBatch)? = refreshOutcome {
             recordBootstrapValidator(accountBatch, for: accountScopeKey)
             applyBootstrap(accountBatch, generation: generation, workGeneration: expectedWorkGeneration)
@@ -1272,7 +1281,9 @@ public final class LiveModelBootstrapStore {
         guard scopeGeneration == generation,
               workGeneration == startWorkGeneration,
               isScopeCurrent(), allowsWorkReads(), !Task.isCancelled else { return nil }
-        return entry.workSelection
+        // The projection persists successful reads as verified. Keep stale
+        // selections for picker display only, never as a new place readback.
+        return entry.isWorkSelectionAuthoritativeForWrite ? entry.workSelection : nil
     }
 
     /// Shared Work plan machines for `LiveAssistantProjections` and pickers,
@@ -1287,7 +1298,9 @@ public final class LiveModelBootstrapStore {
         }
         let generation = scopeGeneration
         let startWorkGeneration = workGeneration
-        await performWarmAccount(force: force, budget: budget, fromSilentRetry: false, bypassTTL: revalidate)
+        // The plan TTL was checked above. A longer foreground warm window
+        // must not suppress this on-demand read when the plan has expired.
+        await performWarmAccount(force: force, budget: budget, fromSilentRetry: false, bypassTTL: true)
         guard scopeGeneration == generation,
               workGeneration == startWorkGeneration,
               isScopeCurrent(), allowsWorkReads(), !Task.isCancelled else { return nil }
@@ -1364,6 +1377,9 @@ public final class LiveModelBootstrapStore {
         persistDurableChip(for: agentPrincipal, entry: entry)
     }
 
+    /// A successful Connect poll supersedes prior account reads, including
+    /// responses bundled with a still-valid agent request. Discard their
+    /// account validators and refresh plan facts on the next demand.
     public func recordAccountConnectionsLanded(_ registry: AccountConnections) {
         guard isScopeCurrent() else { return }
         accountState.landed(registry)
