@@ -1016,23 +1016,14 @@ final class LiveAppModel {
                 && self.context?.runtime.ticket.session.userID == accountID
         }
         let transport = ModelBootstrapTransport(
-            readOffer: { [weak self] principal in
-                guard let self, accountCurrent() else { return .unavailable }
-                return await self.readAssistantModels(for: principal, client: client, isCurrent: accountCurrent)
-            },
-            readDestination: { [weak self] principal in
-                guard let self, accountCurrent() else { return .unavailable }
-                return await self.readAssistantModelDestinations(for: principal, client: client,
-                                                                 isCurrent: accountCurrent)
-            },
-            readWorkSelection: { principal, isCurrent in
-                try await client.workSelection(agentPrincipal: principal, isCurrent: isCurrent)
-            },
-            readWorkEligibility: { principal, isCurrent in
-                try await client.workPlanEligibility(agentPrincipal: principal, isCurrent: isCurrent)
-            },
-            readWorkMachines: { plan, isCurrent in
-                try await client.workPlanMachines(plan: plan, isCurrent: isCurrent)
+            fetchBootstrap: { principals, includeAccount, sinceRevision, etag, isCurrent in
+                try await client.agentModelBootstrap(
+                    principals: principals,
+                    includeAccount: includeAccount,
+                    sinceRevision: sinceRevision,
+                    etag: etag,
+                    isCurrent: isCurrent
+                )
             },
             writeWorkSelection: { [weak self] targetPrincipal, selection, revision, isCurrent in
                 guard let self, await self.aiConsentFreshAnswer() == .allowed, isCurrent() else {
@@ -1048,23 +1039,6 @@ final class LiveAppModel {
                             && self.aiConsentRevision == consentRevision
                             && AIProviderConsentPolicy.allowsAssistantContent(self.aiProviderConsent)
                     }
-                )
-            },
-            readAccount: {
-                PhoneSubscriptionAccountReads(
-                    chatGPT: { try await client.chatGPTRelayStatus() },
-                    openCodeGo: { try await client.providerConnectionsStatus() },
-                    accountConnections: { try await client.accountConnections() },
-                    isCurrent: accountCurrent
-                )
-            },
-            fetchBootstrap: { principals, includeAccount, sinceRevision, etag, isCurrent in
-                try await client.agentModelBootstrap(
-                    principals: principals,
-                    includeAccount: includeAccount,
-                    sinceRevision: sinceRevision,
-                    etag: etag,
-                    isCurrent: isCurrent
                 )
             }
         )

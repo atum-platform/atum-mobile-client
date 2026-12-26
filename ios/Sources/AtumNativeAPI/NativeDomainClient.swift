@@ -1771,8 +1771,7 @@ public struct AgentsRead: Sendable {
     ///
     /// - `200 OK`: decodes and validates the full batch (`withoutSecrets` + Zod invariants).
     /// - `304 Not Modified`: returns `.notModified`.
-    /// - `404 Not Found` / `501 Not Implemented`: returns `.unsupported` so callers fall back
-    ///   seamlessly to Slice 3A's parallelized legacy endpoints until Platform deploys `0606`.
+    /// - `404 Not Found` / `501 Not Implemented`: returns `.unsupported` (handled as transient failure by the bootstrap store).
     public func agentModelBootstrap(
         principals: [NativeID] = [],
         includeAccount: Bool = true,

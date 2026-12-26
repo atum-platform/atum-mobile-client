@@ -196,6 +196,9 @@ public final class PhoneModelPickerWorkSelection {
     private var retired = false
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var reloadTask: (generation: UInt64, task: Task<Void, Never>)?
+    // A store-owned picker refreshes all domains together, including the
+    // agent's ranked Macs. Standalone pickers use their individual reads.
+    @ObservationIgnored var reloadBootstrap: (@MainActor (PhoneModelPickerRead) async -> Void)?
 
     private var scopeIsCurrent: Bool { !retired && isCurrent() }
 
@@ -239,6 +242,10 @@ public final class PhoneModelPickerWorkSelection {
     public func reload(within budget: PhoneModelPickerRead = .init()) async {
         while scopeIsCurrent, !Task.isCancelled {
             if case .saving = state.saveState { return }
+            if let reloadBootstrap {
+                await reloadBootstrap(budget)
+                return
+            }
             if let running = reloadTask {
                 await running.task.value
                 if generation == running.generation { return }

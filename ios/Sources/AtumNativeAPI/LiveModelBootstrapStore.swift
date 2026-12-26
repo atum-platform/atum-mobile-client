@@ -3,10 +3,9 @@ import Foundation
 import Observation
 import os
 
-// MARK: - Slice 3B Consolidated Bootstrap Seam
+// MARK: - Consolidated Bootstrap Seam
 
-/// Single-agent slice of a consolidated bootstrap payload (Slice 3B
-/// `GET /api/matrix/v1/agents/model-bootstrap` or Slice 3A parallel live fan-out).
+/// Single-agent slice of a consolidated `GET /api/matrix/v1/agents/model-bootstrap` payload.
 public struct AgentModelBootstrapRecord: Equatable, Sendable {
     public let agentPrincipal: NativeID
     public let offer: PhoneModelPickerReadResult<ManagedModelSnapshot>?
@@ -48,7 +47,7 @@ public struct AgentModelBootstrapRecord: Equatable, Sendable {
     }
 }
 
-/// Consolidated batch payload returned by Slice 3B's `GET /api/matrix/v1/agents/model-bootstrap`.
+/// Consolidated batch payload returned by `GET /api/matrix/v1/agents/model-bootstrap`.
 public struct ModelBootstrapBatchResponse: Equatable, Sendable {
     public let agents: [AgentModelBootstrapRecord]
     public let account: PhoneSubscriptionAccount?
@@ -72,9 +71,9 @@ public struct ModelBootstrapBatchResponse: Equatable, Sendable {
     }
 }
 
-/// Outcome of the optional single-call bootstrap transport seam.
-/// Returning `.unsupported` (e.g. HTTP 404/501 before Platform deploys `0606`) falls back
-/// transparently to the parallelized live production endpoints.
+/// Outcome of the consolidated `GET /api/matrix/v1/agents/model-bootstrap` call.
+/// Returning `.unsupported` (HTTP 404/501) is treated as a transient failure that
+/// preserves verified cached state read-only and retries under `RetryPolicy`.
 public enum ModelBootstrapFetchOutcome: Equatable, Sendable {
     case batch(ModelBootstrapBatchResponse)
     case notModified
@@ -83,55 +82,26 @@ public enum ModelBootstrapFetchOutcome: Equatable, Sendable {
 
 /// Transport seam behind `LiveModelBootstrapStore`.
 ///
-/// Slice 3B wires `GET /api/matrix/v1/agents/model-bootstrap` into `fetchBootstrap`
-/// while preserving Slice 3A's parallelized live production endpoints as a seamless fallback.
+/// Consolidated `GET /api/matrix/v1/agents/model-bootstrap` (`fetchBootstrap`) is the
+/// sole reader for model, destination, Work, and account bootstrap state.
 public struct ModelBootstrapTransport: Sendable {
-    public typealias ReadOffer = @MainActor @Sendable (NativeID) async
-        -> PhoneModelPickerReadResult<ManagedModelSnapshot>
-    public typealias ReadDestination = @MainActor @Sendable (NativeID) async
-        -> PhoneModelPickerReadResult<ManagedModelDestinationSnapshot>
-    public typealias ReadWorkSelection = @MainActor @Sendable (NativeID, NativeDispatchGate) async throws
-        -> WorkModelSelectionSnapshot
-    public typealias ReadWorkEligibility = @MainActor @Sendable (NativeID, NativeDispatchGate) async throws
-        -> WorkPlanEligibilitySnapshot
-    public typealias ReadWorkMachines = @MainActor @Sendable (AccountPlan, NativeDispatchGate) async throws
-        -> [WorkPlanMachine]
     public typealias WriteWorkSelection = @MainActor @Sendable (NativeID, WorkModelSelection, Int64,
                                                                  NativeDispatchGate) async throws
         -> WorkModelSelectionWriteResult
-    public typealias ReadAccount = @MainActor @Sendable () -> PhoneSubscriptionAccountReads
     public typealias FetchBootstrap = @MainActor @Sendable (_ principals: [NativeID],
                                                             _ includeAccount: Bool,
                                                             _ sinceRevision: Int64?,
                                                             _ etag: String?,
-                                                            _ isCurrent: @escaping NativeDispatchGate) async throws
+                                                            _ isCurrent: NativeDispatchGate) async throws
         -> ModelBootstrapFetchOutcome
 
-    public let readOffer: ReadOffer
-    public let readDestination: ReadDestination
-    public let readWorkSelection: ReadWorkSelection
-    public let readWorkEligibility: ReadWorkEligibility
-    public let readWorkMachines: ReadWorkMachines
+    public let fetchBootstrap: FetchBootstrap
     public let writeWorkSelection: WriteWorkSelection
-    public let readAccount: ReadAccount
-    public let fetchBootstrap: FetchBootstrap?
 
-    public init(readOffer: @escaping ReadOffer,
-                readDestination: @escaping ReadDestination,
-                readWorkSelection: @escaping ReadWorkSelection,
-                readWorkEligibility: @escaping ReadWorkEligibility,
-                readWorkMachines: @escaping ReadWorkMachines,
-                writeWorkSelection: @escaping WriteWorkSelection,
-                readAccount: @escaping ReadAccount,
-                fetchBootstrap: FetchBootstrap? = nil) {
-        self.readOffer = readOffer
-        self.readDestination = readDestination
-        self.readWorkSelection = readWorkSelection
-        self.readWorkEligibility = readWorkEligibility
-        self.readWorkMachines = readWorkMachines
-        self.writeWorkSelection = writeWorkSelection
-        self.readAccount = readAccount
+    public init(fetchBootstrap: @escaping FetchBootstrap,
+                writeWorkSelection: @escaping WriteWorkSelection = { _, _, _, _ in .conflict }) {
         self.fetchBootstrap = fetchBootstrap
+        self.writeWorkSelection = writeWorkSelection
     }
 }
 
@@ -142,13 +112,12 @@ public struct ModelBootstrapTransport: Sendable {
 /// `AssistantCard`, and `LiveAssistantProjections`.
 ///
 /// Guarantees:
-/// - Single-call Slice 3B `GET /api/matrix/v1/agents/model-bootstrap` with seamless fallback to
-///   parallel fan-out (`models`, `model-destinations`, `work`, `accountState`, and immediate
-///   post-eligibility per-plan `readMachines` with independent per-source timeouts).
-/// - Short TTL caching (default 30 s) + in-flight request coalescing per agent, account, and plan.
+/// - Sole-reader consolidated `GET /api/matrix/v1/agents/model-bootstrap` with full overall
+///   deadline budget and RFC 9110 ETag `304 Not Modified` caching.
+/// - Short TTL caching (default 30 s) + in-flight request coalescing per agent and account.
 /// - Immediate invalidation and cancellation of pre-write in-flight reads on writes & consent changes.
-/// - Preserves last verified snapshots on transient refresh failures with explicit error/stale state
-///   (never error-as-empty).
+/// - Preserves last verified snapshots read-only on transient refresh failures with bounded silent retry
+///   (never flashing error over a valid cached/active model).
 /// - Strict generation + live AI consent fencing on all async completions and durable cache writes.
 /// - Clean reset and departing-account durable cache purge on sign-out or account switch.
 @available(macOS 14.0, *)
@@ -376,23 +345,15 @@ public final class LiveModelBootstrapStore {
         }
 
         mutating func applyOfferResult(_ result: PhoneModelPickerReadResult<ManagedModelSnapshot>,
-                                       force: Bool,
-                                       wroteDuringRead: Bool = false,
-                                       markRetainedUnavailableDegraded: Bool = false) {
+                                       force: Bool) {
             Self.applySnapshotResult(result, current: &offer, state: &offerState, domain: .offer,
-                                     degraded: &degradedDomains, revision: \.revision, force: force,
-                                     wroteDuringRead: wroteDuringRead,
-                                     markRetainedUnavailableDegraded: markRetainedUnavailableDegraded)
+                                     degraded: &degradedDomains, revision: \.revision, force: force)
         }
 
         mutating func applyDestinationResult(_ result: PhoneModelPickerReadResult<ManagedModelDestinationSnapshot>,
-                                             force: Bool,
-                                             wroteDuringRead: Bool = false,
-                                             markRetainedUnavailableDegraded: Bool = false) {
+                                             force: Bool) {
             Self.applySnapshotResult(result, current: &destination, state: &destinationState, domain: .destination,
-                                     degraded: &degradedDomains, revision: \.revision, force: force,
-                                     wroteDuringRead: wroteDuringRead,
-                                     markRetainedUnavailableDegraded: markRetainedUnavailableDegraded)
+                                     degraded: &degradedDomains, revision: \.revision, force: force)
         }
 
         private static func applySnapshotResult<Snapshot>(
@@ -402,25 +363,23 @@ public final class LiveModelBootstrapStore {
             domain: Domain,
             degraded: inout Set<Domain>,
             revision: (Snapshot) -> Int64,
-            force: Bool,
-            wroteDuringRead: Bool,
-            markRetainedUnavailableDegraded: Bool
+            force: Bool
         ) {
             switch result {
             case let .value(value):
-                if !wroteDuringRead || revision(value) >= (current.map(revision) ?? .min) {
+                if revision(value) >= (current.map(revision) ?? .min) {
                     current = value
                     state = .ready
                     degraded.remove(domain)
                 }
             case .unavailable:
+                // Never clear degradation while retaining a cached snapshot:
+                // stale offers/destinations stay read-only until a fresh `.value` replaces them.
                 if current == nil {
                     degraded.remove(domain)
                     state = .unavailable
-                } else if markRetainedUnavailableDegraded {
-                    degraded.insert(domain)
                 } else {
-                    degraded.remove(domain)
+                    degraded.insert(domain)
                 }
             case .failed:
                 degraded.insert(domain)
@@ -441,6 +400,9 @@ public final class LiveModelBootstrapStore {
     public private(set) var accountPlanMachineStates: [AccountPlan: PhoneModelPickerReadState] = [:]
     /// Agents currently running a bounded silent backoff retry loop.
     public private(set) var retryingAgents: Set<NativeID> = []
+    public private(set) var degradedAccountPlans: Set<AccountPlan> = []
+    public var isOffline: Bool = false
+    public private(set) var isPairingReadInFlight: Bool = false
 
     @ObservationIgnored public let ttl: Duration
     @ObservationIgnored public let accountWarmTTL: Duration
@@ -458,11 +420,7 @@ public final class LiveModelBootstrapStore {
     @ObservationIgnored private var onWorkSelectionSaved: (@MainActor (NativeID, WorkModelSelectionSnapshot, @escaping NativeDispatchGate) -> Void)?
     @ObservationIgnored private var accountLoadedAt: ContinuousClock.Instant?
     @ObservationIgnored private var planMachinesLoadedAt: [AccountPlan: ContinuousClock.Instant] = [:]
-    public private(set) var degradedAccountPlans: Set<AccountPlan> = []
-    public var isOffline: Bool = false
-    public private(set) var isPairingReadInFlight: Bool = false
     @ObservationIgnored private var bootstrapValidators: [BootstrapScopeKey: BootstrapCacheValidator] = [:]
-    @ObservationIgnored private var bootstrapEndpointUnsupported = false
     @ObservationIgnored private var accountEpoch: UInt64 = 0
     private struct TrackedTask<Output: Sendable> {
         let id: UUID
@@ -471,10 +429,7 @@ public final class LiveModelBootstrapStore {
 
     @ObservationIgnored private var workPickers: [NativeID: PhoneModelPickerWorkSelection] = [:]
     @ObservationIgnored private var inFlightAgentTasks: [NativeID: TrackedTask<AgentEntry>] = [:]
-    @ObservationIgnored private var inFlightWorkSelectionTasks: [NativeID: TrackedTask<WorkModelSelectionSnapshot?>] = [:]
     @ObservationIgnored private var inFlightAccountTask: TrackedTask<Void>?
-    @ObservationIgnored private var inFlightAccountOnlyTask: TrackedTask<Void>?
-    @ObservationIgnored private var inFlightPlanMachineTasks: [AccountPlan: TrackedTask<[WorkPlanMachine]?>] = [:]
     @ObservationIgnored private var inFlightConsolidatedAccountReads: Set<UUID> = []
     @ObservationIgnored private var agentRetryTasks: [NativeID: TrackedTask<Void>] = [:]
     @ObservationIgnored private var accountRetryTask: TrackedTask<Void>?
@@ -600,10 +555,7 @@ public final class LiveModelBootstrapStore {
     var isWorkReadsAllowed: Bool { allowsWorkReads() }
 
     private func syncPairingReadInFlight() {
-        isPairingReadInFlight = inFlightAccountTask != nil
-            || inFlightAccountOnlyTask != nil
-            || !inFlightPlanMachineTasks.isEmpty
-            || !inFlightConsolidatedAccountReads.isEmpty
+        isPairingReadInFlight = inFlightAccountTask != nil || !inFlightConsolidatedAccountReads.isEmpty
     }
 
     private func beginConsolidatedAccountRead() -> UUID {
@@ -708,6 +660,10 @@ public final class LiveModelBootstrapStore {
     /// Silently heals stale, degraded, or failed account and active-agent entries
     /// on network/sync recovery or foreground return. Single-flight coalesced and
     /// non-destructive: healthy cached entries keep rendering cleanly with zero flicker.
+    ///
+    /// Runs target agent refreshes first (which bundle `includeAccount=1` when account
+    /// state is stale/degraded), then rechecks account health afterward so a degraded
+    /// account is still healed even when all active agents were already fresh.
     public func recoverOnReconnect(activeAgentPrincipals: [NativeID] = [],
                                    warmAccountIfCold: Bool = true,
                                    budget: PhoneModelPickerRead = .init()) async {
@@ -718,16 +674,9 @@ public final class LiveModelBootstrapStore {
         for (principal, entry) in entries where !entry.isFresh(at: currentNow, ttl: ttl) {
             targets.insert(principal)
         }
-        let accountDegraded = accountState.hasDegradedSources
-            || accountState.value?.hasAnyFailure == true
-            || !degradedAccountPlans.isEmpty
-            || accountPlanMachineStates.values.contains { $0 == .failed || $0 == .unavailable }
-            || accountRetryTask != nil
-        let shouldWarmAccount = allowsWorkReads() && (
-            accountDegraded || (warmAccountIfCold && !isAccountWarmFresh())
-        )
+        let hadAccountRetry = accountRetryTask != nil
         // Cancel delayed backoff timers for targets & account so recovery runs immediately.
-        if shouldWarmAccount {
+        if allowsWorkReads(), accountNeedsRecovery(warmAccountIfCold: warmAccountIfCold, hadAccountRetry: hadAccountRetry) {
             cancelAccountRetryTask()
         }
         for principal in targets {
@@ -735,11 +684,6 @@ public final class LiveModelBootstrapStore {
         }
         let orderedTargets = Array(targets)
         await withTaskGroup(of: Void.self) { group in
-            if shouldWarmAccount {
-                group.addTask { [self] in
-                    await self.warmAccount(force: false, budget: budget)
-                }
-            }
             for principal in orderedTargets {
                 group.addTask { [self] in
                     guard await self.scopeGeneration == generation, !Task.isCancelled else { return }
@@ -747,6 +691,21 @@ public final class LiveModelBootstrapStore {
                 }
             }
         }
+        guard isScopeCurrent(), scopeGeneration == generation, !Task.isCancelled else { return }
+        if allowsWorkReads(), accountNeedsRecovery(warmAccountIfCold: warmAccountIfCold, hadAccountRetry: hadAccountRetry) {
+            await warmAccount(force: false, budget: budget)
+        }
+    }
+
+    private func accountNeedsRecovery(warmAccountIfCold: Bool, hadAccountRetry: Bool) -> Bool {
+        let accountDegraded = accountState.hasDegradedSources
+            || accountState.value?.hasAnyFailure == true
+            || !degradedAccountPlans.isEmpty
+            || accountPlanMachineStates.values.contains { $0 == .failed || $0 == .unavailable }
+            || accountRetryTask != nil
+        return accountDegraded
+            || (hadAccountRetry && !isAccountWarmFresh())
+            || (warmAccountIfCold && !isAccountWarmFresh())
     }
 
     public func durableChipFace(for agentPrincipal: NativeID,
@@ -774,16 +733,28 @@ public final class LiveModelBootstrapStore {
         let pickerCurrent = workGate(generation: generation, workGeneration: startWorkGeneration)
         let calls = WorkSelectionCalls(
             read: { [weak self] principal, gate in
-                guard let self, pickerCurrent() else { throw NativeDomainClientFailure.cancelled }
-                return try await self.coalescedReadWorkSelection(principal: principal,
-                                                                 transport: transport,
-                                                                 generation: generation,
-                                                                 workGeneration: startWorkGeneration,
-                                                                 isCurrent: { pickerCurrent() && gate() })
+                guard let self, pickerCurrent(), gate() else { throw NativeDomainClientFailure.cancelled }
+                let record = try await self.fetchAgentRecord(
+                    for: principal, transport: transport,
+                    generation: generation, workGeneration: startWorkGeneration,
+                    isCurrent: { pickerCurrent() && gate() }
+                )
+                guard record.workSelectionState == .ready, let selection = record.workSelection else {
+                    throw NativeDomainClientFailure.invalidResponse
+                }
+                return selection
             },
             readEligibility: { [weak self] principal, gate in
-                guard self != nil, pickerCurrent() else { throw NativeDomainClientFailure.cancelled }
-                return try await transport.readWorkEligibility(principal, { pickerCurrent() && gate() })
+                guard let self, pickerCurrent(), gate() else { throw NativeDomainClientFailure.cancelled }
+                let record = try await self.fetchAgentRecord(
+                    for: principal, transport: transport,
+                    generation: generation, workGeneration: startWorkGeneration,
+                    isCurrent: { pickerCurrent() && gate() }
+                )
+                guard record.planEligibilityState == .ready, let eligibility = record.planEligibility else {
+                    throw NativeDomainClientFailure.invalidResponse
+                }
+                return eligibility
             },
             write: { principal, selection, revision, gate in
                 guard pickerCurrent(), gate() else { throw NativeDomainClientFailure.cancelled }
@@ -793,17 +764,6 @@ public final class LiveModelBootstrapStore {
                 return try await transport.writeWorkSelection(principal, selection, revision, {
                     pickerCurrent() && gate()
                 })
-            },
-            readMachines: { [weak self] plan, gate in
-                guard let self, pickerCurrent(), gate() else { throw NativeDomainClientFailure.cancelled }
-                if let cached = self.freshPlanMachines(for: plan) {
-                    return cached
-                }
-                guard let loaded = await self.planMachines(for: plan, force: false) else {
-                    throw NativeDomainClientFailure.invalidResponse
-                }
-                guard pickerCurrent(), gate() else { throw NativeDomainClientFailure.cancelled }
-                return loaded
             }
         )
         let picker = PhoneModelPickerWorkSelection(
@@ -823,6 +783,11 @@ public final class LiveModelBootstrapStore {
                 self.invalidate(agentPrincipal: agentPrincipal)
             }
         )
+        picker.reloadBootstrap = { [weak self] budget in
+            guard let self, pickerCurrent() else { return }
+            _ = await self.performBootstrap(for: agentPrincipal, force: false, budget: budget,
+                                            fromSilentRetry: false, bypassTTL: true)
+        }
         workPickers[agentPrincipal] = picker
         if let cached = entries[agentPrincipal] {
             syncWorkPicker(for: agentPrincipal, with: cached, fallbackToAccountMachines: true)
@@ -832,35 +797,36 @@ public final class LiveModelBootstrapStore {
 
     // MARK: - Account-Level Pre-Warm (Called from refreshDomainReads)
 
-    /// Stop the unstructured account flight and its fallback reads without
-    /// invalidating already verified account data on a short background trip.
+    /// Stop the unstructured account flight without invalidating already verified
+    /// account data on a short background trip.
     public func cancelAccountWarm() {
         cancelAccountRetryTask()
         inFlightAccountTask?.task.cancel()
         inFlightAccountTask = nil
-        inFlightAccountOnlyTask?.task.cancel()
-        inFlightAccountOnlyTask = nil
-        for task in inFlightPlanMachineTasks.values { task.task.cancel() }
-        inFlightPlanMachineTasks.removeAll()
         syncPairingReadInFlight()
     }
 
-    /// Pre-warms account subscriptions (`chatgpt-relay`, `provider-connections`, `account_connections_read`)
-    /// and all plans' Work machines in parallel so opening any chat or switching agents hits warm memory.
+    /// Pre-warms account subscriptions, connections, and all plans' Work machines via a single
+    /// consolidated `model-bootstrap` read so opening any chat or switching agents hits warm memory.
     public func warmAccount(force: Bool = false, budget: PhoneModelPickerRead = .init()) async {
         await performWarmAccount(force: force, budget: budget, fromSilentRetry: false)
     }
 
     private func performWarmAccount(force: Bool,
                                     budget: PhoneModelPickerRead,
-                                    fromSilentRetry: Bool) async {
+                                    fromSilentRetry: Bool,
+                                    bypassTTL: Bool = false) async {
         guard !Task.isCancelled, isScopeCurrent(), allowsWorkReads(), let transport else { return }
-        if !force, isAccountWarmFresh() {
+        if !force, !bypassTTL, isAccountWarmFresh() {
             return
         }
         if !force, let existing = inFlightAccountTask {
             await existing.task.value
             return
+        }
+        if force {
+            inFlightAccountTask?.task.cancel()
+            inFlightAccountTask = nil
         }
         if !fromSilentRetry {
             cancelAccountRetryTask()
@@ -878,39 +844,42 @@ public final class LiveModelBootstrapStore {
                 }
             }
             let scopeKey = BootstrapScopeKey(principals: [], includeAccount: true)
-            let validator = (!force && self.accountLoadedAt != nil && self.degradedAccountPlans.isEmpty
-                && AccountPlan.allCases.allSatisfy { self.accountPlanMachineStates[$0] == .ready })
-                ? self.bootstrapValidators[scopeKey] : nil
-            if let outcome = await self.tryConsolidatedFetch(
-                transport: transport, principals: [], includeAccount: true,
-                validator: validator, force: force, budget: budget,
-                current: current, trackPairingRead: false
-            ) {
-                guard current(), !Task.isCancelled else { return }
+            let canValidate = !force && !bypassTTL && self.accountLoadedAt != nil
+                && self.degradedAccountPlans.isEmpty
+                && AccountPlan.allCases.allSatisfy { self.accountPlanMachineStates[$0] == .ready }
+            let validator = canValidate ? self.bootstrapValidators[scopeKey] : nil
+            let outcome: ModelBootstrapFetchOutcome? = await budget.withinOverall {
+                try? await transport.fetchBootstrap(
+                    [], true,
+                    validator?.snapshotRevision,
+                    validator?.etag,
+                    current
+                )
+            } ?? nil
+            guard current(), !Task.isCancelled, self.accountEpoch == startAccountEpoch else { return }
+            if let outcome {
                 switch outcome {
                 case let .batch(batch):
-                    self.bootstrapEndpointUnsupported = false
                     self.recordBootstrapValidator(batch, for: scopeKey)
                     self.applyBootstrap(batch, generation: generation, workGeneration: startWorkGeneration, force: force)
-                    return
-                case .notModified:
-                    self.bootstrapEndpointUnsupported = false
-                    if self.accountEpoch == startAccountEpoch {
-                        self.refreshAccountTimestamps(at: self.now(), clearDegraded: true)
+                    if batch.account == nil && batch.planMachines.isEmpty {
+                        self.markAccountBootstrapFailed(force: force, workAllowed: true, startAccountEpoch: startAccountEpoch)
+                    }
+                    if !fromSilentRetry, (!self.isAccountFresh() || !self.degradedAccountPlans.isEmpty) {
+                        self.scheduleAccountRetry()
                     }
                     return
+                case .notModified:
+                    if validator != nil, self.accountState.value != nil {
+                        self.refreshAccountTimestamps(at: self.now(), clearDegraded: true)
+                        return
+                    }
                 case .unsupported:
-                    self.bootstrapEndpointUnsupported = true
+                    break
                 }
             }
-            guard current(), !Task.isCancelled else { return }
-            async let accountReload: Void = self.warmAccountStateOnly(force: force, within: budget)
-            async let machinesReload: Void = self.warmAllPlanMachines(force: force, within: budget)
-            _ = await (accountReload, machinesReload)
-            guard current(), !Task.isCancelled, self.accountEpoch == startAccountEpoch else { return }
-            let accountHealthy = self.isAccountStateHealthy
-            self.accountLoadedAt = accountHealthy ? self.now() : nil
-            if !fromSilentRetry, (!accountHealthy || !self.degradedAccountPlans.isEmpty) {
+            self.markAccountBootstrapFailed(force: force, workAllowed: true, startAccountEpoch: startAccountEpoch)
+            if !fromSilentRetry {
                 self.scheduleAccountRetry()
             }
         }
@@ -919,10 +888,11 @@ public final class LiveModelBootstrapStore {
         await task.value
     }
 
-    // MARK: - Per-Agent Parallel Bootstrap (Coalesced across Chip, Picker, Card, Projections)
+    // MARK: - Per-Agent Consolidated Bootstrap (Coalesced across Chip, Picker, Card, Projections)
 
-    /// Loads `models`, `model-destinations`, `work` (`selection` + `eligibility` + immediate
-    /// parallel `machines`), and `accountState` concurrently with in-flight coalescing and TTL caching.
+    /// Loads offer, destination, Work selection/eligibility/machines, and account state from
+    /// the sole consolidated `model-bootstrap` reader with full overall budget, in-flight
+    /// coalescing, TTL caching, and read-only SWR preservation on transient failure.
     @discardableResult
     public func bootstrap(for agentPrincipal: NativeID,
                           force: Bool = false,
@@ -934,9 +904,10 @@ public final class LiveModelBootstrapStore {
     private func performBootstrap(for agentPrincipal: NativeID,
                                   force: Bool,
                                   budget: PhoneModelPickerRead,
-                                  fromSilentRetry: Bool) async -> AgentEntry {
+                                  fromSilentRetry: Bool,
+                                  bypassTTL: Bool = false) async -> AgentEntry {
         guard isScopeCurrent(), let transport else { return AgentEntry() }
-        if !force, let cached = entries[agentPrincipal], cached.isFresh(at: now(), ttl: ttl) {
+        if !force, !bypassTTL, let cached = entries[agentPrincipal], cached.isFresh(at: now(), ttl: ttl) {
             return cached
         }
         let callerGeneration = scopeGeneration
@@ -956,6 +927,7 @@ public final class LiveModelBootstrapStore {
 
         let generation = scopeGeneration
         let startWorkGeneration = workGeneration
+        let startAccountEpoch = accountEpoch
         let startEpoch = entries[agentPrincipal]?.epoch ?? 0
         let taskID = UUID()
         let current = scopeGate(generation: generation)
@@ -969,35 +941,72 @@ public final class LiveModelBootstrapStore {
                     self.inFlightAgentTasks[agentPrincipal] = nil
                 }
             }
-            // Slice 3B single-call seam: try consolidated `GET /api/matrix/v1/agents/model-bootstrap` first,
-            // strictly bounded within `budget.withinConsolidated` so a slow/failing consolidated call
-            // never starves the parallel Slice 3A legacy fallback reads.
-            if let fetch = transport.fetchBootstrap, !self.bootstrapEndpointUnsupported || force {
-                let hasFreshAccountFacts = self.isAccountFresh()
-                    && (!workAllowed || AccountPlan.allCases.allSatisfy { self.freshPlanMachines(for: $0) != nil })
-                let includeAccount = !hasFreshAccountFacts
-                let scopeKey = BootstrapScopeKey(principals: [agentPrincipal], includeAccount: includeAccount)
-                let validator = (!force && self.entries[agentPrincipal]?.loadedAt != nil)
-                    ? self.bootstrapValidators[scopeKey] : nil
-                let outcome = await self.tryConsolidatedFetch(
-                    transport: transport, principals: [agentPrincipal], includeAccount: includeAccount,
-                    validator: validator, force: force, budget: budget,
-                    current: current, trackPairingRead: includeAccount
+            guard current(), !Task.isCancelled else { return AgentEntry() }
+            let hasDegradedPlanMachines = self.entries[agentPrincipal]?.degradedDomains.contains { domain in
+                if case .planMachines = domain { return true }
+                return false
+            } ?? false
+            let hasFreshAccountFacts = self.isAccountFresh()
+                && self.degradedAccountPlans.isEmpty
+                && !hasDegradedPlanMachines
+                && (!workAllowed || AccountPlan.allCases.allSatisfy { self.freshPlanMachines(for: $0) != nil })
+            let includeAccount = !hasFreshAccountFacts
+            let scopeKey = BootstrapScopeKey(principals: [agentPrincipal], includeAccount: includeAccount)
+            let validator = (!force && !bypassTTL && self.entries[agentPrincipal]?.loadedAt != nil)
+                ? self.bootstrapValidators[scopeKey] : nil
+
+            // A conditional read may return no body. Preserve settled absence
+            // (including unsupported Work selections) along with verified values.
+            if validator == nil {
+                var initial = self.entries[agentPrincipal] ?? AgentEntry()
+                if initial.offer == nil { initial.offerState = .loading }
+                if initial.destination == nil { initial.destinationState = .loading }
+                if workAllowed {
+                    if initial.workSelection == nil { initial.workSelectionState = .loading }
+                    if initial.planEligibility == nil { initial.planEligibilityState = .loading }
+                }
+                self.entries[agentPrincipal] = initial
+            }
+
+            let consolidatedToken = includeAccount ? self.beginConsolidatedAccountRead() : nil
+            defer { self.endConsolidatedAccountRead(consolidatedToken) }
+            let outcome: ModelBootstrapFetchOutcome? = await budget.withinOverall {
+                try? await transport.fetchBootstrap(
+                    [agentPrincipal],
+                    includeAccount,
+                    validator?.snapshotRevision,
+                    validator?.etag,
+                    current
                 )
-                guard current(), !Task.isCancelled else { return AgentEntry() }
-                if let outcome {
-                    switch outcome {
-                    case let .batch(batch):
-                        self.bootstrapEndpointUnsupported = false
+            } ?? nil
+            guard current(), !Task.isCancelled else { return AgentEntry() }
+
+            var appliedAccountInBatch = false
+            if let outcome {
+                switch outcome {
+                case let .batch(response):
+                    // A Connect landing supersedes the account portion of a
+                    // combined request, without discarding the agent's reply.
+                    let batch: ModelBootstrapBatchResponse
+                    if self.accountEpoch == startAccountEpoch {
+                        batch = response
                         self.recordBootstrapValidator(batch, for: scopeKey)
-                        self.applyBootstrap(batch, generation: generation, workGeneration: startWorkGeneration, force: force)
-                        guard current(), !Task.isCancelled else { return AgentEntry() }
-                        if !includeAccount, workCurrent(),
-                           let record = batch.agents.first(where: { $0.agentPrincipal == agentPrincipal }) {
+                    } else {
+                        batch = .init(agents: response.agents)
+                    }
+                    self.applyBootstrap(batch, generation: generation, workGeneration: startWorkGeneration, force: force)
+                    appliedAccountInBatch = batch.account != nil || !batch.planMachines.isEmpty
+                    guard current(), !Task.isCancelled else { return AgentEntry() }
+                    if let record = batch.agents.first(where: { $0.agentPrincipal == agentPrincipal }) {
+                        if includeAccount, !appliedAccountInBatch, self.accountState.value != nil {
+                            self.markAccountBootstrapFailed(force: force, workAllowed: workCurrent(),
+                                                            startAccountEpoch: startAccountEpoch)
+                        }
+                        if !includeAccount, workCurrent() {
                             await self.resolveMissingRankedMachineFactsIfNeeded(
                                 for: agentPrincipal,
                                 record: record,
-                                fetch: fetch,
+                                fetch: transport.fetchBootstrap,
                                 generation: generation,
                                 workGeneration: startWorkGeneration,
                                 within: budget,
@@ -1011,135 +1020,40 @@ public final class LiveModelBootstrapStore {
                             self.scheduleAgentRetry(for: agentPrincipal)
                         }
                         return self.entries[agentPrincipal] ?? resolved
-                    case .notModified:
-                        self.bootstrapEndpointUnsupported = false
-                        guard var updated = self.entries[agentPrincipal] else { break }
+                    }
+                case .notModified:
+                    if validator != nil, var updated = self.entries[agentPrincipal] {
                         if updated.epoch == startEpoch {
                             let refreshedAt = self.now()
-                            updated.loadedAt = refreshedAt
+                            updated.loadedAt = updated.needsRevalidation ? nil : refreshedAt
                             self.entries[agentPrincipal] = updated
-                            if includeAccount {
+                            if includeAccount, self.accountEpoch == startAccountEpoch {
                                 self.refreshAccountTimestamps(at: refreshedAt, clearDegraded: false)
                             }
                         }
                         return updated
-                    case .unsupported:
-                        self.bootstrapEndpointUnsupported = true
                     }
+                case .unsupported:
+                    break
                 }
             }
-
-            // Slice 3A live production path: run all independent domains CONCURRENTLY,
-            // with independent per-source bounded timeouts on offer & destination and
-            // immediate parallel machine fan-out as soon as eligibility resolves (zero starvation).
-            var initial = self.entries[agentPrincipal] ?? AgentEntry()
-            if initial.offer == nil { initial.offerState = .loading }
-            if initial.destination == nil { initial.destinationState = .loading }
-            if workAllowed {
-                if initial.workSelection == nil { initial.workSelectionState = .loading }
-                if initial.planEligibility == nil { initial.planEligibilityState = .loading }
-            }
-            self.entries[agentPrincipal] = initial
-
-            async let offerTask = budget.scopedWithinSource(isCurrent: current) {
-                await transport.readOffer(agentPrincipal)
-            }
-            async let destinationTask = budget.scopedWithinSource(isCurrent: current) {
-                await transport.readDestination(agentPrincipal)
-            }
-            async let workSelectionTask: WorkModelSelectionSnapshot? = workAllowed
-                ? self.readWorkSelectionBounded(for: agentPrincipal, transport: transport,
-                                                generation: generation, workGeneration: startWorkGeneration,
-                                                within: budget, isCurrent: workCurrent)
-                : nil
-            async let eligibilityAndMachinesTask: EligibilityAndMachinesResult = workAllowed
-                ? self.readEligibilityAndMachinesBounded(for: agentPrincipal, transport: transport,
-                                                         force: force, within: budget, isCurrent: workCurrent)
-                : .empty
-            async let accountTask: Void = self.warmAccountStateOnly(force: force, within: budget)
-
-            let (offerResult, destinationResult, workSelection, eligAndMachines, _) = await (
-                offerTask, destinationTask, workSelectionTask, eligibilityAndMachinesTask, accountTask
-            )
-            // On scope loss / retirement / cancellation, NEVER return another account's entry.
-            guard current(), !Task.isCancelled else { return AgentEntry() }
 
             let workStillAllowed = workAllowed && workCurrent()
-            var merged = self.entries[agentPrincipal] ?? AgentEntry()
-            // If a write bumped epoch mid-flight, do not overwrite newer written snapshots!
-            let wroteDuringRead = merged.epoch != startEpoch
-
-            merged.applyOfferResult(offerResult, force: force, wroteDuringRead: wroteDuringRead,
-                                    markRetainedUnavailableDegraded: true)
-            merged.applyDestinationResult(destinationResult, force: force, wroteDuringRead: wroteDuringRead,
-                                          markRetainedUnavailableDegraded: true)
-
-            if workStillAllowed {
-                if let workSelection {
-                    if !wroteDuringRead || workSelection.revision >= merged.workSelection?.revision ?? .min {
-                        merged.workSelection = workSelection
-                        merged.workSelectionState = .ready
-                        merged.degradedDomains.remove(.workSelection)
-                    }
-                } else {
-                    merged.degradedDomains.insert(.workSelection)
-                    merged.workSelectionState = (!force && merged.workSelection != nil) ? .ready : .failed
-                }
-
-                if let eligibility = eligAndMachines.eligibility {
-                    merged.planEligibility = eligibility
-                    merged.planEligibilityState = .ready
-                    merged.degradedDomains.remove(.planEligibility)
-                    let selectableSet = Set(eligibility.plans.compactMap {
-                        $0.status == .selectable ? AccountPlan(rawValue: $0.plan) : nil
-                    })
-                    for plan in AccountPlan.allCases where !selectableSet.contains(plan) {
-                        merged.degradedDomains.remove(.planMachines(plan))
-                    }
-                    var nextMachines = merged.planMachines.filter { selectableSet.contains($0.key) }
-                    var nextStates = merged.planMachineStates.filter { selectableSet.contains($0.key) }
-                    for (plan, list) in eligAndMachines.machines {
-                        nextMachines[plan] = list
-                        merged.degradedDomains.remove(.planMachines(plan))
-                    }
-                    for (plan, state) in eligAndMachines.machineStates {
-                        if state == .failed {
-                            merged.degradedDomains.insert(.planMachines(plan))
-                            if nextMachines[plan] == nil, let cached = self.accountPlanMachines[plan] {
-                                nextMachines[plan] = cached
-                            }
-                            nextStates[plan] = (!force && nextMachines[plan] != nil) ? .ready : .failed
-                        } else {
-                            nextStates[plan] = state
-                            merged.degradedDomains.remove(.planMachines(plan))
-                        }
-                    }
-                    merged.planMachines = nextMachines
-                    merged.planMachineStates = nextStates
-                } else {
-                    merged.degradedDomains.insert(.planEligibility)
-                    let retainCached = !force && merged.planEligibility != nil
-                    merged.planEligibilityState = retainCached ? .ready : .failed
-                    for plan in merged.planMachines.keys {
-                        merged.degradedDomains.insert(.planMachines(plan))
-                        if !retainCached { merged.planMachineStates[plan] = .failed }
-                    }
-                }
+            let merged = self.markAgentBootstrapFailed(
+                for: agentPrincipal,
+                force: force,
+                workAllowed: workStillAllowed,
+                startEpoch: startEpoch
+            )
+            if includeAccount, !appliedAccountInBatch {
+                self.markAccountBootstrapFailed(
+                    force: force,
+                    workAllowed: workStillAllowed,
+                    startAccountEpoch: startAccountEpoch
+                )
             }
-
-            merged.loadedAt = (!wroteDuringRead && !merged.needsRevalidation) ? self.now() : nil
-            self.entries[agentPrincipal] = merged
-            if workStillAllowed {
-                self.syncWorkPicker(for: agentPrincipal, with: merged)
-            }
-            self.persistDurableChip(for: agentPrincipal, entry: merged)
-            if !fromSilentRetry {
-                if merged.needsRevalidation {
-                    self.scheduleAgentRetry(for: agentPrincipal)
-                }
-                if !self.isAccountStateHealthy {
-                    self.scheduleAccountRetry()
-                }
+            if !fromSilentRetry, merged.needsRevalidation {
+                self.scheduleAgentRetry(for: agentPrincipal)
             }
             return self.entries[agentPrincipal] ?? merged
         }
@@ -1147,7 +1061,7 @@ public final class LiveModelBootstrapStore {
         return await task.value
     }
 
-    /// Applies a consolidated bootstrap batch response (Slice 3B) atomically into
+    /// Applies a consolidated bootstrap batch response atomically into
     /// memory, shared Work pickers, shared account state, and the durable SWR chip cache.
     public func applyBootstrap(_ batch: ModelBootstrapBatchResponse) {
         applyBootstrap(batch, generation: scopeGeneration, workGeneration: workGeneration)
@@ -1175,9 +1089,11 @@ public final class LiveModelBootstrapStore {
                 }
             }
             for (plan, state) in batch.planMachineStates where batch.planMachines[plan] == nil {
-                if state == .failed, accountPlanMachines[plan] != nil {
+                if state == .failed || state == .unavailable {
                     degradedAccountPlans.insert(plan)
                     planMachinesLoadedAt[plan] = nil
+                    accountPlanMachineStates[plan] = !force && state == .failed && accountPlanMachines[plan] != nil
+                        ? .ready : state
                 } else {
                     accountPlanMachineStates[plan] = state
                     planMachinesLoadedAt[plan] = nil
@@ -1224,13 +1140,21 @@ public final class LiveModelBootstrapStore {
                     let selectableSet = Set(eligibility.plans.compactMap {
                         $0.status == .selectable ? AccountPlan(rawValue: $0.plan) : nil
                     })
+                    for plan in AccountPlan.allCases where !selectableSet.contains(plan) {
+                        merged.degradedDomains.remove(.planMachines(plan))
+                    }
                     merged.planMachines = merged.planMachines.filter { selectableSet.contains($0.key) }
                     merged.planMachineStates = merged.planMachineStates.filter { selectableSet.contains($0.key) }
                 } else if record.planEligibilityState == .failed {
                     merged.degradedDomains.insert(.planEligibility)
-                    merged.planEligibilityState = (!force && merged.planEligibility != nil) ? .ready : .failed
+                    let retainCached = !force && merged.planEligibility != nil
+                    merged.planEligibilityState = retainCached ? .ready : .failed
+                    for plan in merged.planMachines.keys {
+                        merged.degradedDomains.insert(.planMachines(plan))
+                        if !retainCached { merged.planMachineStates[plan] = .failed }
+                    }
                 }
-                applyResolvedRecordMachines(record: record, batch: batch, into: &merged)
+                applyResolvedRecordMachines(record: record, batch: batch, force: force, into: &merged)
             }
             merged.loadedAt = merged.needsRevalidation ? nil : timestamp
             entries[record.agentPrincipal] = merged
@@ -1242,11 +1166,12 @@ public final class LiveModelBootstrapStore {
     }
 
     /// Resolves per-agent ranked machine IDs against fresh cached account facts (from
-    /// `accountSnapshot` or prior `planMachines` reads) and inline record machines,
+    /// `accountSnapshot` or prior consolidated reads) and inline record machines,
     /// preserving live/online status and ranked order. When any ranked UUID still lacks
     /// facts, never synthesizes fake `.offline` machines or marks the plan `.ready`.
     private func applyResolvedRecordMachines(record: AgentModelBootstrapRecord,
                                              batch: ModelBootstrapBatchResponse,
+                                             force: Bool,
                                              into merged: inout AgentEntry) {
         let handledRankedPlans = Set(record.rankedMachineIDs.keys)
         for (plan, rankedIDs) in record.rankedMachineIDs {
@@ -1273,24 +1198,36 @@ public final class LiveModelBootstrapStore {
             if missingFact {
                 merged.planMachines[plan] = resolved
                 merged.planMachineStates[plan] = .unavailable
+                merged.degradedDomains.insert(.planMachines(plan))
             } else {
                 merged.planMachines[plan] = resolved
                 merged.planMachineStates[plan] = .ready
+                merged.degradedDomains.remove(.planMachines(plan))
             }
         }
         let fallbackMachines = record.planMachines.isEmpty ? batch.planMachines : record.planMachines
         let fallbackStates = record.planMachineStates.isEmpty ? batch.planMachineStates : record.planMachineStates
         for (plan, list) in fallbackMachines where !handledRankedPlans.contains(plan) {
             merged.planMachines[plan] = list
+            merged.degradedDomains.remove(.planMachines(plan))
         }
         for (plan, state) in fallbackStates where !handledRankedPlans.contains(plan) {
-            merged.planMachineStates[plan] = state
+            if state == .failed {
+                merged.degradedDomains.insert(.planMachines(plan))
+                if merged.planMachines[plan] == nil, let cached = accountPlanMachines[plan] {
+                    merged.planMachines[plan] = cached
+                }
+                merged.planMachineStates[plan] = (!force && merged.planMachines[plan] != nil) ? .ready : .failed
+            } else {
+                merged.planMachineStates[plan] = state
+                merged.degradedDomains.remove(.planMachines(plan))
+            }
         }
     }
 
     /// When an agent-only (`includeAccount=0`) bootstrap returns ranked machine UUIDs
     /// absent from cached account facts, performs one bounded `includeAccount=1` refresh
-    /// (with targeted `planMachines` fallback) so reachable Macs resolve to true liveness
+    /// within the remaining overall budget so reachable Macs resolve to true liveness
     /// instead of remaining unconfirmed or being fabricated as offline.
     private func resolveMissingRankedMachineFactsIfNeeded(
         for agentPrincipal: NativeID,
@@ -1308,145 +1245,66 @@ public final class LiveModelBootstrapStore {
         guard !missingPlans.isEmpty, workCurrent(), !Task.isCancelled else { return }
 
         let accountScopeKey = BootstrapScopeKey(principals: [agentPrincipal], includeAccount: true)
+        let startAccountEpoch = accountEpoch
         let consolidatedToken = beginConsolidatedAccountRead()
-        let refreshOutcome: ModelBootstrapFetchOutcome? = await {
-            defer { self.endConsolidatedAccountRead(consolidatedToken) }
-            return await budget.withinSource {
-                try? await fetch([agentPrincipal], true, nil, nil, isCurrent)
-            } ?? nil
-        }()
-        guard isCurrent(), workCurrent(), !Task.isCancelled else { return }
+        defer { endConsolidatedAccountRead(consolidatedToken) }
+        let refreshOutcome: ModelBootstrapFetchOutcome? = await budget.withinOverall {
+            try? await fetch([agentPrincipal], true, nil, nil, isCurrent)
+        } ?? nil
+        guard isCurrent(), workCurrent(), !Task.isCancelled, accountEpoch == startAccountEpoch else { return }
         if case let .batch(accountBatch)? = refreshOutcome {
-            if accountBatch.etag != nil || accountBatch.snapshotRevision != nil {
-                bootstrapValidators[accountScopeKey] = BootstrapCacheValidator(
-                    etag: accountBatch.etag,
-                    snapshotRevision: accountBatch.snapshotRevision
-                )
-            }
+            recordBootstrapValidator(accountBatch, for: accountScopeKey)
             applyBootstrap(accountBatch, generation: generation, workGeneration: expectedWorkGeneration)
-            return
         }
-
-        // If `includeAccount=1` was unavailable or timed out, try targeted per-plan reads.
-        for plan in missingPlans {
-            guard workCurrent(), !Task.isCancelled else { return }
-            _ = await planMachines(for: plan, force: true, budget: budget)
-        }
-        guard isCurrent(), workCurrent(), !Task.isCancelled, var updated = entries[agentPrincipal] else { return }
-        let emptyBatch = ModelBootstrapBatchResponse(agents: [])
-        applyResolvedRecordMachines(record: record, batch: emptyBatch, into: &updated)
-        entries[agentPrincipal] = updated
-        syncWorkPicker(for: agentPrincipal, with: updated)
     }
 
     // MARK: - Projection & Shared Component Coalesced Helpers
 
     /// Shared `work_selection_read` for `LiveAssistantProjections.loadPlace` — reuses
-    /// cached or in-flight bootstrap work selection instead of duplicating HTTP calls.
+    /// cached or in-flight consolidated bootstrap instead of duplicating HTTP calls.
     public func workSelection(for agentPrincipal: NativeID,
                               force: Bool = false,
                               revalidate: Bool = false,
                               budget: PhoneModelPickerRead = .init()) async -> WorkModelSelectionSnapshot? {
-        guard isScopeCurrent(), allowsWorkReads(), let transport else { return nil }
+        guard isScopeCurrent(), allowsWorkReads(), transport != nil else { return nil }
         // Foreground glyph refresh bypasses the TTL but still shares in-flight reads.
         if !force, !revalidate, let cached = entries[agentPrincipal],
-           cached.workSelectionState == .ready,
+           cached.isWorkSelectionAuthoritativeForWrite,
            let snapshot = cached.workSelection,
            cached.isFresh(at: now(), ttl: ttl) {
             return snapshot
         }
         let generation = scopeGeneration
         let startWorkGeneration = workGeneration
-        let current = workGate(generation: generation, workGeneration: startWorkGeneration)
-        if !force, let agentTask = inFlightAgentTasks[agentPrincipal] {
-            let entry = await agentTask.task.value
-            guard current(), !Task.isCancelled else { return nil }
-            return entry.workSelection
-        }
-        if !force, let existing = inFlightWorkSelectionTasks[agentPrincipal] {
-            let value = await existing.task.value
-            guard current(), !Task.isCancelled else { return nil }
-            return value
-        }
-        let startEpoch = entries[agentPrincipal]?.epoch ?? 0
-        return await startTrackedWorkSelectionRead(for: agentPrincipal, generation: generation) {
-            let answer = await budget.withinSource {
-                try? await transport.readWorkSelection(agentPrincipal, current)
-            } ?? nil
-            guard current(), !Task.isCancelled else { return nil }
-            var entry = self.entries[agentPrincipal] ?? AgentEntry()
-            let wroteDuringRead = entry.epoch != startEpoch
-            if let answer {
-                if !wroteDuringRead || answer.revision >= entry.workSelection?.revision ?? .min {
-                    entry.workSelection = answer
-                    entry.workSelectionState = .ready
-                    entry.degradedDomains.remove(.workSelection)
-                }
-            } else if !wroteDuringRead {
-                entry.degradedDomains.insert(.workSelection)
-                entry.workSelectionState = (!force && entry.workSelection != nil) ? .ready : .failed
-            }
-            self.entries[agentPrincipal] = entry
-            self.syncWorkPicker(for: agentPrincipal, with: entry)
-            if answer == nil {
-                self.scheduleAgentRetry(for: agentPrincipal)
-            }
-            return entry.workSelection
-        }
+        let entry = await performBootstrap(for: agentPrincipal, force: force, budget: budget,
+                                           fromSilentRetry: false, bypassTTL: revalidate)
+        guard scopeGeneration == generation,
+              workGeneration == startWorkGeneration,
+              isScopeCurrent(), allowsWorkReads(), !Task.isCancelled else { return nil }
+        // The projection persists successful reads as verified. Keep stale
+        // selections for picker display only, never as a new place readback.
+        return entry.isWorkSelectionAuthoritativeForWrite ? entry.workSelection : nil
     }
 
-    /// Shared `work_subscription_read` for one plan, coalesced across all agents, pickers,
-    /// and `LiveAssistantProjections`, with its own independent per-source timeout.
+    /// Shared Work plan machines for `LiveAssistantProjections` and pickers,
+    /// hydrated from the consolidated `model-bootstrap` account snapshot.
     public func planMachines(for plan: AccountPlan,
                              force: Bool = false,
                              revalidate: Bool = false,
                              budget: PhoneModelPickerRead = .init()) async -> [WorkPlanMachine]? {
-        guard isScopeCurrent(), allowsWorkReads(), let transport else { return nil }
+        guard isScopeCurrent(), allowsWorkReads(), transport != nil else { return nil }
         if !force, !revalidate, let cached = freshPlanMachines(for: plan) {
             return cached
         }
         let generation = scopeGeneration
         let startWorkGeneration = workGeneration
-        let current = workGate(generation: generation, workGeneration: startWorkGeneration)
-        if !force, let existing = inFlightPlanMachineTasks[plan] {
-            let value = await existing.task.value
-            guard current(), !Task.isCancelled else { return nil }
-            return value
-        }
-        let startAccountEpoch = accountEpoch
-        let taskID = UUID()
-        let task = Task<[WorkPlanMachine]?, Never> { @MainActor in
-            defer {
-                if self.scopeGeneration == generation,
-                   self.inFlightPlanMachineTasks[plan]?.id == taskID {
-                    self.inFlightPlanMachineTasks[plan] = nil
-                    self.syncPairingReadInFlight()
-                }
-            }
-            let answer = await budget.withinSource {
-                try? await transport.readWorkMachines(plan, current)
-            } ?? nil
-            guard current(), !Task.isCancelled else { return nil }
-            if let answer {
-                self.accountPlanMachines[plan] = answer
-                self.accountPlanMachineStates[plan] = .ready
-                self.degradedAccountPlans.remove(plan)
-                if self.accountEpoch == startAccountEpoch {
-                    self.planMachinesLoadedAt[plan] = self.now()
-                }
-            } else {
-                // SWR reliability: preserve verified machines on transient failure while
-                // marking this plan stale for silent recovery; explicit Retry (`force: true`)
-                // and cold failure surface `.failed`.
-                self.degradedAccountPlans.insert(plan)
-                self.planMachinesLoadedAt[plan] = nil
-                self.accountPlanMachineStates[plan] = (!force && self.accountPlanMachines[plan] != nil) ? .ready : .failed
-            }
-            return answer
-        }
-        inFlightPlanMachineTasks[plan] = TrackedTask(id: taskID, task: task)
-        syncPairingReadInFlight()
-        return await task.value
+        // The plan TTL was checked above. A longer foreground warm window
+        // must not suppress this on-demand read when the plan has expired.
+        await performWarmAccount(force: force, budget: budget, fromSilentRetry: false, bypassTTL: true)
+        guard scopeGeneration == generation,
+              workGeneration == startWorkGeneration,
+              isScopeCurrent(), allowsWorkReads(), !Task.isCancelled else { return nil }
+        return freshPlanMachines(for: plan)
     }
 
     // MARK: - Immediate Write Recording & Invalidation
@@ -1519,6 +1377,9 @@ public final class LiveModelBootstrapStore {
         persistDurableChip(for: agentPrincipal, entry: entry)
     }
 
+    /// A successful Connect poll supersedes prior account reads, including
+    /// responses bundled with a still-valid agent request. Discard their
+    /// account validators and refresh plan facts on the next demand.
     public func recordAccountConnectionsLanded(_ registry: AccountConnections) {
         guard isScopeCurrent() else { return }
         accountState.landed(registry)
@@ -1567,18 +1428,9 @@ public final class LiveModelBootstrapStore {
         bootstrapValidators = bootstrapValidators.filter { !$0.key.principals.contains(agentPrincipal) }
     }
 
-    private struct EligibilityAndMachinesResult: Sendable {
-        let eligibility: WorkPlanEligibilitySnapshot?
-        let machines: [AccountPlan: [WorkPlanMachine]]
-        let machineStates: [AccountPlan: PhoneModelPickerReadState]
-
-        static let empty = Self(eligibility: nil, machines: [:], machineStates: [:])
-    }
-
     private func cancelInFlightAgentReads(for agentPrincipal: NativeID) {
         cancelAgentRetryTask(for: agentPrincipal)
         inFlightAgentTasks.removeValue(forKey: agentPrincipal)?.task.cancel()
-        inFlightWorkSelectionTasks.removeValue(forKey: agentPrincipal)?.task.cancel()
     }
 
     private func unregisterRetryTask(_ id: UUID) {
@@ -1654,10 +1506,6 @@ public final class LiveModelBootstrapStore {
         }
     }
 
-    private var isAccountStateHealthy: Bool {
-        !accountState.hasDegradedSources && accountState.value?.hasAnyFailure != true
-    }
-
     private func recordBootstrapValidator(_ batch: ModelBootstrapBatchResponse, for scopeKey: BootstrapScopeKey) {
         if batch.etag != nil || batch.snapshotRevision != nil {
             bootstrapValidators[scopeKey] = BootstrapCacheValidator(
@@ -1674,28 +1522,10 @@ public final class LiveModelBootstrapStore {
         }
     }
 
-    private func tryConsolidatedFetch(transport: ModelBootstrapTransport,
-                                      principals: [NativeID],
-                                      includeAccount: Bool,
-                                      validator: BootstrapCacheValidator?,
-                                      force: Bool,
-                                      budget: PhoneModelPickerRead,
-                                      current: @escaping NativeDispatchGate,
-                                      trackPairingRead: Bool) async -> ModelBootstrapFetchOutcome? {
-        guard let fetch = transport.fetchBootstrap, !bootstrapEndpointUnsupported || force else { return nil }
-        let consolidatedToken = trackPairingRead ? beginConsolidatedAccountRead() : nil
-        defer { endConsolidatedAccountRead(consolidatedToken) }
-        return await budget.withinConsolidated {
-            try? await fetch(principals, includeAccount, validator?.snapshotRevision, validator?.etag, current)
-        } ?? nil
-    }
-
     private func cancelAllActiveWorkReads() {
         cancelAllRetryTasks()
         for task in inFlightAgentTasks.values { task.task.cancel() }
         inFlightAgentTasks.removeAll()
-        for task in inFlightWorkSelectionTasks.values { task.task.cancel() }
-        inFlightWorkSelectionTasks.removeAll()
         cancelAccountWarm()
         inFlightConsolidatedAccountReads.removeAll()
         syncPairingReadInFlight()
@@ -1820,7 +1650,6 @@ public final class LiveModelBootstrapStore {
         accountPlanMachines.removeAll()
         accountPlanMachineStates.removeAll()
         clearAccountCacheState(resetOffline: true)
-        bootstrapEndpointUnsupported = false
         if resetStartupReads {
             WorkStartupReads.shared.reset()
         }
@@ -1835,171 +1664,70 @@ public final class LiveModelBootstrapStore {
         return machines
     }
 
-    private func warmAccountStateOnly(force: Bool, within budget: PhoneModelPickerRead) async {
-        guard !Task.isCancelled, isScopeCurrent(), let transport else { return }
-        if !force, isAccountFresh() { return }
-        if !force, let existing = inFlightAccountOnlyTask {
-            await existing.task.value
-            return
-        }
-        let generation = scopeGeneration
-        let startEpoch = accountEpoch
-        let taskID = UUID()
-        let task = Task<Void, Never> { @MainActor in
-            defer {
-                if self.scopeGeneration == generation, self.inFlightAccountOnlyTask?.id == taskID {
-                    self.inFlightAccountOnlyTask = nil
-                    self.syncPairingReadInFlight()
-                }
-            }
-            let reads = transport.readAccount()
-            await self.accountState.reload(reads, within: budget,
-                                           preserveVerifiedOnFailure: !force,
-                                           retainDataOnFailure: true)
-            guard self.scopeGeneration == generation, self.isScopeCurrent(),
-                  self.accountEpoch == startEpoch, !Task.isCancelled else { return }
-            if !self.accountState.hasDegradedSources && self.accountState.value?.hasAnyFailure != true {
-                self.accountLoadedAt = self.now()
-            } else {
-                self.accountLoadedAt = nil
+    /// Marks an agent entry degraded after a consolidated bootstrap failure while preserving
+    /// last verified snapshots read-only for SWR display (never flashing error over a valid model).
+    @discardableResult
+    private func markAgentBootstrapFailed(for agentPrincipal: NativeID,
+                                          force: Bool,
+                                          workAllowed: Bool,
+                                          startEpoch: UInt64) -> AgentEntry {
+        var merged = entries[agentPrincipal] ?? AgentEntry()
+        guard merged.epoch == startEpoch else { return merged }
+        merged.degradedDomains.insert(.offer)
+        merged.offerState = (!force && merged.offer != nil) ? .ready : .failed
+        merged.degradedDomains.insert(.destination)
+        merged.destinationState = (!force && merged.destination != nil) ? .ready : .failed
+        if workAllowed {
+            merged.degradedDomains.insert(.workSelection)
+            merged.workSelectionState = (!force && merged.workSelection != nil) ? .ready : .failed
+            merged.degradedDomains.insert(.planEligibility)
+            let retainCached = !force && merged.planEligibility != nil
+            merged.planEligibilityState = retainCached ? .ready : .failed
+            for plan in merged.planMachines.keys {
+                merged.degradedDomains.insert(.planMachines(plan))
+                if !retainCached { merged.planMachineStates[plan] = .failed }
             }
         }
-        inFlightAccountOnlyTask = TrackedTask(id: taskID, task: task)
-        syncPairingReadInFlight()
-        await task.value
+        merged.loadedAt = nil
+        entries[agentPrincipal] = merged
+        if workAllowed {
+            syncWorkPicker(for: agentPrincipal, with: merged)
+        }
+        return merged
     }
 
-    private func warmAllPlanMachines(force: Bool, within budget: PhoneModelPickerRead) async {
-        guard isScopeCurrent(), allowsWorkReads() else { return }
-        await withTaskGroup(of: Void.self) { group in
+    private func markAccountBootstrapFailed(force: Bool,
+                                            workAllowed: Bool,
+                                            startAccountEpoch: UInt64) {
+        guard accountEpoch == startAccountEpoch else { return }
+        accountState.markBootstrapFailed(isCurrent: isScopeCurrent, preserveVerifiedOnFailure: !force)
+        accountLoadedAt = nil
+        if workAllowed {
             for plan in AccountPlan.allCases {
-                group.addTask { [self] in
-                    guard !Task.isCancelled else { return }
-                    _ = await self.planMachines(for: plan, force: force, budget: budget)
-                }
+                degradedAccountPlans.insert(plan)
+                planMachinesLoadedAt[plan] = nil
+                accountPlanMachineStates[plan] = (!force && accountPlanMachines[plan] != nil) ? .ready : .failed
             }
         }
     }
 
-    private func coalescedReadWorkSelection(principal: NativeID,
-                                            transport: ModelBootstrapTransport,
-                                            generation: UInt64,
-                                            workGeneration expectedWorkGeneration: UInt64,
-                                            isCurrent: NativeDispatchGate) async throws
-        -> WorkModelSelectionSnapshot {
-        if let existing = inFlightWorkSelectionTasks[principal],
-           let value = await existing.task.value {
-            guard scopeGeneration == generation,
-                  workGeneration == expectedWorkGeneration,
-                  isScopeCurrent(),
-                  allowsWorkReads(),
-                  isCurrent() else { throw NativeDomainClientFailure.cancelled }
-            return value
+    private func fetchAgentRecord(for principal: NativeID,
+                                  transport: ModelBootstrapTransport,
+                                  generation: UInt64,
+                                  workGeneration expectedWorkGeneration: UInt64,
+                                  isCurrent: NativeDispatchGate) async throws
+        -> AgentModelBootstrapRecord {
+        let stillCurrent = workGate(generation: generation, workGeneration: expectedWorkGeneration)
+        guard stillCurrent(), isCurrent(), !Task.isCancelled else { throw NativeDomainClientFailure.cancelled }
+        let outcome = try await transport.fetchBootstrap([principal], false, nil, nil) {
+            stillCurrent() && isCurrent()
         }
-        let result = try await transport.readWorkSelection(principal, isCurrent)
-        guard scopeGeneration == generation,
-              workGeneration == expectedWorkGeneration,
-              isScopeCurrent(),
-              allowsWorkReads(),
-              isCurrent() else { throw NativeDomainClientFailure.cancelled }
-        return result
-    }
-
-    private func startTrackedWorkSelectionRead(
-        for agentPrincipal: NativeID,
-        generation: UInt64,
-        operation: @escaping @MainActor () async -> WorkModelSelectionSnapshot?
-    ) async -> WorkModelSelectionSnapshot? {
-        let taskID = UUID()
-        let task = Task<WorkModelSelectionSnapshot?, Never> { @MainActor in
-            defer {
-                if self.scopeGeneration == generation,
-                   self.inFlightWorkSelectionTasks[agentPrincipal]?.id == taskID {
-                    self.inFlightWorkSelectionTasks[agentPrincipal] = nil
-                }
-            }
-            return await operation()
+        guard stillCurrent(), isCurrent(), !Task.isCancelled else { throw NativeDomainClientFailure.cancelled }
+        guard case let .batch(batch) = outcome,
+              let record = batch.agents.first(where: { $0.agentPrincipal == principal }) else {
+            throw NativeDomainClientFailure.invalidResponse
         }
-        inFlightWorkSelectionTasks[agentPrincipal] = TrackedTask(id: taskID, task: task)
-        return await task.value
-    }
-
-    private func readWorkSelectionBounded(for agentPrincipal: NativeID,
-                                          transport: ModelBootstrapTransport,
-                                          generation: UInt64,
-                                          workGeneration expectedWorkGeneration: UInt64,
-                                          within budget: PhoneModelPickerRead,
-                                          isCurrent: @escaping NativeDispatchGate) async
-        -> WorkModelSelectionSnapshot? {
-        if let existing = inFlightWorkSelectionTasks[agentPrincipal] {
-            let value = await existing.task.value
-            guard scopeGeneration == generation,
-                  workGeneration == expectedWorkGeneration,
-                  isCurrent(), !Task.isCancelled else { return nil }
-            return value
-        }
-        return await startTrackedWorkSelectionRead(for: agentPrincipal, generation: generation) {
-            let answer = await budget.withinSource {
-                try? await transport.readWorkSelection(agentPrincipal, isCurrent)
-            } ?? nil
-            guard self.scopeGeneration == generation,
-                  self.workGeneration == expectedWorkGeneration,
-                  isCurrent(), !Task.isCancelled else { return nil }
-            return answer
-        }
-    }
-
-    /// Reads eligibility and immediately fans out parallel per-plan machine reads
-    /// the moment eligibility settles — never waiting on `offer`, `destination`, or `account`.
-    private func readEligibilityAndMachinesBounded(for agentPrincipal: NativeID,
-                                                   transport: ModelBootstrapTransport,
-                                                   force: Bool,
-                                                   within budget: PhoneModelPickerRead,
-                                                   isCurrent: @escaping NativeDispatchGate) async
-        -> EligibilityAndMachinesResult {
-        guard isCurrent(), !Task.isCancelled else { return .empty }
-        let eligibility = await budget.withinSource {
-            try? await transport.readWorkEligibility(agentPrincipal, isCurrent)
-        } ?? nil
-        guard isCurrent(), !Task.isCancelled, let eligibility else {
-            return EligibilityAndMachinesResult(eligibility: nil, machines: [:], machineStates: [:])
-        }
-        let selectablePlans = eligibility.plans.compactMap {
-            $0.status == .selectable ? AccountPlan(rawValue: $0.plan) : nil
-        }
-        guard !selectablePlans.isEmpty else {
-            return EligibilityAndMachinesResult(eligibility: eligibility, machines: [:], machineStates: [:])
-        }
-        let planResults: [(AccountPlan, [WorkPlanMachine]?)] = await withTaskGroup(
-            of: (AccountPlan, [WorkPlanMachine]?).self
-        ) { group in
-            for plan in selectablePlans {
-                group.addTask { [self] in
-                    let machines = await self.planMachines(for: plan, force: force, budget: budget)
-                    return (plan, machines)
-                }
-            }
-            var collected: [(AccountPlan, [WorkPlanMachine]?)] = []
-            collected.reserveCapacity(selectablePlans.count)
-            for await item in group { collected.append(item) }
-            return collected
-        }
-        guard isCurrent(), !Task.isCancelled else { return .empty }
-        var fetchedMachines: [AccountPlan: [WorkPlanMachine]] = [:]
-        var fetchedMachineStates: [AccountPlan: PhoneModelPickerReadState] = [:]
-        for (plan, machines) in planResults {
-            if let machines {
-                fetchedMachines[plan] = machines
-                fetchedMachineStates[plan] = .ready
-            } else {
-                fetchedMachineStates[plan] = .failed
-            }
-        }
-        return EligibilityAndMachinesResult(
-            eligibility: eligibility,
-            machines: fetchedMachines,
-            machineStates: fetchedMachineStates
-        )
+        return record
     }
 
     private func syncWorkPicker(for agentPrincipal: NativeID,

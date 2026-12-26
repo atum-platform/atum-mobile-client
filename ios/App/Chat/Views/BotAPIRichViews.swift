@@ -270,7 +270,7 @@ private struct BotAPIRichCardView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
-                    if let badge = card.badge { BotAPIRichBadge(badge: badge, kit: kit) }
+                    if let badge = card.badge { badgePill(badge) }
                 }
             }
             Text(verbatim: card.title).font(.headline).foregroundStyle(kit.color(.ink, scheme: scheme))
@@ -308,21 +308,14 @@ private struct BotAPIRichCardView: View {
             }
         }
     }
-}
-
-private struct BotAPIRichBadge: View {
-    let badge: BotAPIRichMessage.Badge
-    let kit: AtumKit
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
+    private func badgePill(_ badge: BotAPIRichMessage.Badge) -> some View {
         let (ink, fill): (AtumKit.ColorRole, AtumKit.ColorRole) = switch badge.tone {
         case .neutral: (.ink2, .fillQuiet)
         case .positive: (.ok, .okFill)
         case .warning: (.warn, .warnFill)
         case .critical: (.danger, .dangerFill)
         }
-        AtumCapsulePill(
+        return AtumCapsulePill(
             text: badge.text,
             font: .caption2.weight(.semibold),
             foreground: kit.color(ink, scheme: scheme),

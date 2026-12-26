@@ -274,63 +274,50 @@ import XCTest
         ])
         let air = WorkPlanMachine(id: macAirID, plan: .codex, name: "MacBook Air", online: true, models: ["gpt-6.1"])
 
-        var offerCalls = 0
-        var destCalls = 0
-        var workSelCalls = 0
-        var workEligCalls = 0
-        var machineCalls: [AccountPlan: Int] = [:]
-        var accountCalls = 0
+        var bootstrapCalls = 0
         var workRevision: Int64 = 8
 
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in
-                offerCalls += 1
+            fetchBootstrap: { principals, includeAccount, _, _, _ in
+                bootstrapCalls += 1
                 try? await Task.sleep(for: .milliseconds(120))
-                return .value(offer)
-            },
-            readDestination: { _ in
-                destCalls += 1
-                try? await Task.sleep(for: .milliseconds(120))
-                return .value(destination)
-            },
-            readWorkSelection: { _, _ in
-                workSelCalls += 1
-                try? await Task.sleep(for: .milliseconds(120))
-                return WorkModelSelectionSnapshot(revision: workRevision, selection: selection,
-                                                  efforts: [.low, .medium, .high])
-            },
-            readWorkEligibility: { _, _ in
-                workEligCalls += 1
-                try? await Task.sleep(for: .milliseconds(120))
-                return eligible
-            },
-            readWorkMachines: { plan, _ in
-                machineCalls[plan, default: 0] += 1
-                try? await Task.sleep(for: .milliseconds(120))
-                return plan == .codex ? [air] : []
+                let target = principals.first ?? self.agentA
+                let currentWork = WorkModelSelectionSnapshot(revision: workRevision, selection: selection,
+                                                             efforts: [.low, .medium, .high])
+                let record = AgentModelBootstrapRecord(
+                    agentPrincipal: target,
+                    offer: .value(offer),
+                    destination: .value(destination),
+                    workSelection: currentWork,
+                    workSelectionState: .ready,
+                    planEligibility: eligible,
+                    planEligibilityState: .ready,
+                    planMachines: [.codex: [air], .claude: []],
+                    planMachineStates: [.codex: .ready, .claude: .ready],
+                    revision: 12
+                )
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [record],
+                    account: includeAccount
+                        ? PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil,
+                                                   accountConnections: AccountConnections(connections: []))
+                        : nil,
+                    planMachines: [.codex: [air], .claude: [], .antigravity: []],
+                    planMachineStates: [.codex: .ready, .claude: .ready, .antigravity: .ready],
+                    snapshotRevision: 12
+                ))
             },
             writeWorkSelection: { _, next, rev, _ in
                 workRevision = rev + 1
                 return .saved(WorkModelSelectionSnapshot(revision: workRevision, selection: next,
                                                          efforts: [.low, .medium, .high]))
-            },
-            readAccount: {
-                PhoneSubscriptionAccountReads(
-                    chatGPT: {
-                        accountCalls += 1
-                        try? await Task.sleep(for: .milliseconds(120))
-                        return nil
-                    },
-                    openCodeGo: { nil },
-                    accountConnections: { AccountConnections(connections: []) }
-                )
             }
         )
 
         store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
 
         // Concurrent calls across ComposerModelChip + PhoneConversationModelPicker + AssistantCard + Projections
-        // MUST coalesce into a SINGLE in-flight fan-out!
+        // MUST coalesce into a SINGLE consolidated in-flight bootstrap call!
         let targetAgent = agentA
         async let chipLoad = store.bootstrap(for: targetAgent)
         async let pickerLoad = store.bootstrap(for: targetAgent)
@@ -338,13 +325,7 @@ import XCTest
         async let projWork = store.workSelection(for: targetAgent)
         let (e1, e2, e3, w4) = await (chipLoad, pickerLoad, cardLoad, projWork)
 
-        XCTAssertEqual(offerCalls, 1, "offer read must coalesce")
-        XCTAssertEqual(destCalls, 1, "destination read must coalesce")
-        XCTAssertEqual(workSelCalls, 1, "work selection read must coalesce across chip/picker/card/projections")
-        XCTAssertEqual(workEligCalls, 1, "work eligibility read must coalesce")
-        XCTAssertEqual(accountCalls, 1, "account read must coalesce")
-        XCTAssertEqual(machineCalls[.codex], 1, "codex machines read must coalesce")
-        XCTAssertEqual(machineCalls[.claude], 1, "claude machines read must coalesce")
+        XCTAssertEqual(bootstrapCalls, 1, "concurrent reads must coalesce into one consolidated bootstrap call")
         XCTAssertEqual(e1.workSelection, workSnap)
         XCTAssertEqual(e2, e1)
         XCTAssertEqual(e3, e1)
@@ -354,9 +335,7 @@ import XCTest
         _ = await store.bootstrap(for: agentA)
         _ = await store.workSelection(for: agentA)
         _ = await store.planMachines(for: .codex)
-        XCTAssertEqual(offerCalls, 1)
-        XCTAssertEqual(workSelCalls, 1)
-        XCTAssertEqual(machineCalls[.codex], 1)
+        XCTAssertEqual(bootstrapCalls, 1)
 
         let sharedPicker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
         XCTAssertEqual(sharedPicker.value?.readySnapshot, workSnap, "shared picker hydrates immediately without reload")
@@ -374,15 +353,18 @@ import XCTest
         XCTAssertEqual(WorkStartupHold.grace, .seconds(4))
 
         // A foreground refresh sees a changed selection inside the TTL.
-        // All icons on one plan still share one machine read.
+        // All icons on one plan still share one account machine read.
         workRevision = 9
+        async let pickerRefresh: Void = sharedPicker.reload()
         async let refreshed = store.workSelection(for: targetAgent, revalidate: true)
         async let firstMac = store.planMachines(for: .codex, revalidate: true)
         async let secondMac = store.planMachines(for: .codex, revalidate: true)
         let (updated, first, second) = await (refreshed, firstMac, secondMac)
+        await pickerRefresh
+        XCTAssertEqual(sharedPicker.value?.readySnapshot?.revision, 9)
         XCTAssertEqual(updated?.revision, 9)
         XCTAssertEqual(first, second)
-        XCTAssertEqual(machineCalls[.codex], 2)
+        XCTAssertEqual(bootstrapCalls, 3, "revalidation refreshes agent once and coalesces concurrent plan machine reads")
 
         // Immediate invalidation on write: next bootstrap refreshes immediately even before TTL expires.
         let nextChoice = try XCTUnwrap(WorkModelSelection(plan: .claude, model: "claude-opus-5-5", effort: .high))
@@ -391,7 +373,7 @@ import XCTest
                                   for: agentA)
         XCTAssertFalse(store.isAgentFresh(agentA), "write must immediately invalidate agent TTL")
         _ = await store.bootstrap(for: agentA)
-        XCTAssertEqual(offerCalls, 2, "invalidated agent must fetch fresh after write")
+        XCTAssertEqual(bootstrapCalls, 4, "invalidated agent must fetch fresh after write")
 
         // TTL expiry also triggers fresh read.
         currentClock = currentClock.advanced(by: .seconds(31))
@@ -405,55 +387,6 @@ import XCTest
         store.reset(clearDurableCache: true, accountID: "@alice:atum.test")
         XCTAssertNil(store.entry(for: agentA))
         XCTAssertNil(cache.snapshot(accountID: "@alice:atum.test", principal: agentA.rawValue))
-
-        // Slice 3B hook: when `fetchBootstrap` returns `.batch`, ZERO legacy endpoint calls fire.
-        var batchCalls = 0
-        var legacyCalls = 0
-        let batchTransport = ModelBootstrapTransport(
-            readOffer: { _ in legacyCalls += 1; return .failed },
-            readDestination: { _ in legacyCalls += 1; return .failed },
-            readWorkSelection: { _, _ in legacyCalls += 1; throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in legacyCalls += 1; throw TransientNetworkError() },
-            readWorkMachines: { _, _ in legacyCalls += 1; throw TransientNetworkError() },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { legacyCalls += 1; return nil },
-                                              openCodeGo: { legacyCalls += 1; return nil },
-                                              accountConnections: { legacyCalls += 1; return nil })
-            },
-            fetchBootstrap: { principals, _, _, _, _ in
-                batchCalls += 1
-                let record = AgentModelBootstrapRecord(
-                    agentPrincipal: principals.first ?? self.agentA,
-                    offer: .value(offer),
-                    destination: .value(destination),
-                    workSelection: workSnap,
-                    workSelectionState: .ready,
-                    planEligibility: eligible,
-                    planEligibilityState: .ready,
-                    planMachines: [.codex: [air]],
-                    planMachineStates: [.codex: .ready],
-                    revision: 12
-                )
-                return .batch(ModelBootstrapBatchResponse(
-                    agents: [record],
-                    account: PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil,
-                                                      accountConnections: AccountConnections(connections: [])),
-                    planMachines: [.codex: [air]],
-                    planMachineStates: [.codex: .ready],
-                    snapshotRevision: 12
-                ))
-            }
-        )
-        store.bind(accountID: "@alice:atum.test", transport: batchTransport, allowsWorkReads: { true },
-                   isCurrent: { true })
-        let batchEntry = await store.bootstrap(for: agentA)
-        XCTAssertEqual(batchCalls, 1)
-        XCTAssertEqual(legacyCalls, 0, "Slice 3B single-call bootstrap must bypass legacy fan-out")
-        XCTAssertEqual(batchEntry.workSelection, workSnap)
-        XCTAssertEqual(batchEntry.offer, offer)
-        XCTAssertEqual(batchEntry.destination, destination)
-        XCTAssertEqual(store.durableChipFace(for: agentA)?.name, "GPT-6.1")
     }
 
     // MARK: 5. Sol Round 1 P1 Regressions (#2-#5)
@@ -479,28 +412,34 @@ import XCTest
 
         var releaseAliceBootstrap: CheckedContinuation<Void, Never>?
         let aliceTransport = ModelBootstrapTransport(
-            readOffer: { _ in
+            fetchBootstrap: { principals, _, _, _, _ in
                 await withCheckedContinuation { releaseAliceBootstrap = $0 }
-                return .value(aliceOffer)
-            },
-            readDestination: { _ in .value(aliceDest) },
-            readWorkSelection: { _, _ in aliceWork },
-            readWorkEligibility: { _, _ in eligible },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+                return .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(aliceOffer),
+                        destination: .value(aliceDest),
+                        workSelection: aliceWork,
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
         let bobTransport = ModelBootstrapTransport(
-            readOffer: { _ in .value(bobOffer) },
-            readDestination: { _ in .value(bobDest) },
-            readWorkSelection: { _, _ in bobWork },
-            readWorkEligibility: { _, _ in bobEligible },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            fetchBootstrap: { principals, _, _, _, _ in
+                .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(bobOffer),
+                        destination: .value(bobDest),
+                        workSelection: bobWork,
+                        workSelectionState: .ready,
+                        planEligibility: bobEligible,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
 
@@ -539,17 +478,19 @@ import XCTest
         var consentAllowed = true
         var releaseWorkRead: CheckedContinuation<Void, Never>?
         let consentTransport = ModelBootstrapTransport(
-            readOffer: { _ in .value(bobOffer) },
-            readDestination: { _ in .value(bobDest) },
-            readWorkSelection: { _, _ in
+            fetchBootstrap: { principals, _, _, _, _ in
                 await withCheckedContinuation { releaseWorkRead = $0 }
-                return bobWork
-            },
-            readWorkEligibility: { _, _ in bobEligible },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+                return .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(bobOffer),
+                        destination: .value(bobDest),
+                        workSelection: bobWork,
+                        workSelectionState: .ready,
+                        planEligibility: bobEligible,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
         store.bind(accountID: "@bob:atum.test", transport: consentTransport,
@@ -591,14 +532,20 @@ import XCTest
         var holdFirstWrite = true
 
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .unavailable },
-            readDestination: { _ in .unavailable },
-            readWorkSelection: { _, _ in
-                WorkModelSelectionSnapshot(revision: revision, selection: currentSelection,
-                                           efforts: [.low, .medium, .high])
+            fetchBootstrap: { principals, _, _, _, _ in
+                .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .unavailable,
+                        destination: .unavailable,
+                        workSelection: WorkModelSelectionSnapshot(revision: revision, selection: currentSelection,
+                                                                  efforts: [.low, .medium, .high]),
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             },
-            readWorkEligibility: { _, _ in eligible },
-            readWorkMachines: { _, _ in [] },
             writeWorkSelection: { _, next, rev, isCurrent in
                 if holdFirstWrite {
                     holdFirstWrite = false
@@ -611,9 +558,6 @@ import XCTest
                 currentSelection = next
                 // Real server `work_selection_set` reply omits `efforts`!
                 return .saved(WorkModelSelectionSnapshot(revision: revision, selection: next, efforts: []))
-            },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
             }
         )
 
@@ -674,9 +618,7 @@ import XCTest
         var holdNextRead = false
 
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .unavailable },
-            readDestination: { _ in .unavailable },
-            readWorkSelection: { _, _ in
+            fetchBootstrap: { principals, _, _, _, _ in
                 readCount += 1
                 let capturedRev = revision
                 let capturedSel = currentSelection
@@ -684,19 +626,24 @@ import XCTest
                     holdNextRead = false
                     await withCheckedContinuation { releaseSlowPreWriteRead = $0 }
                 }
-                return WorkModelSelectionSnapshot(revision: capturedRev, selection: capturedSel,
-                                                  efforts: [.low, .medium, .high])
+                return .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .unavailable,
+                        destination: .unavailable,
+                        workSelection: WorkModelSelectionSnapshot(revision: capturedRev, selection: capturedSel,
+                                                                  efforts: [.low, .medium, .high]),
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             },
-            readWorkEligibility: { _, _ in eligible },
-            readWorkMachines: { _, _ in [] },
             writeWorkSelection: { _, next, rev, _ in
                 revision = rev + 1
                 currentSelection = next
                 // Real `WorkModelSelectionWriteReply` returns `efforts: []`!
                 return .saved(WorkModelSelectionSnapshot(revision: revision, selection: next, efforts: []))
-            },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
             }
         )
 
@@ -749,75 +696,7 @@ import XCTest
                         "cloud durable faces must remain intact when clearing Work faces")
     }
 
-    func testP1_5_MachineFanOutStartsImmediatelyAfterEligibilityEvenWhileOfferStalls() async throws {
-        let suite = "SubscriptionRelay10xP1_5.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults))
-
-        let destination = try makeDestination(agent: agentA, revision: 5)
-        let eligible = try decodeEligibility([
-            ("codex", "selectable", [("gpt-6.1", "GPT-6.1")]),
-            ("claude", "selectable", [("claude-opus-5-5", "Claude Opus 5.5")]),
-            ("antigravity", "selectable", [("gemini-3.1-pro", "Gemini 3.1 Pro")]),
-        ])
-        let clock = ContinuousClock()
-        let start = clock.now
-        var firstMachineStartElapsed: Duration?
-        var lastMachineFinishElapsed: Duration?
-
-        let transport = ModelBootstrapTransport(
-            readOffer: { _ in
-                // Stalls far beyond the 700 ms per-source timeout.
-                try? await Task.sleep(for: .seconds(3))
-                return .failed
-            },
-            readDestination: { _ in
-                try? await Task.sleep(for: .milliseconds(80))
-                return .value(destination)
-            },
-            readWorkSelection: { _, _ in
-                try? await Task.sleep(for: .milliseconds(80))
-                return WorkModelSelectionSnapshot(revision: 3, selection: nil)
-            },
-            readWorkEligibility: { _, _ in
-                try? await Task.sleep(for: .milliseconds(100))
-                return eligible
-            },
-            readWorkMachines: { plan, _ in
-                if firstMachineStartElapsed == nil {
-                    firstMachineStartElapsed = start.duration(to: clock.now)
-                }
-                try? await Task.sleep(for: .milliseconds(150))
-                lastMachineFinishElapsed = start.duration(to: clock.now)
-                return [WorkPlanMachine(id: self.macAirID, plan: plan, name: "MacBook Air", online: true, models: nil)]
-            },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            }
-        )
-
-        store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
-        let budget = PhoneModelPickerRead(sourceLimit: .milliseconds(700), overallLimit: .milliseconds(2_000))
-        let entry = await store.bootstrap(for: agentA, budget: budget)
-
-        let startedAt = try XCTUnwrap(firstMachineStartElapsed)
-        let finishedAt = try XCTUnwrap(lastMachineFinishElapsed)
-        XCTAssertLessThan(startedAt, .milliseconds(450),
-                          "machine fan-out must start immediately after 100 ms eligibility, not wait for 700 ms stalled offer (started at \(startedAt))")
-        XCTAssertLessThan(finishedAt, .milliseconds(650),
-                          "parallel machine reads must finish well before stalled offer times out (finished at \(finishedAt))")
-        XCTAssertEqual(entry.offerState, .failed, "stalled offer must time out independently at sourceLimit")
-        XCTAssertEqual(entry.destinationState, .ready)
-        XCTAssertEqual(entry.planEligibilityState, .ready)
-        for plan in AccountPlan.allCases {
-            XCTAssertEqual(entry.planMachineStates[plan], .ready, "plan \(plan) must not be starved by stalled offer")
-            XCTAssertEqual(entry.planMachines[plan]?.count, 1)
-        }
-    }
-
-    // MARK: 6. Slice 3B Wire Decoder & NativeDomainClient.agentModelBootstrap (200 / 304 / 404 / 501)
+    // MARK: 6. Consolidated Wire Decoder & NativeDomainClient.agentModelBootstrap (200 / 304 / 404 / 501)
 
     func testSlice3B_BootstrapClientDecodesFull200Handles304AndFallsBackOn404And501() async throws {
         let nowMs: Int64 = 1_765_000_000_000
@@ -880,7 +759,7 @@ import XCTest
         XCTAssertEqual(outcome501, .unsupported)
     }
 
-    func testSlice3B_BootstrapWireRejectsForbiddenSecretFieldsAnd404TriggersStoreFallback() async throws {
+    func testSlice3B_BootstrapWireRejectsForbiddenSecretFieldsAndUnsupportedPreservesCachedReadOnly() async throws {
         let nowMs: Int64 = 1_765_000_000_000
         let validData = try makeBootstrapWireJSON(agent: agentA, revision: 1, nowMs: nowMs)
         var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: validData) as? [String: Any])
@@ -888,42 +767,71 @@ import XCTest
         let secretData = try JSONSerialization.data(withJSONObject: obj)
         XCTAssertThrowsError(try AgentModelBootstrapWire.decode(from: secretData))
 
-        // Verify LiveModelBootstrapStore falls back seamlessly to Slice 3A legacy endpoints on 404 (.unsupported).
-        let suite = "SubscriptionRelay10xFallback.\(UUID().uuidString)"
+        // Sole-reader contract: 404/501 (.unsupported) preserves cached verified state read-only
+        // without latching permanently, and recovers cleanly once model-bootstrap responds again.
+        let suite = "SubscriptionRelay10xUnsupported.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults))
+        var clock = ContinuousClock.now
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .disabled
+        )
 
-        let offer = try makeOffer(agent: agentA, revision: 2)
+        let offerV1 = try makeOffer(agent: agentA, revision: 2)
+        let offerV2 = try makeOffer(agent: agentA, revision: 3)
         let destination = try makeDestination(agent: agentA, revision: 2)
         let eligible = try decodeEligibility([("codex", "selectable", [("gpt-6.1", "GPT-6.1")])])
         var bootstrapAttempts = 0
-        var legacyOfferCalls = 0
+        var returnUnsupported = false
+        var currentOffer = offerV1
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in legacyOfferCalls += 1; return .value(offer) },
-            readDestination: { _ in .value(destination) },
-            readWorkSelection: { _, _ in WorkModelSelectionSnapshot(revision: 2, selection: nil) },
-            readWorkEligibility: { _, _ in eligible },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            },
-            fetchBootstrap: { _, _, _, _, _ in
+            fetchBootstrap: { principals, _, _, _, _ in
                 bootstrapAttempts += 1
-                return .unsupported
+                if returnUnsupported { return .unsupported }
+                return .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(currentOffer),
+                        destination: .value(destination),
+                        workSelection: WorkModelSelectionSnapshot(revision: 2, selection: nil),
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
         store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
-        let entry1 = await store.bootstrap(for: agentA)
+        let initial = await store.bootstrap(for: agentA)
         XCTAssertEqual(bootstrapAttempts, 1)
-        XCTAssertEqual(legacyOfferCalls, 1)
-        XCTAssertEqual(entry1.offer, offer)
+        XCTAssertEqual(initial.offer, offerV1)
+        XCTAssertTrue(initial.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(initial.isDestinationAuthoritativeForWrite)
 
-        // Second agent in same session skips redundant 404 probe until force/rebind.
-        _ = await store.bootstrap(for: agentB)
-        XCTAssertEqual(bootstrapAttempts, 1, "404 unsupported caches per session to avoid extra RTT per agent switch")
-        XCTAssertEqual(legacyOfferCalls, 2)
+        // Expire TTL and receive `.unsupported` -> cached offer/destination stay visible read-only (no latch!).
+        clock = clock.advanced(by: .seconds(35))
+        returnUnsupported = true
+        let degraded = await store.bootstrap(for: agentA)
+        XCTAssertEqual(bootstrapAttempts, 2)
+        XCTAssertEqual(degraded.offer, offerV1)
+        XCTAssertEqual(degraded.destination, destination)
+        XCTAssertEqual(degraded.offerState, .ready, "passive SWR preserves cached offer display without flashing error")
+        XCTAssertFalse(degraded.isOfferAuthoritativeForWrite, "unsupported refresh must revoke write authority")
+        XCTAssertFalse(degraded.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(degraded.needsRevalidation)
+
+        // Next call STILL hits consolidated model-bootstrap (zero permanent unsupported latch!) and heals.
+        returnUnsupported = false
+        currentOffer = offerV2
+        let healed = await store.bootstrap(for: agentA)
+        XCTAssertEqual(bootstrapAttempts, 3)
+        XCTAssertEqual(healed.offer, offerV2)
+        XCTAssertTrue(healed.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(healed.isDestinationAuthoritativeForWrite)
+        XCTAssertFalse(healed.needsRevalidation)
     }
 
     func testSlice3B_ScopedETag304WorkSnapshotAccountConnectionsAnd64FactCap() async throws {
@@ -1039,15 +947,6 @@ import XCTest
         var seenCalls: [(principals: [NativeID], includeAccount: Bool, etag: String?)] = []
 
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { _, _ in throw TransientNetworkError() },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            },
             fetchBootstrap: { principals, includeAccount, _, etag, _ in
                 seenCalls.append((principals, includeAccount, etag))
                 if principals == [self.agentA], includeAccount, etag == "\"etag-a-acct\"" {
@@ -1307,15 +1206,6 @@ import XCTest
         var fetchLog: [(principals: [NativeID], includeAccount: Bool)] = []
         let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults))
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { _, _ in [] }, // Unknown Mac still absent on targeted fallback
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            },
             fetchBootstrap: { principals, includeAccount, _, _, _ in
                 fetchLog.append((principals, includeAccount))
                 if principals.isEmpty {
@@ -1372,8 +1262,8 @@ import XCTest
         XCTAssertFalse(rowB.macsOff, "unconfirmed missing fact must not grey out selectable models as macsOff")
     }
 
-    func testSolR2_P1_3_SlowConsolidatedRequestTimesOutWithinSubBudgetAndRunsLegacyFallbackReads() async throws {
-        let suite = "SubscriptionRelay10xP1_3.\(UUID().uuidString)"
+    func testL5_ConsolidatedBootstrapReclaimsFullOverallDeadlineWithoutSubBudgetCutoff() async throws {
+        let suite = "SubscriptionRelay10xL5Budget.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -1385,67 +1275,48 @@ import XCTest
         let macAir = WorkPlanMachine(id: macAirID, plan: .codex, name: "MacBook Air", online: true, models: nil,
                                      liveness: .online, livenessSource: .heartbeat, lastHeartbeatAt: 1_765_000_000_000)
 
-        var legacyOfferCalled = 0
-        var legacyDestinationCalled = 0
-        var legacyWorkCalled = 0
-        var legacyEligibilityCalled = 0
-        var legacyMachinesCalled = 0
-
+        var simulatedDelay: Duration = .milliseconds(500)
+        var clock = ContinuousClock.now
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in
-                legacyOfferCalled += 1
-                try? await Task.sleep(for: .milliseconds(35))
-                return .value(offer)
-            },
-            readDestination: { _ in
-                legacyDestinationCalled += 1
-                try? await Task.sleep(for: .milliseconds(35))
-                return .value(destination)
-            },
-            readWorkSelection: { _, _ in
-                legacyWorkCalled += 1
-                try? await Task.sleep(for: .milliseconds(35))
-                return workSnap
-            },
-            readWorkEligibility: { _, _ in
-                legacyEligibilityCalled += 1
-                try? await Task.sleep(for: .milliseconds(35))
-                return eligible
-            },
-            readWorkMachines: { _, _ in
-                legacyMachinesCalled += 1
-                try? await Task.sleep(for: .milliseconds(35))
-                return [macAir]
-            },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            },
-            fetchBootstrap: { _, _, _, _, _ in
-                // Stalls far past the overall budget (simulating a hanging consolidated endpoint).
-                try await Task.sleep(for: .seconds(5))
-                return .unsupported
+            fetchBootstrap: { principals, includeAccount, _, _, _ in
+                try await Task.sleep(for: simulatedDelay)
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(offer),
+                        destination: .value(destination),
+                        workSelection: workSnap,
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready,
+                        planMachines: [.codex: [macAir]],
+                        planMachineStates: [.codex: .ready],
+                        revision: 6
+                    )],
+                    account: includeAccount
+                        ? PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil,
+                                                   accountConnections: AccountConnections(connections: []))
+                        : nil,
+                    planMachines: [.codex: [macAir]],
+                    planMachineStates: [.codex: .ready],
+                    snapshotRevision: 6
+                ))
             }
         )
 
-        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults))
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .disabled
+        )
         store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
 
-        // Scaled budget: overall 900 ms, source 400 ms, consolidated auto-capped at 300 ms (900/3),
-        // reserving explicit remaining budget for the parallel legacy fallback!
-        let budget = PhoneModelPickerRead(sourceLimit: .milliseconds(400), overallLimit: .milliseconds(900))
-        let start = ContinuousClock().now
-        let entry = await store.bootstrap(for: agentA, budget: budget)
-        let elapsed = start.duration(to: ContinuousClock().now)
-
-        XCTAssertLessThan(elapsed, .milliseconds(850),
-                          "slow consolidated request must time out inside its sub-budget and complete legacy fallback promptly (took \(elapsed))")
-        XCTAssertEqual(legacyOfferCalled, 1)
-        XCTAssertEqual(legacyDestinationCalled, 1)
-        XCTAssertEqual(legacyWorkCalled, 1)
-        XCTAssertEqual(legacyEligibilityCalled, 1)
-        XCTAssertEqual(legacyMachinesCalled, 1)
-        XCTAssertEqual(entry.offer, offer)
+        // 1. Slow healthy cellular request (500 ms) exceeds the retired `overallLimit / 3` (300 ms)
+        //    cap AND `sourceLimit` (350 ms), but stays inside `overallLimit` (900 ms) -> MUST SUCCEED!
+        let slowHealthyBudget = PhoneModelPickerRead(sourceLimit: .milliseconds(350), overallLimit: .milliseconds(900))
+        let entry = await store.bootstrap(for: agentA, budget: slowHealthyBudget)
+        XCTAssertEqual(entry.offer, offer, "consolidated bootstrap must receive the full overallLimit, not cut off at overallLimit / 3")
         XCTAssertEqual(entry.offerState, .ready)
         XCTAssertEqual(entry.destination, destination)
         XCTAssertEqual(entry.destinationState, .ready)
@@ -1454,6 +1325,206 @@ import XCTest
         XCTAssertEqual(entry.planEligibilityState, .ready)
         XCTAssertEqual(entry.planMachines[.codex], [macAir])
         XCTAssertEqual(entry.planMachineStates[.codex], .ready)
+        XCTAssertTrue(entry.isOfferAuthoritativeForWrite)
+        XCTAssertTrue(entry.isDestinationAuthoritativeForWrite)
+
+        // 2. Truly hung request exceeding `overallLimit` times out cleanly at `overallDeadline`
+        //    and preserves last verified cached state read-only without flashing error.
+        clock = clock.advanced(by: .seconds(35))
+        simulatedDelay = .seconds(5)
+        let start = ContinuousClock().now
+        let timedOut = await store.bootstrap(for: agentA, budget: PhoneModelPickerRead(overallLimit: .milliseconds(150)))
+        let elapsed = start.duration(to: ContinuousClock().now)
+        XCTAssertLessThan(elapsed, .milliseconds(500), "hung consolidated bootstrap must time out at overallDeadline")
+        XCTAssertEqual(timedOut.offer, offer)
+        XCTAssertEqual(timedOut.destination, destination)
+        XCTAssertEqual(timedOut.offerState, .ready)
+        XCTAssertEqual(timedOut.destinationState, .ready)
+        XCTAssertFalse(timedOut.isOfferAuthoritativeForWrite)
+        XCTAssertFalse(timedOut.isDestinationAuthoritativeForWrite)
+        XCTAssertTrue(timedOut.needsRevalidation)
+    }
+
+    func testL5_SolR1P1_ReconnectWarmsDegradedAccountEvenWhenActiveAgentIsFresh() async throws {
+        let suite = "SubscriptionRelay10xL5Reconnect.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let offer = try makeOffer(agent: agentA, revision: 1)
+        let destination = try makeDestination(agent: agentA, revision: 1)
+        let selection = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6.1", effort: .medium))
+        let workSnap = WorkModelSelectionSnapshot(revision: 1, selection: selection, efforts: [.low, .medium, .high])
+        let eligible = try decodeEligibility([("codex", "selectable", [("gpt-6.1", "GPT-6.1")])])
+        let macAir = WorkPlanMachine(id: macAirID, plan: .codex, name: "MacBook Air", online: true, models: nil,
+                                     liveness: .online, livenessSource: .heartbeat, lastHeartbeatAt: 1_765_000_000_000)
+
+        let clock = ContinuousClock.now
+        var accountWarmCalls = 0
+        var failAccountWarm = false
+        let transport = ModelBootstrapTransport(
+            fetchBootstrap: { principals, includeAccount, _, _, _ in
+                if principals.isEmpty && includeAccount {
+                    accountWarmCalls += 1
+                    if failAccountWarm {
+                        struct OfflineError: Error {}
+                        throw OfflineError()
+                    }
+                    return .batch(ModelBootstrapBatchResponse(
+                        agents: [],
+                        account: PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil,
+                                                           accountConnections: AccountConnections(connections: [])),
+                        planMachines: [.codex: [macAir]],
+                        planMachineStates: [.codex: .ready],
+                        snapshotRevision: 2
+                    ))
+                }
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(offer),
+                        destination: .value(destination),
+                        workSelection: workSnap,
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready,
+                        planMachines: [.codex: [macAir]],
+                        planMachineStates: [.codex: .ready],
+                        revision: 1
+                    )],
+                    account: PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil,
+                                                       accountConnections: AccountConnections(connections: [])),
+                    planMachines: [.codex: [macAir]],
+                    planMachineStates: [.codex: .ready],
+                    snapshotRevision: 1
+                ))
+            }
+        )
+
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .disabled
+        )
+        store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+
+        let initial = await store.bootstrap(for: agentA)
+        XCTAssertEqual(initial.offerState, .ready)
+
+        failAccountWarm = true
+        await store.warmAccount(force: true)
+        XCTAssertEqual(accountWarmCalls, 1)
+        XCTAssertTrue(store.entries[agentA]?.isFresh(at: clock, ttl: .seconds(30)) == true)
+
+        failAccountWarm = false
+        await store.recoverOnReconnect(activeAgentPrincipals: [agentA])
+        XCTAssertEqual(accountWarmCalls, 2,
+                       "reconnect must still warm degraded account facts even when the active agent entry is fresh")
+    }
+
+    func testL5_SolR1P1_FailedRankedDeviceRecoveryMarksDegradedAndRetriesWithAccount() async throws {
+        let suite = "SubscriptionRelay10xL5Ranked.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let offer = try makeOffer(agent: agentA, revision: 1)
+        let destination = try makeDestination(agent: agentA, revision: 1)
+        let selection = try XCTUnwrap(WorkModelSelection(plan: .codex, model: "gpt-6.1", effort: .medium))
+        let workSnap = WorkModelSelectionSnapshot(revision: 1, selection: selection, efforts: [.low, .medium, .high])
+        let eligible = try decodeEligibility([("codex", "selectable", [("gpt-6.1", "GPT-6.1")])])
+        let macAir = WorkPlanMachine(id: macAirID, plan: .codex, name: "MacBook Air", online: true, models: nil,
+                                     liveness: .online, livenessSource: .heartbeat, lastHeartbeatAt: 1_765_000_000_000)
+        let newMacID = try NativeID("00000000-0000-4000-8000-000000000099")
+        let newMac = WorkPlanMachine(id: newMacID, plan: .codex, name: "Mac Studio", online: true, models: nil,
+                                     liveness: .online, livenessSource: .heartbeat, lastHeartbeatAt: 1_765_000_000_000)
+
+        let clock = ContinuousClock.now
+        var failRankedFollowUp = true
+        var includeAccountCalls: [Bool] = []
+        let transport = ModelBootstrapTransport(
+            fetchBootstrap: { principals, includeAccount, _, _, _ in
+                includeAccountCalls.append(includeAccount)
+                if principals.isEmpty && includeAccount {
+                    return .batch(ModelBootstrapBatchResponse(
+                        agents: [],
+                        account: PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil,
+                                                           accountConnections: AccountConnections(connections: [])),
+                        planMachines: Dictionary(uniqueKeysWithValues: AccountPlan.allCases.map { ($0, $0 == .codex ? [macAir] : []) }),
+                        planMachineStates: Dictionary(uniqueKeysWithValues: AccountPlan.allCases.map { ($0, .ready) }),
+                        snapshotRevision: 1
+                    ))
+                }
+                if includeAccount {
+                    if failRankedFollowUp {
+                        struct TimeoutError: Error {}
+                        throw TimeoutError()
+                    }
+                    return .batch(ModelBootstrapBatchResponse(
+                        agents: [AgentModelBootstrapRecord(
+                            agentPrincipal: self.agentA,
+                            offer: .value(offer),
+                            destination: .value(destination),
+                            workSelection: workSnap,
+                            workSelectionState: .ready,
+                            planEligibility: eligible,
+                            planEligibilityState: .ready,
+                            rankedMachineIDs: [.codex: [newMacID]],
+                            revision: 2
+                        )],
+                        account: PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil,
+                                                           accountConnections: AccountConnections(connections: [])),
+                        planMachines: Dictionary(uniqueKeysWithValues: AccountPlan.allCases.map { ($0, $0 == .codex ? [macAir, newMac] : []) }),
+                        planMachineStates: Dictionary(uniqueKeysWithValues: AccountPlan.allCases.map { ($0, .ready) }),
+                        snapshotRevision: 2
+                    ))
+                }
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [AgentModelBootstrapRecord(
+                        agentPrincipal: self.agentA,
+                        offer: .value(offer),
+                        destination: .value(destination),
+                        workSelection: workSnap,
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready,
+                        rankedMachineIDs: [.codex: [newMacID]],
+                        revision: 1
+                    )],
+                    account: nil,
+                    planMachines: [:],
+                    planMachineStates: [:],
+                    snapshotRevision: 1
+                ))
+            }
+        )
+
+        let store = LiveModelBootstrapStore(
+            ttl: .seconds(30),
+            durableCache: AgentModelBootstrapCache(defaults: defaults),
+            now: { clock },
+            retryPolicy: .disabled
+        )
+        store.bind(accountID: "@alice:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
+
+        await store.warmAccount(force: true)
+
+        let degraded = await store.bootstrap(for: agentA)
+        XCTAssertEqual(degraded.planMachineStates[.codex], .unavailable)
+        XCTAssertTrue(degraded.degradedDomains.contains(.planMachines(.codex)),
+                      "missing ranked machine fact must mark planMachines(.codex) degraded")
+        XCTAssertTrue(degraded.needsRevalidation)
+        XCTAssertFalse(degraded.isFresh(at: clock, ttl: .seconds(30)),
+                       "unresolved ranked machine entry must not be considered fresh")
+
+        failRankedFollowUp = false
+        let callsBeforeRetry = includeAccountCalls.count
+        let healed = await store.bootstrap(for: agentA, force: false)
+        XCTAssertEqual(Array(includeAccountCalls.dropFirst(callsBeforeRetry)), [true],
+                       "next non-forced bootstrap must request includeAccount=1 directly to resolve missing ranked facts")
+        XCTAssertEqual(healed.planMachineStates[.codex], .ready)
+        XCTAssertEqual(healed.planMachines[.codex]?.map(\.id), [newMacID])
+        XCTAssertFalse(healed.needsRevalidation)
+        XCTAssertTrue(healed.isFresh(at: clock, ttl: .seconds(30)))
     }
 
     func testSolR2_P1_4_LateWorkAckAfterSheetDismissalOrAIConsentRevocationNeverEntersPlaceProjection() async throws {
@@ -1474,18 +1545,23 @@ import XCTest
         let placeLedger = AgentPlaceWorkReadbackLedger<NativeID>()
 
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .unavailable },
-            readDestination: { _ in .unavailable },
-            readWorkSelection: { _, _ in WorkModelSelectionSnapshot(revision: 10, selection: nil, efforts: [.low, .medium, .high]) },
-            readWorkEligibility: { _, _ in eligible },
-            readWorkMachines: { _, _ in [] },
+            fetchBootstrap: { principals, _, _, _, _ in
+                .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .unavailable,
+                        destination: .unavailable,
+                        workSelection: WorkModelSelectionSnapshot(revision: 10, selection: nil, efforts: [.low, .medium, .high]),
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready
+                    ),
+                ]))
+            },
             writeWorkSelection: { _, _, _, _ in
                 try await withCheckedThrowingContinuation { cont in
                     pendingWriteContinuation = cont
                 }
-            },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
             }
         )
 
@@ -1626,15 +1702,6 @@ import XCTest
 
         var calls: [(principals: [NativeID], includeAccount: Bool, sinceRevision: Int64?, etag: String?)] = []
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { _, _ in throw TransientNetworkError() },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            },
             fetchBootstrap: { principals, includeAccount, sinceRevision, etag, _ in
                 calls.append((principals, includeAccount, sinceRevision, etag))
                 if principals.isEmpty, includeAccount {
@@ -1816,19 +1883,17 @@ import XCTest
         ).toBatchResponse(etag: "\"go-11\"", now: nowDate)
 
         var fetchCount = 0
-        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults))
+        var clock = ContinuousClock.now
+        let store = LiveModelBootstrapStore(ttl: .seconds(30), durableCache: AgentModelBootstrapCache(defaults: defaults),
+                                            now: { clock })
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            },
-            fetchBootstrap: { _, _, _, _, _ in
+            fetchBootstrap: { _, _, revision, tag, _ in
                 fetchCount += 1
+                if fetchCount == 3 {
+                    XCTAssertEqual(revision, 11)
+                    XCTAssertEqual(tag, #""go-11""#)
+                    return .notModified
+                }
                 return .batch(fetchCount == 1 ? cloudBatch : goBatch)
             }
         )
@@ -1842,6 +1907,7 @@ import XCTest
             "warm picker starts with confirmed cloud selection"
         )
 
+        clock = clock.advanced(by: .seconds(31))
         _ = await store.bootstrap(for: agentA, force: true)
         XCTAssertEqual(picker.value?.readState, .unavailable)
         XCTAssertNil(picker.value?.readySnapshot)
@@ -1849,6 +1915,11 @@ import XCTest
             PhoneModelPickerProjection.cloudSelectionConfirmed(work: picker.value, expectsWork: true),
             "warm picker must not keep cloud confirmed after an opencode-go Work selection"
         )
+        clock = clock.advanced(by: .seconds(31))
+        let refreshed = await store.bootstrap(for: agentA)
+        XCTAssertEqual(fetchCount, 3)
+        XCTAssertEqual(refreshed.workSelectionState, .unavailable)
+        XCTAssertTrue(refreshed.isSettled, "304 must preserve an unsupported selection without reopening loading")
     }
 
     func testSolR3_P1_2_SuccessfulSaveFollowedByComposerRecordConfirmedSelectionPreservesPlaceFence() async throws {
@@ -1925,15 +1996,6 @@ import XCTest
             now: { clock }
         )
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { _, _ in throw TransientNetworkError() },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            },
             fetchBootstrap: { principals, includeAccount, _, _, _ in
                 if principals.isEmpty {
                     return .batch(accountBatch)
@@ -2007,27 +2069,27 @@ import XCTest
 
         var failAll = false
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in failAll ? .failed : .value(offer) },
-            readDestination: { _ in failAll ? .failed : .value(destination) },
-            readWorkSelection: { _, _ in
+            fetchBootstrap: { principals, includeAccount, _, _, _ in
                 if failAll { throw TransientNetworkError() }
-                return workSnap
-            },
-            readWorkEligibility: { _, _ in
-                if failAll { throw TransientNetworkError() }
-                return eligible
-            },
-            readWorkMachines: { _, _ in
-                if failAll { throw TransientNetworkError() }
-                return [mini]
-            },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(
-                    chatGPT: { if failAll { throw TransientNetworkError() }; return enabledRelay },
-                    openCodeGo: { if failAll { throw TransientNetworkError() }; return connectedGo },
-                    accountConnections: { if failAll { throw TransientNetworkError() }; return registry }
-                )
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(offer),
+                        destination: .value(destination),
+                        workSelection: workSnap,
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready,
+                        planMachines: [.claude: [mini]],
+                        planMachineStates: [.claude: .ready]
+                    )],
+                    account: includeAccount
+                        ? PhoneSubscriptionAccount(chatGPT: enabledRelay, openCodeGo: connectedGo,
+                                                   accountConnections: registry)
+                        : nil,
+                    planMachines: [.claude: [mini]],
+                    planMachineStates: [.claude: .ready]
+                ))
             }
         )
 
@@ -2073,6 +2135,8 @@ import XCTest
         XCTAssertEqual(store.accountState.value?.accountConnectionsState, .ready)
         XCTAssertTrue(store.accountState.hasDegradedSources)
         XCTAssertFalse(store.isAccountFresh(), "degraded account must not masquerade as fresh")
+        let placeRead = await store.workSelection(for: agentA, revalidate: true)
+        XCTAssertNil(placeRead, "a degraded selection may render but cannot verify the assistant's place")
 
         // Chip warning & cold error MUST stay nil/false over the valid active model!
         let picker = try XCTUnwrap(store.sharedWorkSelection(for: agentA))
@@ -2174,17 +2238,23 @@ import XCTest
 
         let phase = OSAllocatedUnfairLock(initialState: 1)
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in phase.withLock { $0 } == 1 ? .value(offerV1) : .failed },
-            readDestination: { _ in phase.withLock { $0 } == 1 ? .value(destV1) : .value(destV2) },
-            readWorkSelection: { _, _ in phase.withLock { $0 } == 1 ? workV1 : workV2 },
-            readWorkEligibility: { _, _ in eligible },
-            readWorkMachines: { plan, _ in
-                if phase.withLock({ $0 }) == 2 && plan == .claude { throw TransientNetworkError() }
-                return plan == .codex ? [air] : [mini]
-            },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            fetchBootstrap: { principals, _, _, _, _ in
+                let isPhase1 = phase.withLock { $0 } == 1
+                return .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: isPhase1 ? .value(offerV1) : .failed,
+                        destination: isPhase1 ? .value(destV1) : .value(destV2),
+                        workSelection: isPhase1 ? workV1 : workV2,
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready,
+                        planMachines: isPhase1 ? [.codex: [air], .claude: [mini]] : [.codex: [air]],
+                        planMachineStates: isPhase1
+                            ? [.codex: .ready, .claude: .ready]
+                            : [.codex: .ready, .claude: .failed]
+                    ),
+                ]))
             }
         )
 
@@ -2248,24 +2318,21 @@ import XCTest
         )
 
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in
+            fetchBootstrap: { principals, _, _, _, _ in
                 offerAttempts += 1
                 // Fail initial attempt (1) and first retry (2), succeed on second retry (3).
-                return offerAttempts >= 3 ? .value(offer) : .failed
-            },
-            readDestination: { _ in offerAttempts >= 3 ? .value(destination) : .failed },
-            readWorkSelection: { _, _ in
                 if offerAttempts < 3 { throw TransientNetworkError() }
-                return workSnap
-            },
-            readWorkEligibility: { _, _ in
-                if offerAttempts < 3 { throw TransientNetworkError() }
-                return eligible
-            },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+                return .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(offer),
+                        destination: .value(destination),
+                        workSelection: workSnap,
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
 
@@ -2322,14 +2389,9 @@ import XCTest
         )
 
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in attempts += 1; return .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { _, _ in throw TransientNetworkError() },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            fetchBootstrap: { _, _, _, _, _ in
+                attempts += 1
+                throw TransientNetworkError()
             }
         )
 
@@ -2380,15 +2442,20 @@ import XCTest
         ])
 
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .unavailable },
-            readDestination: { _ in .unavailable },
-            readWorkSelection: { _, _ in WorkModelSelectionSnapshot(revision: 4, selection: codex) },
-            readWorkEligibility: { _, _ in eligible },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in throw TransientNetworkError() },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            }
+            fetchBootstrap: { principals, _, _, _, _ in
+                .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .unavailable,
+                        destination: .unavailable,
+                        workSelection: WorkModelSelectionSnapshot(revision: 4, selection: codex),
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready
+                    ),
+                ]))
+            },
+            writeWorkSelection: { _, _, _, _ in throw TransientNetworkError() }
         )
 
         store.bind(accountID: "@minh:atum.test", transport: transport, allowsWorkReads: { true }, isCurrent: { true })
@@ -2439,34 +2506,26 @@ import XCTest
         var backendMode = 1 // 1 = v1 ok, 2 = transient outage, 3 = recovered v2
         var recoveredReads = 0
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in
-                if backendMode == 2 { return .failed }
-                if backendMode == 3 { recoveredReads += 1; return .value(offerV2) }
-                return .value(offerV1)
-            },
-            readDestination: { _ in
-                if backendMode == 2 { return .failed }
-                return backendMode == 3 ? .value(destV2) : .value(destV1)
-            },
-            readWorkSelection: { _, _ in
+            fetchBootstrap: { principals, includeAccount, _, _, _ in
                 if backendMode == 2 { throw TransientNetworkError() }
-                return backendMode == 3 ? workV2 : workV1
-            },
-            readWorkEligibility: { _, _ in
-                if backendMode == 2 { throw TransientNetworkError() }
-                return eligible
-            },
-            readWorkMachines: { _, _ in
-                if backendMode == 2 { throw TransientNetworkError() }
-                return []
-            },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(
-                    chatGPT: { if backendMode == 2 { throw TransientNetworkError() }; return nil },
-                    openCodeGo: { if backendMode == 2 { throw TransientNetworkError() }; return nil },
-                    accountConnections: { if backendMode == 2 { throw TransientNetworkError() }; return registry }
-                )
+                if backendMode == 3 { recoveredReads += 1 }
+                let target = principals.first ?? self.agentA
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [AgentModelBootstrapRecord(
+                        agentPrincipal: target,
+                        offer: .value(backendMode == 3 ? offerV2 : offerV1),
+                        destination: .value(backendMode == 3 ? destV2 : destV1),
+                        workSelection: backendMode == 3 ? workV2 : workV1,
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready
+                    )],
+                    account: includeAccount
+                        ? PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil, accountConnections: registry)
+                        : nil,
+                    planMachines: [.codex: [], .claude: [], .antigravity: []],
+                    planMachineStates: [.codex: .ready, .claude: .ready, .antigravity: .ready]
+                ))
             }
         )
 
@@ -2537,14 +2596,9 @@ import XCTest
         )
 
         let failingAliceTransport = ModelBootstrapTransport(
-            readOffer: { _ in aliceReadCalls += 1; return .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { _, _ in throw TransientNetworkError() },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            fetchBootstrap: { _, _, _, _, _ in
+                aliceReadCalls += 1
+                throw TransientNetworkError()
             }
         )
 
@@ -2574,14 +2628,18 @@ import XCTest
 
         let bobOffer = try makeOffer(agent: agentA, revision: 20)
         let bobTransport = ModelBootstrapTransport(
-            readOffer: { _ in .value(bobOffer) },
-            readDestination: { _ in .unavailable },
-            readWorkSelection: { _, _ in WorkModelSelectionSnapshot(revision: 20, selection: nil) },
-            readWorkEligibility: { _, _ in try self.decodeEligibility([]) },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            fetchBootstrap: { principals, _, _, _, _ in
+                .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(bobOffer),
+                        destination: .unavailable,
+                        workSelection: WorkModelSelectionSnapshot(revision: 20, selection: nil),
+                        workSelectionState: .ready,
+                        planEligibility: try self.decodeEligibility([]),
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
         store.bind(accountID: "@bob:atum.test", transport: bobTransport, allowsWorkReads: { true }, isCurrent: { true })
@@ -2646,26 +2704,27 @@ import XCTest
         var failAll = false
         var writeCalls = 0
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in failAll ? .failed : .value(offer) },
-            readDestination: { _ in failAll ? .failed : .value(destination) },
-            readWorkSelection: { _, _ in
+            fetchBootstrap: { principals, _, _, _, _ in
                 if failAll { throw TransientNetworkError() }
-                return nilWorkSnap
-            },
-            readWorkEligibility: { _, _ in
-                if failAll { throw TransientNetworkError() }
-                return eligible
-            },
-            readWorkMachines: { _, _ in
-                if failAll { throw TransientNetworkError() }
-                return [air]
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(offer),
+                        destination: .value(destination),
+                        workSelection: nilWorkSnap,
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready,
+                        planMachines: [.codex: [air]],
+                        planMachineStates: [.codex: .ready]
+                    )],
+                    planMachines: [.codex: [air]],
+                    planMachineStates: [.codex: .ready]
+                ))
             },
             writeWorkSelection: { _, _, _, _ in
                 writeCalls += 1
                 return .conflict
-            },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
             }
         )
 
@@ -2769,14 +2828,19 @@ import XCTest
 
         // Cold start: offer + destination fail, Work returns `nil` selection, eligibility has 0 selectable rows.
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in attempts += 1; return .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in nilWorkSnap },
-            readWorkEligibility: { _, _ in emptyEligibility },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            fetchBootstrap: { principals, _, _, _, _ in
+                attempts += 1
+                return .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .failed,
+                        destination: .failed,
+                        workSelection: nilWorkSnap,
+                        workSelectionState: .ready,
+                        planEligibility: emptyEligibility,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
 
@@ -2855,20 +2919,12 @@ import XCTest
         var holdOfferRead = false
         var releaseOfferRead: CheckedContinuation<Void, Never>?
         let failingTransport = ModelBootstrapTransport(
-            readOffer: { _ in
+            fetchBootstrap: { _, _, _, _, _ in
                 readCalls += 1
                 if holdOfferRead {
                     await withCheckedContinuation { releaseOfferRead = $0 }
                 }
-                return .failed
-            },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { _, _ in throw TransientNetworkError() },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+                throw TransientNetworkError()
             }
         )
 
@@ -2944,20 +3000,19 @@ import XCTest
         )
 
         let raceTransport = ModelBootstrapTransport(
-            readOffer: { _ in shouldHeal ? .value(offer) : .failed },
-            readDestination: { _ in shouldHeal ? .value(destination) : .failed },
-            readWorkSelection: { _, _ in
+            fetchBootstrap: { principals, _, _, _, _ in
                 if !shouldHeal { throw TransientNetworkError() }
-                return workSnap
-            },
-            readWorkEligibility: { _, _ in
-                if !shouldHeal { throw TransientNetworkError() }
-                return eligible
-            },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+                return .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(offer),
+                        destination: .value(destination),
+                        workSelection: workSnap,
+                        workSelectionState: .ready,
+                        planEligibility: eligible,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
 
@@ -3025,20 +3080,24 @@ import XCTest
         var offerMode = 1 // 1 = offerV1, 0 = fail, 2 = offerV2
         var currentDest = destV1
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in
+            fetchBootstrap: { principals, _, _, _, _ in
+                let offerResult: PhoneModelPickerReadResult<ManagedModelSnapshot>
                 switch offerMode {
-                case 1: return .value(offerV1)
-                case 2: return .value(offerV2)
-                default: return .failed
+                case 1: offerResult = .value(offerV1)
+                case 2: offerResult = .value(offerV2)
+                default: offerResult = .failed
                 }
-            },
-            readDestination: { _ in .value(currentDest) },
-            readWorkSelection: { _, _ in nilWorkSnap },
-            readWorkEligibility: { _, _ in emptyEligibility },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+                return .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: offerResult,
+                        destination: .value(currentDest),
+                        workSelection: nilWorkSnap,
+                        workSelectionState: .ready,
+                        planEligibility: emptyEligibility,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
 
@@ -3166,14 +3225,18 @@ import XCTest
         var offerOutcome: PhoneModelPickerReadResult<ManagedModelSnapshot> = .value(offerV1)
         var destOutcome: PhoneModelPickerReadResult<ManagedModelDestinationSnapshot> = .value(destV1)
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in offerOutcome },
-            readDestination: { _ in destOutcome },
-            readWorkSelection: { _, _ in nilWorkSnap },
-            readWorkEligibility: { _, _ in emptyEligibility },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+            fetchBootstrap: { principals, _, _, _, _ in
+                .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: offerOutcome,
+                        destination: destOutcome,
+                        workSelection: nilWorkSnap,
+                        workSelectionState: .ready,
+                        planEligibility: emptyEligibility,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
 
@@ -3285,20 +3348,19 @@ import XCTest
         )
 
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in shouldHeal ? .value(healedOffer) : .failed },
-            readDestination: { _ in shouldHeal ? .value(healedDest) : .failed },
-            readWorkSelection: { _, _ in
+            fetchBootstrap: { principals, _, _, _, _ in
                 if !shouldHeal { throw TransientNetworkError() }
-                return healedWork
-            },
-            readWorkEligibility: { _, _ in
-                if !shouldHeal { throw TransientNetworkError() }
-                return emptyEligibility
-            },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
+                return .batch(ModelBootstrapBatchResponse(agents: [
+                    AgentModelBootstrapRecord(
+                        agentPrincipal: principals.first ?? self.agentA,
+                        offer: .value(healedOffer),
+                        destination: .value(healedDest),
+                        workSelection: healedWork,
+                        workSelectionState: .ready,
+                        planEligibility: emptyEligibility,
+                        planEligibilityState: .ready
+                    ),
+                ]))
             }
         )
 
