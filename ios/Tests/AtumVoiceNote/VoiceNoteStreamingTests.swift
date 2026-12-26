@@ -194,17 +194,7 @@ final class VoiceNoteStreamingTests: XCTestCase {
     }
 }
 
-@MainActor
-private final class PersistedCaptureRecorder: VoiceNoteRecording {
-    private let url: URL
-    private var update: (@MainActor (VoiceNoteCaptureUpdate) -> Void)?
-
-    init(url: URL) { self.url = url }
-    func requestPermission() async -> Bool { true }
-    func start(update: @escaping @MainActor (VoiceNoteCaptureUpdate) -> Void) throws { self.update = update }
-    func stop() { update?(.stopped(VoiceNoteFile(captureURL: url))) }
-    func cancel() { update = nil }
-}
+private typealias PersistedCaptureRecorder = StubVoiceNoteRecorder
 
 private final class ResidentMemorySample: @unchecked Sendable {
     private let lock = NSLock()

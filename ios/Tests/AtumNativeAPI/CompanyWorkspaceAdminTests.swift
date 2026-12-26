@@ -19,7 +19,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     private static let logo = "mxc://matrix.atumplatform.com/AbCdEf_123-xyz"
 
     override func tearDown() {
-        AdminURLProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -374,9 +374,9 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     // MARK: - Client
 
     @MainActor
-    private func makeClient(rejected: AdminLockedBox<Int>? = nil) -> NativeDomainClient {
+    private func makeClient(rejected: TestLockedBox<Int>? = nil) -> NativeDomainClient {
         NativeDomainClient(testAuthorization: { refresh in refresh ? "bearer-token-2" : "bearer-token-1" },
-                           protocolClasses: [AdminURLProtocol.self],
+                           protocolClasses: [StubURLProtocol.self],
                            onAuthenticationFailure: { _ in rejected?.mutate { $0 += 1 } })
     }
 
@@ -396,14 +396,14 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     }
 
     private func answer(_ status: Int, _ body: Data, type: String = "application/json") {
-        AdminURLProtocol.state.handler = { _ in (status, ["Content-Type": type], body) }
+        StubURLProtocol.state.tupleHandler = { _ in (status, ["Content-Type": type], body) }
     }
 
     @MainActor
     func testClientReadsAdministrationOnItsFixedRouteAndWire() async throws {
         let companyID = try NativeID(Self.companyA)
         let body = try Self.data(Self.snapshotObject())
-        AdminURLProtocol.state.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(request.url?.absoluteString,
                            "https://api.atumplatform.com/api/matrix/v1/companies/\(Self.companyA)/administration")
@@ -444,12 +444,12 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         }
 
         // The gate is honoured before anything is sent.
-        let sent = AdminURLProtocol.state.requestCount
+        let sent = StubURLProtocol.state.requestCount
         do {
             _ = try await client.companyWorkspaceAdministration(companyID: companyID, isCurrent: { false })
             XCTFail("A closed gate must not dispatch")
         } catch {}
-        XCTAssertEqual(AdminURLProtocol.state.requestCount, sent)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, sent)
     }
 
     @MainActor
@@ -458,9 +458,9 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         let request = try CompanyPolicyUpdateRequest(requestId: Self.requestID,
                                                      policy: CompanyWorkspacePolicy(channelCreation: .adminsOnly),
                                                      expectedAuthorityGeneration: 3)
-        let sent = AdminLockedBox<[Data]>([])
+        let sent = TestLockedBox<[Data]>([])
         let saved = try Self.data(Self.policyAnswerObject())
-        AdminURLProtocol.state.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.url?.absoluteString,
                            "https://api.atumplatform.com/api/matrix/v1/companies/\(Self.companyA)/policy")
@@ -500,7 +500,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         ]
         for (name, status, body) in rejected {
             answer(status, body)
-            let before = AdminURLProtocol.state.requestCount
+            let before = StubURLProtocol.state.requestCount
             do {
                 _ = try await client.updateCompanyWorkspacePolicy(companyID: companyID, request: request,
                                                                   isCurrent: { true })
@@ -508,7 +508,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
             } catch {
                 XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse, name)
             }
-            XCTAssertEqual(AdminURLProtocol.state.requestCount, before + 1, "\(name) is never retried")
+            XCTAssertEqual(StubURLProtocol.state.requestCount, before + 1, "\(name) is never retried")
         }
         // A replayed answer for the same request is the same save.
         answer(200, try Self.data(Self.policyAnswerObject(replayed: true)))
@@ -522,10 +522,10 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     func testClientSetsAvatarUnderWire18RefreshingTheBearerOnce() async throws {
         let companyID = try NativeID(Self.companyA)
         let request = try CompanyAvatarSetRequest(requestId: Self.requestID, avatarUri: Self.logo)
-        let rejected = AdminLockedBox<Int>(0)
-        let bodies = AdminLockedBox<[Data]>([])
+        let rejected = TestLockedBox<Int>(0)
+        let bodies = TestLockedBox<[Data]>([])
         let saved = try Self.data(Self.avatarAnswerObject())
-        AdminURLProtocol.state.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.url?.absoluteString,
                            "https://api.atumplatform.com/api/matrix/v1/companies/\(Self.companyA)/set-avatar")
@@ -560,14 +560,14 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         }
 
         answer(401, Data(), type: "text/plain")
-        let before = AdminURLProtocol.state.requestCount
+        let before = StubURLProtocol.state.requestCount
         do {
             _ = try await client.setCompanyAvatar(companyID: companyID, request: request, isCurrent: { true })
             XCTFail("A terminal 401 must fail")
         } catch {
             XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse)
         }
-        XCTAssertEqual(AdminURLProtocol.state.requestCount, before + 2, "exactly one refresh")
+        XCTAssertEqual(StubURLProtocol.state.requestCount, before + 2, "exactly one refresh")
         XCTAssertEqual(rejected.value, 1, "the refreshed bearer is reported once")
     }
 
@@ -880,7 +880,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         store.bind(accountID: "account-1", api: makeClient())
         await read.value
         XCTAssertTrue(read.isCancelled)
-        XCTAssertEqual(AdminURLProtocol.state.requestCount, 0)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
         XCTAssertNil(store.policy(for: Self.companyA))
     }
 
@@ -1036,9 +1036,9 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         let companyID = try NativeID(Self.companyA)
         let request = try CompanyRoleChangeRequest(requestId: Self.requestID, memberRef: Self.memberRef, role: .admin,
                                                    expectedAuthorityGeneration: 3)
-        let sent = AdminLockedBox<[Data]>([])
+        let sent = TestLockedBox<[Data]>([])
         let saved = try Self.data(Self.roleAnswerObject())
-        AdminURLProtocol.state.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.url?.absoluteString,
                            "https://api.atumplatform.com/api/matrix/v1/companies/\(Self.companyA)/role-change")
@@ -1074,22 +1074,22 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         ]
         for (name, status, body) in rejected {
             answer(status, body)
-            let before = AdminURLProtocol.state.requestCount
+            let before = StubURLProtocol.state.requestCount
             do {
                 _ = try await client.changeCompanyMemberRole(companyID: companyID, request: request, isCurrent: { true })
                 XCTFail("\(name) must fail")
             } catch {
                 XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse, name)
             }
-            XCTAssertEqual(AdminURLProtocol.state.requestCount, before + 1, "\(name) is never retried")
+            XCTAssertEqual(StubURLProtocol.state.requestCount, before + 1, "\(name) is never retried")
         }
         // The gate is honoured before anything is sent.
-        let before = AdminURLProtocol.state.requestCount
+        let before = StubURLProtocol.state.requestCount
         do {
             _ = try await client.changeCompanyMemberRole(companyID: companyID, request: request, isCurrent: { false })
             XCTFail("A closed gate must not dispatch")
         } catch {}
-        XCTAssertEqual(AdminURLProtocol.state.requestCount, before)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, before)
     }
 
     @MainActor
@@ -1097,10 +1097,10 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
         let companyID = try NativeID(Self.companyA)
         let request = try CompanyOwnershipTransferRequest(requestId: Self.requestID, targetMemberRef: Self.memberRef,
                                                           expectedAuthorityGeneration: 3)
-        let rejected = AdminLockedBox<Int>(0)
-        let bodies = AdminLockedBox<[Data]>([])
+        let rejected = TestLockedBox<Int>(0)
+        let bodies = TestLockedBox<[Data]>([])
         let saved = try Self.data(Self.transferAnswerObject())
-        AdminURLProtocol.state.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.url?.absoluteString,
                            "https://api.atumplatform.com/api/matrix/v1/companies/\(Self.companyA)/ownership/transfer")
@@ -1145,14 +1145,14 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
             }
         }
         answer(401, Data(), type: "text/plain")
-        let before = AdminURLProtocol.state.requestCount
+        let before = StubURLProtocol.state.requestCount
         do {
             _ = try await client.transferCompanyOwnership(companyID: companyID, request: request, isCurrent: { true })
             XCTFail("A terminal 401 must fail")
         } catch {
             XCTAssertEqual(error as? NativeDomainClientFailure, .invalidResponse)
         }
-        XCTAssertEqual(AdminURLProtocol.state.requestCount, before + 2, "exactly one refresh")
+        XCTAssertEqual(StubURLProtocol.state.requestCount, before + 2, "exactly one refresh")
         XCTAssertEqual(rejected.value, 1)
     }
 
@@ -1161,7 +1161,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     @MainActor
     func testGeneralCompanyTransportCannotReachTheAdministrationRoutes() async throws {
         let companyID = try NativeID(Self.companyA)
-        AdminURLProtocol.state.handler = { _ in (200, ["Content-Type": "application/json"], Data("{}".utf8)) }
+        StubURLProtocol.state.tupleHandler = { _ in (200, ["Content-Type": "application/json"], Data("{}".utf8)) }
         let client = makeClient()
         let roleBody = try CompanyRoleChangeRequest(requestId: Self.requestID, memberRef: Self.memberRef, role: .admin,
                                                     expectedAuthorityGeneration: 3).encoded()
@@ -1185,7 +1185,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
                                              method: "GET", body: nil, wire: .v1_3)
             XCTFail("administration must not leave the general transport")
         } catch {}
-        XCTAssertEqual(AdminURLProtocol.state.requestCount, 0, "nothing was sent")
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 0, "nothing was sent")
     }
 
     // MARK: - Role change and ownership transfer store
@@ -1335,7 +1335,7 @@ final class CompanyWorkspaceAdminTests: XCTestCase {
     func testCompanySwitchClosesDispatchGateAndIsolatesLateAnswer() async throws {
         let (store, api, a) = try await readyOwnerStore()
         let b = try NativeID(Self.companyB)
-        let selection = AdminLockedBox(a)
+        let selection = TestLockedBox(a)
         let active: NativeDispatchGate = { selection.value == a }
         let change = Task { await store.changeMemberRole(companyID: a, memberRef: Self.memberRef, role: .admin,
                                                          isActive: active) }
@@ -1885,65 +1885,5 @@ private final class DeferredAdminAPI: CompanyWorkspaceAdminAPI {
         let continuation = try XCTUnwrap(pendingTransfers[index])
         pendingTransfers[index] = nil
         continuation.resume(with: outcome)
-    }
-}
-
-private final class AdminURLProtocolState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _handler: ((URLRequest) -> (Int, [String: String], Data))?
-    private var _requestCount = 0
-
-    var handler: ((URLRequest) -> (Int, [String: String], Data))? {
-        get { lock.withLock { _handler } }
-        set { lock.withLock { _handler = newValue } }
-    }
-
-    var requestCount: Int { lock.withLock { _requestCount } }
-
-    func handle(_ request: URLRequest) -> (Int, [String: String], Data) {
-        let handler = lock.withLock { () -> ((URLRequest) -> (Int, [String: String], Data))? in
-            _requestCount += 1
-            return _handler
-        }
-        return handler?(request) ?? (500, [:], Data())
-    }
-
-    func reset() {
-        lock.withLock {
-            _handler = nil
-            _requestCount = 0
-        }
-    }
-}
-
-private final class AdminURLProtocol: URLProtocol {
-    static let state = AdminURLProtocolState()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let (status, headers, body) = Self.state.handle(request)
-        let url = request.url ?? URL(string: "https://api.atumplatform.com")!
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-}
-
-/// What the URL protocol saw, read back on the test's actor.
-private final class AdminLockedBox<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _value: Value
-
-    init(_ value: Value) { _value = value }
-
-    var value: Value { lock.withLock { _value } }
-
-    func mutate(_ change: (inout Value) -> Void) {
-        lock.withLock { change(&_value) }
     }
 }

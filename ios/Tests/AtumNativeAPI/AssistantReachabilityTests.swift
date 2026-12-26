@@ -18,7 +18,7 @@ final class AssistantReachabilityTests: XCTestCase {
     private let room2 = "!room02:chat.example"
 
     override func tearDown() {
-        ReachabilityURLProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -30,15 +30,15 @@ final class AssistantReachabilityTests: XCTestCase {
             testAuthorization: { forceRefresh in
                 forceRefresh ? "bearer-token-refreshed" : "bearer-token-1"
             },
-            protocolClasses: [ReachabilityURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
     }
 
-    private func jsonResponse(_ object: Any, status: Int = 200, headers: [String: String] = [:]) -> ReachabilityStubResponse {
+    private func jsonResponse(_ object: Any, status: Int = 200, headers: [String: String] = [:]) -> StubURLProtocol.Reply {
         let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         var allHeaders = ["Content-Type": "application/json"]
         for (k, v) in headers { allHeaders[k] = v }
-        return ReachabilityStubResponse(status: status, headers: allHeaders, body: data)
+        return .init(status: status, headers: allHeaders, body: data)
     }
 
     private func fullPolicyJSON(
@@ -97,9 +97,9 @@ final class AssistantReachabilityTests: XCTestCase {
         let roster = try NativeAPI.decode(AgentsResponse.self, from: JSONSerialization.data(withJSONObject: [row]))
         let agent = try XCTUnwrap(roster.agents.first)
         let principal = try XCTUnwrap(AssistantReachabilityContract.routePrincipal(for: agent))
-        ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON()))
+        StubURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON()))
         _ = try await makeClient().readAssistantAccessPolicy(assistantID: principal)
-        XCTAssertEqual(ReachabilityURLProtocol.state.capturedRequests.first?.url?.path,
+        XCTAssertEqual(StubURLProtocol.state.captured.first?.url?.path,
                        "/api/matrix/v1/agents/\(assistantB.rawValue)/access-policy")
         let retired = try XCTUnwrap(roster.retiring([agent.id]).agents.first)
         XCTAssertNil(AssistantReachabilityContract.routePrincipal(for: retired))
@@ -108,7 +108,7 @@ final class AssistantReachabilityTests: XCTestCase {
     @MainActor
     func testAccessPolicyGetFullAndLegacyWireShapes() async throws {
         let client = makeClient()
-        ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON()))
+        StubURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON()))
 
         let full = try await client.readAssistantAccessPolicy(assistantID: assistantA)
         XCTAssertEqual(full.audienceMode, .friends)
@@ -121,7 +121,7 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertEqual(full.contactsSpendMicroUsd, 120_000)
         XCTAssertEqual(full.revision, 3)
 
-        let req1 = try XCTUnwrap(ReachabilityURLProtocol.state.capturedRequests.first)
+        let req1 = try XCTUnwrap(StubURLProtocol.state.captured.first)
         XCTAssertEqual(req1.httpMethod, "GET")
         XCTAssertEqual(req1.url?.absoluteString,
                        "https://api.atumplatform.com/api/matrix/v1/agents/\(assistantA.rawValue)/access-policy")
@@ -129,7 +129,7 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertEqual(req1.value(forHTTPHeaderField: "Authorization"), "Bearer bearer-token-1")
 
         // Legacy Shell payload (reach flag off -> five contacts* fields omitted) must fail closed.
-        ReachabilityURLProtocol.state.enqueue(jsonResponse(legacyPolicyJSON(audienceMode: "friends", revision: 1)))
+        StubURLProtocol.state.enqueue(jsonResponse(legacyPolicyJSON(audienceMode: "friends", revision: 1)))
         let legacy = try await client.readAssistantAccessPolicy(assistantID: assistantA)
         XCTAssertFalse(legacy.contactsReachSupported)
         XCTAssertFalse(legacy.contactsReach)
@@ -148,15 +148,15 @@ final class AssistantReachabilityTests: XCTestCase {
         for (mode, subtitle) in cases {
             let store = AssistantReachabilityStore()
             store.bind(owner: "owner", assistantID: assistantA, api: makeClient())
-            ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(audienceMode: mode.rawValue)))
+            StubURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(audienceMode: mode.rawValue)))
             await store.refreshPolicy()
             XCTAssertEqual(store.policy?.effectiveContactsReach, true)
 
-            ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(
+            StubURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(
                 audienceMode: mode.rawValue, contactsReach: false, revision: 4
             )))
             try await store.setContactsReach(enabled: false)
-            let request = try XCTUnwrap(ReachabilityURLProtocol.state.capturedRequests.last)
+            let request = try XCTUnwrap(StubURLProtocol.state.captured.last)
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.bodyData) as? [String: Any])
             XCTAssertEqual(request.httpMethod, "PUT")
             XCTAssertEqual(body["contactsReach"] as? Bool, false)
@@ -172,7 +172,7 @@ final class AssistantReachabilityTests: XCTestCase {
     @MainActor
     func testAccessPolicyPutSendsExactMethodAndStrictAllowedKeys() async throws {
         let client = makeClient()
-        ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(revision: 4)))
+        StubURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(revision: 4)))
 
         let request = try AssistantAccessPolicyUpdateRequest(
             expectedRevision: 3,
@@ -187,7 +187,7 @@ final class AssistantReachabilityTests: XCTestCase {
         let updated = try await client.updateAssistantAccessPolicy(assistantID: assistantA, request)
         XCTAssertEqual(updated.revision, 4)
 
-        let captured = try XCTUnwrap(ReachabilityURLProtocol.state.capturedRequests.last)
+        let captured = try XCTUnwrap(StubURLProtocol.state.captured.last)
         XCTAssertEqual(captured.httpMethod, "PUT")
         XCTAssertEqual(captured.url?.path, "/api/matrix/v1/agents/\(assistantA.rawValue)/access-policy")
         let bodyObj = try XCTUnwrap(JSONSerialization.jsonObject(with: captured.bodyData) as? [String: Any])
@@ -217,7 +217,7 @@ final class AssistantReachabilityTests: XCTestCase {
         let client = makeClient()
 
         // GET contacts/blocks
-        ReachabilityURLProtocol.state.enqueue(jsonResponse([
+        StubURLProtocol.state.enqueue(jsonResponse([
             "blocks": [
                 [
                     "visitorMxid": aliceMXID,
@@ -234,7 +234,7 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertFalse(listed.blocks[0].blockAllAssistants)
 
         // POST contacts/block
-        ReachabilityURLProtocol.state.enqueue(jsonResponse([
+        StubURLProtocol.state.enqueue(jsonResponse([
             "blocked": true,
             "visitorMxid": aliceMXID,
             "blockAllAssistants": true,
@@ -251,7 +251,7 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertEqual(blockResp.roomsTotal, 2)
 
         // POST contacts/unblock (residual global block when unblockAllAssistants == false)
-        ReachabilityURLProtocol.state.enqueue(jsonResponse([
+        StubURLProtocol.state.enqueue(jsonResponse([
             "blocked": true,
             "unblocked": false,
             "visitorMxid": aliceMXID,
@@ -267,7 +267,7 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertTrue(partialUnblock.blockedAllAssistants)
 
         // POST contacts/unblock (global)
-        ReachabilityURLProtocol.state.enqueue(jsonResponse([
+        StubURLProtocol.state.enqueue(jsonResponse([
             "blocked": false,
             "unblocked": true,
             "visitorMxid": aliceMXID,
@@ -281,7 +281,7 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertFalse(fullUnblock.blocked)
         XCTAssertTrue(fullUnblock.unblocked)
 
-        let methodsAndPaths = ReachabilityURLProtocol.state.capturedRequests.map {
+        let methodsAndPaths = StubURLProtocol.state.captured.map {
             "\($0.httpMethod ?? "") \($0.url?.path ?? "")"
         }
         XCTAssertEqual(methodsAndPaths, [
@@ -299,7 +299,7 @@ final class AssistantReachabilityTests: XCTestCase {
         let client = makeClient()
 
         // GET strangers
-        ReachabilityURLProtocol.state.enqueue(jsonResponse([
+        StubURLProtocol.state.enqueue(jsonResponse([
             "sessions": [
                 [
                     "id": session1.rawValue,
@@ -336,7 +336,7 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertEqual(list.monthlySpendMicroUsd, 250_000)
 
         // POST strangers/{sessionId}/approve (plain)
-        ReachabilityURLProtocol.state.enqueue(jsonResponse([
+        StubURLProtocol.state.enqueue(jsonResponse([
             "session": [
                 "id": session1.rawValue,
                 "visitorMxid": aliceMXID,
@@ -357,12 +357,12 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertFalse(plainApprove.promotedToGuest)
         XCTAssertNil(plainApprove.guestContact)
         let plainBody = try XCTUnwrap(JSONSerialization.jsonObject(
-            with: try XCTUnwrap(ReachabilityURLProtocol.state.capturedRequests.last).bodyData
+            with: try XCTUnwrap(StubURLProtocol.state.captured.last).bodyData
         ) as? [String: Any])
         XCTAssertEqual(Set(plainBody.keys), ["promoteToGuest"])
 
         // POST strangers/{sessionId}/approve (promoteToGuest == true)
-        ReachabilityURLProtocol.state.enqueue(jsonResponse([
+        StubURLProtocol.state.enqueue(jsonResponse([
             "session": [
                 "id": session1.rawValue,
                 "visitorMxid": aliceMXID,
@@ -393,7 +393,7 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertEqual(promoted.guestContact?.monthlyMicroUsd, 500_000)
 
         // POST strangers/{sessionId}/block
-        ReachabilityURLProtocol.state.enqueue(jsonResponse([
+        StubURLProtocol.state.enqueue(jsonResponse([
             "session": [
                 "id": session1.rawValue,
                 "visitorMxid": aliceMXID,
@@ -414,7 +414,7 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertTrue(blocked.matrixRevoked)
 
         // POST strangers/{sessionId}/unblock (strict `{}` body)
-        ReachabilityURLProtocol.state.enqueue(jsonResponse([
+        StubURLProtocol.state.enqueue(jsonResponse([
             "unblocked": true,
             "removedCount": 1,
             "sessionId": session1.rawValue,
@@ -423,7 +423,7 @@ final class AssistantReachabilityTests: XCTestCase {
         let unblocked = try await client.unblockAssistantStranger(assistantID: assistantA, sessionID: session1)
         XCTAssertTrue(unblocked.unblocked)
         XCTAssertEqual(unblocked.removedCount, 1)
-        let unblockBody = String(decoding: try XCTUnwrap(ReachabilityURLProtocol.state.capturedRequests.last).bodyData, as: UTF8.self)
+        let unblockBody = String(decoding: try XCTUnwrap(StubURLProtocol.state.captured.last).bodyData, as: UTF8.self)
         XCTAssertEqual(unblockBody, "{}")
     }
 
@@ -462,7 +462,7 @@ final class AssistantReachabilityTests: XCTestCase {
                 XCTFail("Unexpected error \(error) for sessionID=\(bad)")
             }
         }
-        XCTAssertTrue(ReachabilityURLProtocol.state.capturedRequests.isEmpty, "Zero network requests allowed on invalid IDs")
+        XCTAssertTrue(StubURLProtocol.state.captured.isEmpty, "Zero network requests allowed on invalid IDs")
     }
 
     func testHumanMXIDValidationAndForbiddenCredentialFieldRejection() throws {
@@ -488,7 +488,7 @@ final class AssistantReachabilityTests: XCTestCase {
         let client = makeClient()
 
         // 404 HTML (older Shell) -> .disabled
-        ReachabilityURLProtocol.state.enqueue(ReachabilityStubResponse(
+        StubURLProtocol.state.enqueue(StubURLProtocol.Reply(
             status: 404,
             headers: ["Content-Type": "text/html"],
             body: Data("<html>Not Found</html>".utf8)
@@ -500,7 +500,7 @@ final class AssistantReachabilityTests: XCTestCase {
             XCTAssertEqual(error, .disabled)
         }
 
-        ReachabilityURLProtocol.state.enqueue(ReachabilityStubResponse(
+        StubURLProtocol.state.enqueue(StubURLProtocol.Reply(
             status: 403, headers: ["Content-Type": "text/html"], body: Data("Forbidden".utf8)))
         do {
             _ = try await client.readAssistantAccessPolicy(assistantID: assistantA)
@@ -510,7 +510,7 @@ final class AssistantReachabilityTests: XCTestCase {
         }
 
         // 404 matrix_404 on feature read -> .disabled; on item mutation -> .notFound
-        ReachabilityURLProtocol.state.enqueue(jsonResponse(["error": "matrix_404"], status: 404))
+        StubURLProtocol.state.enqueue(jsonResponse(["error": "matrix_404"], status: 404))
         do {
             _ = try await client.listAssistantStrangers(assistantID: assistantA)
             XCTFail("Expected disabled")
@@ -518,7 +518,7 @@ final class AssistantReachabilityTests: XCTestCase {
             XCTAssertEqual(error, .disabled)
         }
 
-        ReachabilityURLProtocol.state.enqueue(jsonResponse(["error": "matrix_404"], status: 404))
+        StubURLProtocol.state.enqueue(jsonResponse(["error": "matrix_404"], status: 404))
         do {
             _ = try await client.unblockAssistantStranger(assistantID: assistantA, sessionID: session1)
             XCTFail("Expected notFound")
@@ -595,11 +595,11 @@ final class AssistantReachabilityTests: XCTestCase {
         XCTAssertEqual(u2, .unavailable)
 
         // 401 triggers single-flight bearer refresh and succeeds on retry
-        ReachabilityURLProtocol.state.enqueue(jsonResponse(["error": "matrix_401"], status: 401))
-        ReachabilityURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(revision: 9)))
+        StubURLProtocol.state.enqueue(jsonResponse(["error": "matrix_401"], status: 401))
+        StubURLProtocol.state.enqueue(jsonResponse(fullPolicyJSON(revision: 9)))
         let refreshedPolicy = try await client.readAssistantAccessPolicy(assistantID: assistantA)
         XCTAssertEqual(refreshedPolicy.revision, 9)
-        let lastTwo = ReachabilityURLProtocol.state.capturedRequests.suffix(2)
+        let lastTwo = StubURLProtocol.state.captured.suffix(2)
         XCTAssertEqual(lastTwo.first?.value(forHTTPHeaderField: "Authorization"), "Bearer bearer-token-1")
         XCTAssertEqual(lastTwo.last?.value(forHTTPHeaderField: "Authorization"), "Bearer bearer-token-refreshed")
     }
@@ -1061,174 +1061,7 @@ final class AssistantReachabilityTests: XCTestCase {
 
 // MARK: - Test Doubles
 
-private struct ReachabilityStubResponse: Sendable {
-    let status: Int
-    let headers: [String: String]
-    let body: Data
-}
-
-private struct CapturedRequest: Sendable {
-    let url: URL?
-    let httpMethod: String?
-    let headers: [String: String]
-    let bodyData: Data
-
-    func value(forHTTPHeaderField name: String) -> String? {
-        headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
-    }
-}
-
-private final class ReachabilityProtocolState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var queue: [ReachabilityStubResponse] = []
-    private var captured: [CapturedRequest] = []
-
-    var capturedRequests: [CapturedRequest] {
-        lock.withLock { captured }
-    }
-
-    func enqueue(_ response: ReachabilityStubResponse) {
-        lock.withLock { queue.append(response) }
-    }
-
-    func recordAndDequeue(_ request: URLRequest) -> ReachabilityStubResponse {
-        let body: Data
-        if let direct = request.httpBody {
-            body = direct
-        } else if let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            var buffer = Data()
-            var chunk = [UInt8](repeating: 0, count: 4096)
-            while stream.hasBytesAvailable {
-                let n = stream.read(&chunk, maxLength: chunk.count)
-                if n > 0 { buffer.append(chunk, count: n) } else { break }
-            }
-            body = buffer
-        } else {
-            body = Data()
-        }
-        let item = CapturedRequest(
-            url: request.url,
-            httpMethod: request.httpMethod,
-            headers: request.allHTTPHeaderFields ?? [:],
-            bodyData: body
-        )
-        return lock.withLock {
-            captured.append(item)
-            if queue.isEmpty {
-                return ReachabilityStubResponse(status: 503, headers: ["Content-Type": "application/json"],
-                                                body: Data("{\"error\":\"matrix_503\"}".utf8))
-            }
-            return queue.removeFirst()
-        }
-    }
-
-    func reset() {
-        lock.withLock {
-            queue.removeAll()
-            captured.removeAll()
-        }
-    }
-}
-
-private final class ReachabilityURLProtocol: URLProtocol {
-    static let state = ReachabilityProtocolState()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let stub = Self.state.recordAndDequeue(request)
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: stub.status,
-            httpVersion: "HTTP/1.1",
-            headerFields: stub.headers
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if !stub.body.isEmpty {
-            client?.urlProtocol(self, didLoad: stub.body)
-        }
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-}
-
-@MainActor
-private final class MockReachabilityAPI: AssistantReachabilityAPI {
-    var policyReadHandler: ((NativeID) async throws -> AssistantAccessPolicy)?
-    var policyGate: NativeDispatchGate?
-    var policyUpdateHandler: ((NativeID, AssistantAccessPolicyUpdateRequest) async throws -> AssistantAccessPolicy)?
-    var listBlocksHandler: ((NativeID) async throws -> AssistantContactBlocksResponse)?
-    var blockContactHandler: ((NativeID, AssistantContactBlockRequest) async throws -> AssistantContactBlockResponse)?
-    var unblockContactHandler: ((NativeID, AssistantContactUnblockRequest) async throws -> AssistantContactUnblockResponse)?
-    var listStrangersHandler: ((NativeID) async throws -> AssistantStrangersListResponse)?
-    var approveStrangerHandler: ((NativeID, NativeID, AssistantStrangerApproveRequest) async throws -> AssistantStrangerApproveResponse)?
-    var blockStrangerHandler: ((NativeID, NativeID, AssistantStrangerBlockRequest) async throws -> AssistantStrangerBlockResponse)?
-    var unblockStrangerHandler: ((NativeID, NativeID) async throws -> AssistantStrangerUnblockResponse)?
-
-    func readAssistantAccessPolicy(assistantID: NativeID) async throws -> AssistantAccessPolicy {
-        guard let handler = policyReadHandler else { throw AssistantReachabilityWireError.unavailable }
-        return try await handler(assistantID)
-    }
-
-    func updateAssistantAccessPolicy(assistantID: NativeID,
-                                     _ request: AssistantAccessPolicyUpdateRequest,
-                                     isCurrent: @escaping NativeDispatchGate) async throws -> AssistantAccessPolicy {
-        policyGate = isCurrent
-        guard let handler = policyUpdateHandler else { throw AssistantReachabilityWireError.unavailable }
-        return try await handler(assistantID, request)
-    }
-
-    func listAssistantContactBlocks(assistantID: NativeID) async throws -> AssistantContactBlocksResponse {
-        guard let handler = listBlocksHandler else { throw AssistantReachabilityWireError.unavailable }
-        return try await handler(assistantID)
-    }
-
-    func blockAssistantContact(assistantID: NativeID,
-                               _ request: AssistantContactBlockRequest,
-                               isCurrent: @escaping NativeDispatchGate) async throws -> AssistantContactBlockResponse {
-        guard let handler = blockContactHandler else { throw AssistantReachabilityWireError.unavailable }
-        return try await handler(assistantID, request)
-    }
-
-    func unblockAssistantContact(assistantID: NativeID,
-                                 _ request: AssistantContactUnblockRequest,
-                                 isCurrent: @escaping NativeDispatchGate) async throws -> AssistantContactUnblockResponse {
-        guard let handler = unblockContactHandler else { throw AssistantReachabilityWireError.unavailable }
-        return try await handler(assistantID, request)
-    }
-
-    func listAssistantStrangers(assistantID: NativeID) async throws -> AssistantStrangersListResponse {
-        guard let handler = listStrangersHandler else { throw AssistantReachabilityWireError.unavailable }
-        return try await handler(assistantID)
-    }
-
-    func approveAssistantStranger(assistantID: NativeID,
-                                  sessionID: NativeID,
-                                  _ request: AssistantStrangerApproveRequest,
-                                  isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerApproveResponse {
-        guard let handler = approveStrangerHandler else { throw AssistantReachabilityWireError.unavailable }
-        return try await handler(assistantID, sessionID, request)
-    }
-
-    func blockAssistantStranger(assistantID: NativeID,
-                                sessionID: NativeID,
-                                _ request: AssistantStrangerBlockRequest,
-                                isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerBlockResponse {
-        guard let handler = blockStrangerHandler else { throw AssistantReachabilityWireError.unavailable }
-        return try await handler(assistantID, sessionID, request)
-    }
-
-    func unblockAssistantStranger(assistantID: NativeID,
-                                  sessionID: NativeID,
-                                  isCurrent: @escaping NativeDispatchGate) async throws -> AssistantStrangerUnblockResponse {
-        guard let handler = unblockStrangerHandler else { throw AssistantReachabilityWireError.unavailable }
-        return try await handler(assistantID, sessionID)
-    }
-}
+private typealias MockReachabilityAPI = StubAssistantReachabilityAPI
 
 @MainActor
 private final class MockSafetyHandler: AssistantSafetyActionHandler {

@@ -1003,25 +1003,4 @@ final class CompanyPeopleRolesPresentationTests: XCTestCase {
     }
 }
 
-@MainActor
-private final class PresentationMockPeopleRolesAPI: CompanyPeopleRolesAPI {
-    var onRead: ((NativeID) async throws -> CompanyPeopleRolesResponse)?
-    var onPatch: ((NativeID, String, CompanyMemberDescriptionPatchRequest) async throws
-        -> CompanyMemberDescriptionPatchResponse)?
-
-    func companyPeopleRoles(companyID: NativeID,
-                            isCurrent: @escaping NativeDispatchGate) async throws -> CompanyPeopleRolesResponse {
-        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-        guard let onRead else { throw CompanyPeopleRolesWireError.unavailable }
-        return try await onRead(companyID)
-    }
-
-    func updateCompanyMemberDescription(companyID: NativeID, memberRef: String,
-                                        _ request: CompanyMemberDescriptionPatchRequest,
-                                        isCurrent: @escaping NativeDispatchGate) async throws
-        -> CompanyMemberDescriptionPatchResponse {
-        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-        guard let onPatch else { throw CompanyPeopleRolesWireError.unavailable }
-        return try await onPatch(companyID, memberRef, request)
-    }
-}
+private typealias PresentationMockPeopleRolesAPI = StubCompanyPeopleRolesAPI

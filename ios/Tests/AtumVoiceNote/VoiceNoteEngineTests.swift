@@ -296,42 +296,7 @@ final class VoiceNoteEngineTests: XCTestCase {
 
 private enum TestError: Error { case refused }
 
-@MainActor
-private final class TestRecorder: VoiceNoteRecording {
-    var allowed = true
-    var startError: (any Error)?
-    var onPermission: (() async -> Void)?
-    var file: VoiceNoteFile?
-    var update: (@MainActor (VoiceNoteCaptureUpdate) -> Void)?
-    private(set) var startCount = 0
-    private(set) var cancelCount = 0
-    private(set) var permissionCount = 0
-
-    func requestPermission() async -> Bool {
-        permissionCount += 1
-        await onPermission?()
-        return allowed
-    }
-
-    func start(update: @escaping @MainActor (VoiceNoteCaptureUpdate) -> Void) throws {
-        startCount += 1
-        if let startError { throw startError }
-        self.update = update
-    }
-
-    func stop() {
-        let callback = update
-        let capture = file
-        cancel()
-        if let capture { callback?(.stopped(capture)) }
-    }
-
-    func cancel() {
-        cancelCount += 1
-        file = nil
-        update = nil
-    }
-}
+private typealias TestRecorder = StubVoiceNoteRecorder
 
 func makeCapture(frames: AVAudioFrameCount = 24_000, amplitude: Float = -0.25) throws -> VoiceNoteFile {
     let capture = try VoiceNoteFile(extension: "caf")

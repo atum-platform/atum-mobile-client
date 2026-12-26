@@ -14,7 +14,7 @@ final class CompanyPeopleRolesTests: XCTestCase {
     private static let otherSnapshotDigest = String(repeating: "cd", count: 32)
 
     override func tearDown() {
-        CompanyPeopleRolesURLProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -483,7 +483,7 @@ final class CompanyPeopleRolesTests: XCTestCase {
     @MainActor
     func testClientGetAndPatchFixedRoutesHeadersAndBodies() async throws {
         var capturedRequests: [URLRequest] = []
-        CompanyPeopleRolesURLProtocol.state.handler = { request in
+        StubURLProtocol.state.throwingHandler = { request in
             capturedRequests.append(request)
             if request.httpMethod == "GET" {
                 return .init(status: 200, body: Self.samplePeopleRolesJSON())
@@ -499,7 +499,7 @@ final class CompanyPeopleRolesTests: XCTestCase {
 
         let client = NativeDomainClient(
             testAuthorization: { _ in "bearer-token-1" },
-            protocolClasses: [CompanyPeopleRolesURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
 
         let list = try await client.companyPeopleRoles(companyID: Self.companyID)
@@ -549,14 +549,14 @@ final class CompanyPeopleRolesTests: XCTestCase {
     @MainActor
     func testClientRejectsInvalidCompanyIdAndMemberRefBeforeNetwork() async throws {
         var requestCount = 0
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             requestCount += 1
             return .init(status: 200, body: Self.samplePeopleRolesJSON())
         }
 
         let client = NativeDomainClient(
             testAuthorization: { _ in "bearer-token-1" },
-            protocolClasses: [CompanyPeopleRolesURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
         let patch = try CompanyMemberDescriptionPatchRequest(expectedRevision: 0, title: .set("Lead"))
 
@@ -601,12 +601,12 @@ final class CompanyPeopleRolesTests: XCTestCase {
     func testClientRejectsResponseIDMismatchesAndOversizedBodies() async throws {
         let client = NativeDomainClient(
             testAuthorization: { _ in "bearer-token-1" },
-            protocolClasses: [CompanyPeopleRolesURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
         let patch = try CompanyMemberDescriptionPatchRequest(expectedRevision: 0, title: .set("Lead"))
 
         // 1. GET returns another companyId.
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 200, body: Self.samplePeopleRolesJSON(companyID: Self.otherCompanyID))
         }
         do {
@@ -617,7 +617,7 @@ final class CompanyPeopleRolesTests: XCTestCase {
         }
 
         // 2. PATCH returns another companyId.
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 200, body: Self.samplePatchResponseJSON(
                 companyID: Self.otherCompanyID,
                 memberRef: Self.memberRefA,
@@ -634,7 +634,7 @@ final class CompanyPeopleRolesTests: XCTestCase {
         }
 
         // 3. PATCH returns another memberRef.
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 200, body: Self.samplePatchResponseJSON(
                 companyID: Self.companyID,
                 memberRef: Self.memberRefB,
@@ -651,7 +651,7 @@ final class CompanyPeopleRolesTests: XCTestCase {
         }
 
         // 4. 409 conflict with mismatched current.memberRef rejected.
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 409, body: Self.sampleConflictJSON(memberRef: Self.memberRefB, title: "Other", revision: 3))
         }
         do {
@@ -663,7 +663,7 @@ final class CompanyPeopleRolesTests: XCTestCase {
 
         // 5. Oversized response rejected with responseTooLarge.
         let oversized = Data(repeating: 0x20, count: CompanyPeopleRolesContract.maximumResponseBodyBytes + 64)
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 200, body: oversized)
         }
         do {
@@ -678,12 +678,12 @@ final class CompanyPeopleRolesTests: XCTestCase {
     func testClientMapsTypedHTTPErrorsAndRefreshesBearerOn401() async throws {
         let client = NativeDomainClient(
             testAuthorization: { _ in "bearer-token-1" },
-            protocolClasses: [CompanyPeopleRolesURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
         let patch = try CompanyMemberDescriptionPatchRequest(expectedRevision: 0, title: .set("Lead"))
 
         // 404 not_found
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 404, body: Data(#"{"schemaVersion":1,"error":"not_found"}"#.utf8))
         }
         do {
@@ -694,7 +694,7 @@ final class CompanyPeopleRolesTests: XCTestCase {
         }
 
         // 403 denied
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 403, body: Data(#"{"schemaVersion":1,"error":"denied"}"#.utf8))
         }
         do {
@@ -705,7 +705,7 @@ final class CompanyPeopleRolesTests: XCTestCase {
         }
 
         // 409 conflict
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 409, body: Self.sampleConflictJSON(memberRef: Self.memberRefA, title: "Updated", revision: 5))
         }
         do {
@@ -718,7 +718,7 @@ final class CompanyPeopleRolesTests: XCTestCase {
         }
 
         // 503 unavailable
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 503, body: Data(#"{"schemaVersion":1,"error":"unavailable"}"#.utf8))
         }
         do {
@@ -736,9 +736,9 @@ final class CompanyPeopleRolesTests: XCTestCase {
                 authCalls.append(forceRefresh)
                 return forceRefresh ? "fresh-token" : "stale-token"
             },
-            protocolClasses: [CompanyPeopleRolesURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
-        CompanyPeopleRolesURLProtocol.state.handler = { request in
+        StubURLProtocol.state.throwingHandler = { request in
             let header = request.value(forHTTPHeaderField: "Authorization") ?? ""
             sentAuthHeaders.append(header)
             if header == "Bearer stale-token" {
@@ -755,10 +755,10 @@ final class CompanyPeopleRolesTests: XCTestCase {
         var terminalReports = 0
         let terminalClient = NativeDomainClient(
             testAuthorization: { forceRefresh in forceRefresh ? "still-bad" : "old-bad" },
-            protocolClasses: [CompanyPeopleRolesURLProtocol.self],
+            protocolClasses: [StubURLProtocol.self],
             onAuthenticationFailure: { _ in terminalReports += 1 }
         )
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 401, body: Data(#"{"schemaVersion":1,"error":"unauthenticated"}"#.utf8))
         }
         do {
@@ -1205,9 +1205,9 @@ final class CompanyPeopleRolesTests: XCTestCase {
                 initialAuthRequests += 1
                 return try await withCheckedThrowingContinuation { resumeInitialAuth = $0 }
             },
-            protocolClasses: [CompanyPeopleRolesURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             httpRequests += 1
             return .init(
                 status: 200,
@@ -1262,10 +1262,10 @@ final class CompanyPeopleRolesTests: XCTestCase {
                 }
                 return try await withCheckedThrowingContinuation { refreshContinuation = $0 }
             },
-            protocolClasses: [CompanyPeopleRolesURLProtocol.self]
+            protocolClasses: [StubURLProtocol.self]
         )
         let replacementAPI = MockCompanyPeopleRolesAPI()
-        CompanyPeopleRolesURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             retryHTTPRequests += 1
             return .init(status: 401, body: Data(#"{"schemaVersion":1,"error":"unauthenticated"}"#.utf8))
         }
@@ -1495,83 +1495,4 @@ final class CompanyPeopleRolesTests: XCTestCase {
 
 // MARK: - Test Doubles
 
-private final class CompanyPeopleRolesURLProtocol: URLProtocol {
-    struct StubResponse: Sendable {
-        let status: Int
-        let headers: [String: String]
-        let body: Data
-
-        init(status: Int, headers: [String: String] = [:], body: Data) {
-            self.status = status
-            self.headers = headers
-            self.body = body
-        }
-    }
-
-    final class State: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _handler: ((URLRequest) throws -> StubResponse)?
-
-        var handler: ((URLRequest) throws -> StubResponse)? {
-            get { lock.withLock { _handler } }
-            set { lock.withLock { _handler = newValue } }
-        }
-
-        func reset() {
-            lock.withLock { _handler = nil }
-        }
-    }
-
-    static let state = State()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let handler = Self.state.handler, let url = request.url else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        do {
-            let stub = try handler(request)
-            var headers = stub.headers
-            if headers.keys.allSatisfy({ $0.caseInsensitiveCompare("Content-Type") != .orderedSame }) {
-                headers["Content-Type"] = "application/json"
-            }
-            let response = HTTPURLResponse(url: url,
-                                           statusCode: stub.status,
-                                           httpVersion: "HTTP/1.1",
-                                           headerFields: headers)!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: stub.body)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
-@MainActor
-private final class MockCompanyPeopleRolesAPI: CompanyPeopleRolesAPI {
-    var onRead: ((NativeID) async throws -> CompanyPeopleRolesResponse)?
-    var onPatch: ((NativeID, String, CompanyMemberDescriptionPatchRequest) async throws -> CompanyMemberDescriptionPatchResponse)?
-
-    func companyPeopleRoles(companyID: NativeID,
-                            isCurrent: @escaping NativeDispatchGate) async throws -> CompanyPeopleRolesResponse {
-        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-        guard let onRead else { throw CompanyPeopleRolesWireError.unavailable }
-        return try await onRead(companyID)
-    }
-
-    func updateCompanyMemberDescription(companyID: NativeID,
-                                        memberRef: String,
-                                        _ request: CompanyMemberDescriptionPatchRequest,
-                                        isCurrent: @escaping NativeDispatchGate) async throws
-        -> CompanyMemberDescriptionPatchResponse {
-        guard isCurrent() else { throw NativeDomainClientFailure.cancelled }
-        guard let onPatch else { throw CompanyPeopleRolesWireError.unavailable }
-        return try await onPatch(companyID, memberRef, request)
-    }
-}
+private typealias MockCompanyPeopleRolesAPI = StubCompanyPeopleRolesAPI

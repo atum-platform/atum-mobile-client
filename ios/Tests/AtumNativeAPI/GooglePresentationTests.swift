@@ -333,7 +333,7 @@ final class GooglePresentationTests: XCTestCase {
         XCTAssertEqual(GoogleProposalPresentation.visibleProposal(store.proposals, roomID: "!room:atum"), second)
 
         // A failed decline keeps the card, with its retry line, and can be tried again.
-        api.declineError = .unavailable
+        api.nextDeclineError = .unavailable
         let failed = await store.decline(second)
         XCTAssertEqual(GoogleProposalPresentation.phase(failed), .failed)
         XCTAssertEqual(GoogleProposalPresentation.visibleProposal(store.proposals, roomID: "!room:atum"), second)
@@ -345,7 +345,7 @@ final class GooglePresentationTests: XCTestCase {
         let third = proposal("5f2b8c1e-9d4a-4b6f-8e2a-1c5d7e9f0a3b", preview: preview)
         api.list = [third]
         await store.refresh()
-        api.approveError = .conflict(statusCode: 409, reason: "superseded")
+        api.nextApproveError = .conflict(statusCode: 409, reason: "superseded")
         let conflict = await store.approve(third)
         XCTAssertEqual(GoogleProposalPresentation.phase(conflict), .closed(GoogleCopy.superseded))
         XCTAssertNil(GoogleProposalPresentation.visibleProposal(store.proposals, roomID: "!room:atum"))
@@ -363,57 +363,5 @@ final class GooglePresentationTests: XCTestCase {
     }
 }
 
-@MainActor
-private final class PresentationConnectionAPI: GoogleConnectionAPI {
-    var status = GoogleConnectionStatus(revision: 0, state: .disconnected)
-    var statusCalls = 0
-
-    func googleConnectionStatus(isCurrent: @escaping NativeDispatchGate) async throws -> GoogleConnectionStatus {
-        statusCalls += 1
-        return status
-    }
-
-    func beginGoogleConnection(requestID: NativeID,
-                               isCurrent: @escaping NativeDispatchGate) async throws -> GoogleConnectAuthorization {
-        try GoogleConnectAuthorization(operationId: "20a315b4-c6d7-4e8f-9a0b-1c2d3e4f5a62",
-                                       authorizeUrl: URL(string: "https://accounts.google.com/o/oauth2/v2/auth?state=s")!,
-                                       expiresAt: 1_791_101_400_000)
-    }
-
-    func disconnectGoogleConnection(requestID: NativeID, expectedRevision: Int,
-                                    isCurrent: @escaping NativeDispatchGate) async throws -> GoogleDisconnectResponse {
-        GoogleDisconnectResponse(state: .revoking, operationId: requestID.rawValue, revision: expectedRevision + 1)
-    }
-}
-
-@MainActor
-private final class PresentationProposalsAPI: GoogleProposalsAPI {
-    var list: [GoogleWriteProposal] = []
-    var delivered = 0
-    var approved = 0
-    var approveError: GoogleProposalsFailure?
-    var declineError: GoogleProposalsFailure?
-
-    func googleProposals(isCurrent: @escaping NativeDispatchGate) async throws -> GoogleProposalsResponse {
-        GoogleProposalsResponse(proposals: list)
-    }
-
-    func markGoogleProposalDelivered(proposalId: String, digest: String,
-                                     isCurrent: @escaping NativeDispatchGate) async throws -> GoogleProposalReceipt {
-        delivered += 1
-        return GoogleProposalReceipt(proposalId: proposalId, digest: digest, status: .delivered)
-    }
-
-    func approveGoogleProposal(proposalId: String, digest: String,
-                               isCurrent: @escaping NativeDispatchGate) async throws -> GoogleProposalReceipt {
-        approved += 1
-        if let error = approveError { approveError = nil; throw error }
-        return GoogleProposalReceipt(proposalId: proposalId, digest: digest, status: .confirmed)
-    }
-
-    func declineGoogleProposal(proposalId: String, digest: String,
-                               isCurrent: @escaping NativeDispatchGate) async throws -> GoogleProposalReceipt {
-        if let error = declineError { declineError = nil; throw error }
-        return GoogleProposalReceipt(proposalId: proposalId, digest: digest, status: .declined)
-    }
-}
+private typealias PresentationConnectionAPI = StubGoogleConnectionAPI
+private typealias PresentationProposalsAPI = StubGoogleProposalsAPI

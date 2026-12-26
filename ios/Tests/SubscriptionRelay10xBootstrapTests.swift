@@ -13,6 +13,7 @@ import XCTest
 ///    account pre-warm, Slice 3B `fetchBootstrap`/`applyBootstrap` seam, and 4 s / 0 s cold hold cap.
 @available(macOS 14.0, *)
 @MainActor final class SubscriptionRelay10xBootstrapTests: XCTestCase {
+    override func tearDown() { StubURLProtocol.state.reset(); super.tearDown() }
     private struct TransientNetworkError: Error {}
 
     private let agentA = try! NativeID("11111111-1111-4111-8111-1111111111a1")
@@ -704,7 +705,8 @@ import XCTest
 
         let client = makeBootstrapTestClient([
             .init(status: 200, headers: ["Content-Type": "application/json", "ETag": "\"boot-v42\""], body: fullPayload),
-            .init(status: 304, headers: [:], body: Data()),
+            // The body: initializer adds a JSON Content-Type, even for empty data.
+            .init(status: 304, headers: [:]),
             .init(status: 404, headers: ["Content-Type": "application/json"], body: Data(#"{"error":"not_found"}"#.utf8)),
             .init(status: 501, headers: ["Content-Type": "application/json"], body: Data(#"{"error":"not_implemented"}"#.utf8)),
         ])
@@ -736,7 +738,7 @@ import XCTest
         XCTAssertEqual(batch.account?.accountConnectionsState, .ready)
 
         // Verify query params & headers on first request.
-        let req1 = try XCTUnwrap(BootstrapURLProtocolStub.requests.first)
+        let req1 = try XCTUnwrap(StubURLProtocol.state.requests.first)
         XCTAssertEqual(req1.url?.path, "/api/matrix/v1/agents/model-bootstrap")
         XCTAssertTrue(req1.url?.query?.contains("principals=\(agentA.rawValue)") == true)
         XCTAssertTrue(req1.url?.query?.contains("includeAccount=1") == true)
@@ -746,7 +748,7 @@ import XCTest
             principals: [agentA], includeAccount: false, sinceRevision: 42, etag: "\"boot-v42\""
         )
         XCTAssertEqual(outcome304, .notModified)
-        let req2 = try XCTUnwrap(BootstrapURLProtocolStub.requests.dropFirst().first)
+        let req2 = try XCTUnwrap(StubURLProtocol.state.requests.dropFirst().first)
         XCTAssertEqual(req2.value(forHTTPHeaderField: "If-None-Match"), "\"boot-v42\"")
         XCTAssertTrue(req2.url?.query?.contains("sinceRevision=42") == true)
 
@@ -1674,7 +1676,7 @@ import XCTest
         // Part A: Non-JSON 404 (HTML proxy page / empty body) and non-JSON 501 (text/plain) -> .unsupported
         let client = makeBootstrapTestClient([
             .init(status: 404, headers: ["Content-Type": "text/html; charset=utf-8"], body: Data("<html>404</html>".utf8)),
-            .init(status: 404, headers: [:], body: Data()),
+            .init(status: 404, headers: [:]),
             .init(status: 501, headers: ["Content-Type": "text/plain"], body: Data("Not Implemented".utf8)),
         ])
         let html404 = try await client.agentModelBootstrap(principals: [agentA], includeAccount: true)
@@ -3463,11 +3465,12 @@ import XCTest
 
     // MARK: Fixtures
 
-    private func makeBootstrapTestClient(_ replies: [BootstrapURLProtocolStub.Reply]) -> NativeDomainClient {
-        BootstrapURLProtocolStub.reset(replies)
+    private func makeBootstrapTestClient(_ replies: [StubURLProtocol.Reply]) -> NativeDomainClient {
+        StubURLProtocol.state.reset()
+        StubURLProtocol.state.enqueue(replies, defaultReply: .init(error: URLError(.badServerResponse)), captureBodies: false)
         return NativeDomainClient(
             testAuthorization: { _ in "owner-bootstrap-fixture" },
-            protocolClasses: [BootstrapURLProtocolStub.self]
+            protocolClasses: [StubURLProtocol.self]
         )
     }
 
@@ -3680,53 +3683,4 @@ import XCTest
             "spend": ["day": "2026-12-06", "usedProtons": 0, "state": "normal", "notice": "none"],
         ]))
     }
-}
-
-private final class BootstrapURLProtocolStub: URLProtocol, @unchecked Sendable {
-    struct Reply: Sendable {
-        let status: Int
-        let headers: [String: String]
-        let body: Data
-    }
-
-    private struct State: Sendable {
-        var queue: [Reply] = []
-        var requests: [URLRequest] = []
-    }
-
-    private static let state = OSAllocatedUnfairLock(initialState: State())
-
-    static var requests: [URLRequest] {
-        state.withLock(\.requests)
-    }
-
-    static func reset(_ replies: [Reply]) {
-        state.withLock {
-            $0.queue = replies
-            $0.requests = []
-        }
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let reply: Reply? = Self.state.withLock {
-            $0.requests.append(request)
-            return $0.queue.isEmpty ? nil : $0.queue.removeFirst()
-        }
-        guard let url = request.url, let reply,
-              let response = HTTPURLResponse(url: url, statusCode: reply.status,
-                                             httpVersion: "HTTP/1.1", headerFields: reply.headers) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if !reply.body.isEmpty {
-            client?.urlProtocol(self, didLoad: reply.body)
-        }
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }

@@ -118,7 +118,7 @@ final class AtumHTTPTransportTests: XCTestCase {
         let policy = AtumHTTPRequestPolicy(protocolClasses: [TransportTestProtocol.self])
         let (events, signal) = AsyncStream<String>.makeStream()
         let release = DispatchSemaphore(value: 0)
-        TransportTestProtocol.state.handler = { _ in .init(chunks: [Data(count: 1)]) }
+        TransportTestProtocol.state.handler = { _ in .init(headers: [:], chunks: [Data(count: 1)]) }
         let task = Task {
             try await AtumHTTPTransport.stream(request, policy: policy, onResponse: { _, _ in
                 signal.yield("opening")
@@ -178,7 +178,7 @@ final class AtumHTTPTransportTests: XCTestCase {
         // 1. Gate false before initial send -> zero wire requests.
         TransportTestProtocol.state.handler = { _ in
             XCTFail("Network must not run when dispatch gate is false")
-            return .init(status: 200)
+            return .init(status: 200, headers: [:])
         }
         do {
             _ = try await AtumHTTPTransport.sendAuthorized(
@@ -195,7 +195,7 @@ final class AtumHTTPTransportTests: XCTestCase {
 
         // 2. Gate flips false during 401 refresh -> retry never hits wire.
         var gateOpen = true
-        TransportTestProtocol.state.handler = { _ in .init(status: 401) }
+        TransportTestProtocol.state.handler = { _ in .init(status: 401, headers: [:]) }
         do {
             _ = try await AtumHTTPTransport.sendAuthorized(
                 policy: policy,
@@ -244,7 +244,7 @@ final class AtumHTTPTransportTests: XCTestCase {
 
         TransportTestProtocol.state.handler = { request in
             if request.value(forHTTPHeaderField: "Authorization") == "Bearer stale-token" {
-                return .init(status: 401)
+                return .init(status: 401, headers: [:])
             }
             return .init(status: 200, headers: ["Content-Type": "application/json"], chunks: [Data("{\"ok\":true}".utf8)])
         }
@@ -292,7 +292,7 @@ final class AtumHTTPTransportTests: XCTestCase {
 
         // Repeated 401 invokes onRepeatedUnauthorized once with the refreshed token.
         TransportTestProtocol.state.reset()
-        TransportTestProtocol.state.handler = { _ in .init(status: 401) }
+        TransportTestProtocol.state.handler = { _ in .init(status: 401, headers: [:]) }
         var reportedToken: String?
         let repeated = try await AtumHTTPTransport.sendAuthorized(
             policy: policy,
@@ -453,7 +453,7 @@ final class AtumHTTPTransportTests: XCTestCase {
 
         // Unexpected HTTP status & redirect never echo bearer token or server body.
         TransportTestProtocol.state.handler = { _ in
-            .init(status: 403, chunks: [Data(("leaked:" + secret).utf8)])
+            .init(status: 403, headers: [:], chunks: [Data(("leaked:" + secret).utf8)])
         }
         do {
             _ = try await MatrixHomeserverHTTP.send(
@@ -493,79 +493,4 @@ final class AtumHTTPTransportTests: XCTestCase {
     }
 }
 
-private final class TransportTestProtocol: URLProtocol {
-    struct Reply: @unchecked Sendable {
-        var status = 200
-        var headers = [String: String]()
-        var chunks = [Data]()
-        var error: (any Error)?
-        var redirect: URL?
-    }
-
-    final class State: @unchecked Sendable {
-        private let lock = NSLock()
-        private var block: ((URLRequest) -> Reply)?
-        private var observed = [URLRequest]()
-
-        var handler: ((URLRequest) -> Reply)? {
-            get { lock.withLock { block } }
-            set { lock.withLock { block = newValue } }
-        }
-
-        var requests: [URLRequest] { lock.withLock { observed } }
-
-        func receive(_ request: URLRequest) -> Reply {
-            let action = lock.withLock {
-                observed.append(request)
-                return block
-            }
-            return action?(request) ?? .init(error: URLError(.unsupportedURL))
-        }
-
-        func reset() {
-            lock.withLock {
-                block = nil
-                observed = []
-            }
-        }
-    }
-
-    static let state = State()
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        ["api.atum.test", "matrix.atum.test", "other.atum.test"].contains(request.url?.host)
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let reply = Self.state.receive(request)
-        if let error = reply.error {
-            client?.urlProtocol(self, didFailWithError: error)
-            return
-        }
-        if let target = reply.redirect {
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 302,
-                httpVersion: nil,
-                headerFields: ["Location": target.absoluteString]
-            )!
-            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
-            return
-        }
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: reply.status,
-            httpVersion: nil,
-            headerFields: reply.headers
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        for chunk in reply.chunks {
-            client?.urlProtocol(self, didLoad: chunk)
-        }
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
-}
+private typealias TransportTestProtocol = StubURLProtocol

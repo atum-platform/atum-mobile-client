@@ -8,7 +8,7 @@ final class PersonalContactsTests: XCTestCase {
     private static let expectedPinnedSHA256 = "7e2926a2e33c0f9f4690aa671921247fbd30032497bf66cd9daedb3bc3add4e5"
 
     override func tearDown() {
-        PersonalContactsURLProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -323,7 +323,7 @@ final class PersonalContactsTests: XCTestCase {
                 }
                 return tokens[index]
             },
-            protocolClasses: [PersonalContactsURLProtocol.self],
+            protocolClasses: [StubURLProtocol.self],
             onAuthenticationFailure: onAuthFailure
         )
     }
@@ -361,7 +361,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 1. GET /api/matrix/v1/contacts
         let listData = try packData("fixtures/list.ok.populated.json")
-        PersonalContactsURLProtocol.state.handler = { request in
+        StubURLProtocol.state.throwingHandler = { request in
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(request.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/contacts")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-bearer-token")
@@ -376,7 +376,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 2. GET /api/matrix/v1/contacts/{contactId}
         let readData = try packData("fixtures/read.ok.json")
-        PersonalContactsURLProtocol.state.handler = { request in
+        StubURLProtocol.state.throwingHandler = { request in
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(request.url?.absoluteString,
                            "https://api.atumplatform.com/api/matrix/v1/contacts/\(contactID.rawValue)")
@@ -389,7 +389,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 3. POST /api/matrix/v1/contacts
         let saveData = try packData("fixtures/save.response.json")
-        PersonalContactsURLProtocol.state.handler = { request in
+        StubURLProtocol.state.throwingHandler = { request in
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.url?.absoluteString, "https://api.atumplatform.com/api/matrix/v1/contacts")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
@@ -411,7 +411,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 4. PATCH /api/matrix/v1/contacts/{contactId}
         let updateData = try packData("fixtures/update.response.json")
-        PersonalContactsURLProtocol.state.handler = { request in
+        StubURLProtocol.state.throwingHandler = { request in
             XCTAssertEqual(request.httpMethod, "PATCH")
             XCTAssertEqual(request.url?.absoluteString,
                            "https://api.atumplatform.com/api/matrix/v1/contacts/\(contactID.rawValue)")
@@ -435,7 +435,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 5. DELETE /api/matrix/v1/contacts/{contactId}
         let removeData = try packData("fixtures/remove.response.json")
-        PersonalContactsURLProtocol.state.handler = { request in
+        StubURLProtocol.state.throwingHandler = { request in
             XCTAssertEqual(request.httpMethod, "DELETE")
             XCTAssertEqual(request.url?.absoluteString,
                            "https://api.atumplatform.com/api/matrix/v1/contacts/\(contactID.rawValue)")
@@ -456,7 +456,7 @@ final class PersonalContactsTests: XCTestCase {
     @MainActor
     func testNativeDomainClientRejectsInvalidContactIDPathsBeforeNetwork() async throws {
         var hitNetwork = false
-        PersonalContactsURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             hitNetwork = true
             return .init(status: 200, body: Data())
         }
@@ -493,7 +493,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 404 not_found (default-OFF feature flag)
         let notFoundBody = try packData("fixtures/error.not-found.json")
-        PersonalContactsURLProtocol.state.handler = { _ in .init(status: 404, body: notFoundBody) }
+        StubURLProtocol.state.throwingHandler = { _ in .init(status: 404, body: notFoundBody) }
         do {
             _ = try await client.listPersonalContacts()
             XCTFail("Expected PersonalContactsWireError.notFound")
@@ -501,7 +501,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 404 subject_unavailable
         let subjectUnavailableBody = try packData("fixtures/error.subject-unavailable.json")
-        PersonalContactsURLProtocol.state.handler = { _ in .init(status: 404, body: subjectUnavailableBody) }
+        StubURLProtocol.state.throwingHandler = { _ in .init(status: 404, body: subjectUnavailableBody) }
         do {
             _ = try await client.savePersonalContact(saveReq)
             XCTFail("Expected PersonalContactsWireError.subjectUnavailable")
@@ -509,7 +509,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 409 conflict (scope: book, current: null)
         let bookNullBody = try packData("fixtures/conflict.book.null.json")
-        PersonalContactsURLProtocol.state.handler = { _ in .init(status: 409, body: bookNullBody) }
+        StubURLProtocol.state.throwingHandler = { _ in .init(status: 409, body: bookNullBody) }
         do {
             _ = try await client.savePersonalContact(saveReq)
             XCTFail("Expected conflict(book, nil)")
@@ -521,7 +521,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 409 conflict (scope: book, current: Contact)
         let bookCurrentBody = try packData("fixtures/conflict.book.current.json")
-        PersonalContactsURLProtocol.state.handler = { _ in .init(status: 409, body: bookCurrentBody) }
+        StubURLProtocol.state.throwingHandler = { _ in .init(status: 409, body: bookCurrentBody) }
         do {
             _ = try await client.savePersonalContact(saveReq)
             XCTFail("Expected conflict(book, contact)")
@@ -534,7 +534,7 @@ final class PersonalContactsTests: XCTestCase {
         // 409 conflict (scope: contact, current: Contact)
         let contactCurrentBody = try packData("fixtures/conflict.contact.current.json")
         let contactID = try NativeID("0b6f1a20-0000-4000-8000-000000000001")
-        PersonalContactsURLProtocol.state.handler = { _ in .init(status: 409, body: contactCurrentBody) }
+        StubURLProtocol.state.throwingHandler = { _ in .init(status: 409, body: contactCurrentBody) }
         do {
             _ = try await client.updatePersonalContact(contactId: contactID,
                                                        try PersonalContactUpdateRequest(expectedRevision: 1,
@@ -548,7 +548,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 409 limit_reached
         let limitBody = try packData("fixtures/limit-reached.response.json")
-        PersonalContactsURLProtocol.state.handler = { _ in .init(status: 409, body: limitBody) }
+        StubURLProtocol.state.throwingHandler = { _ in .init(status: 409, body: limitBody) }
         do {
             _ = try await client.savePersonalContact(saveReq)
             XCTFail("Expected limitReached")
@@ -559,7 +559,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 503 unavailable
         let unavailableBody = try packData("fixtures/error.unavailable.json")
-        PersonalContactsURLProtocol.state.handler = { _ in .init(status: 503, body: unavailableBody) }
+        StubURLProtocol.state.throwingHandler = { _ in .init(status: 503, body: unavailableBody) }
         do {
             _ = try await client.listPersonalContacts()
             XCTFail("Expected unavailable")
@@ -567,7 +567,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 429 rate_limited with Retry-After
         let rateLimitedBody = Data(#"{"schemaVersion":1,"error":"rate_limited"}"#.utf8)
-        PersonalContactsURLProtocol.state.handler = { _ in
+        StubURLProtocol.state.throwingHandler = { _ in
             .init(status: 429, headers: ["Retry-After": "45"], body: rateLimitedBody)
         }
         do {
@@ -579,7 +579,7 @@ final class PersonalContactsTests: XCTestCase {
 
         // 409 conflict missing `current` key must be rejected as invalidResponse.
         let missingCurrentBody = try packData("fixtures/conflict.missing-current.reject.json")
-        PersonalContactsURLProtocol.state.handler = { _ in .init(status: 409, body: missingCurrentBody) }
+        StubURLProtocol.state.throwingHandler = { _ in .init(status: 409, body: missingCurrentBody) }
         do {
             _ = try await client.savePersonalContact(saveReq)
             XCTFail("Expected invalidResponse for malformed conflict")
@@ -589,7 +589,7 @@ final class PersonalContactsTests: XCTestCase {
         let emptyListBody = try packData("fixtures/list.ok.empty.json")
         let unauthBody = Data(#"{"schemaVersion":1,"error":"unauthenticated"}"#.utf8)
         var seenTokens: [String] = []
-        PersonalContactsURLProtocol.state.handler = { request in
+        StubURLProtocol.state.throwingHandler = { request in
             let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
             seenTokens.append(auth)
             if seenTokens.count == 1 {
@@ -1178,64 +1178,6 @@ final class PersonalContactsTests: XCTestCase {
 }
 
 // MARK: - Test Doubles
-
-private final class PersonalContactsURLProtocol: URLProtocol {
-    struct StubResponse: Sendable {
-        let status: Int
-        let headers: [String: String]
-        let body: Data
-
-        init(status: Int, headers: [String: String] = [:], body: Data) {
-            self.status = status
-            self.headers = headers
-            self.body = body
-        }
-    }
-
-    final class State: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _handler: ((URLRequest) throws -> StubResponse)?
-
-        var handler: ((URLRequest) throws -> StubResponse)? {
-            get { lock.withLock { _handler } }
-            set { lock.withLock { _handler = newValue } }
-        }
-
-        func reset() {
-            lock.withLock { _handler = nil }
-        }
-    }
-
-    static let state = State()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let handler = Self.state.handler, let url = request.url else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        do {
-            let stub = try handler(request)
-            var headers = stub.headers
-            if headers.keys.allSatisfy({ $0.caseInsensitiveCompare("Content-Type") != .orderedSame }) {
-                headers["Content-Type"] = "application/json"
-            }
-            let response = HTTPURLResponse(url: url,
-                                           statusCode: stub.status,
-                                           httpVersion: "HTTP/1.1",
-                                           headerFields: headers)!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: stub.body)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
 
 @MainActor
 private final class MockPersonalContactsAPI: PersonalContactsAPI {

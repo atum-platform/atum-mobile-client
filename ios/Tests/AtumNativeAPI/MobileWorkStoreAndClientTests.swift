@@ -277,61 +277,15 @@ private final class ScriptedWorkDoor: MobileWorkDoorAPI, @unchecked Sendable {
     }
 }
 
-private final class MobileWorkURLProtocolStub: URLProtocol, @unchecked Sendable {
-    private struct StubState: @unchecked Sendable {
-        var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
-        var captured: [URLRequest] = []
-    }
-    private static let state = LockBox(StubState())
-
-    static func install(_ handler: @escaping @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)) {
-        state.modify {
-            $0.captured = []
-            $0.handler = handler
-        }
-    }
-
-    static var capturedRequests: [URLRequest] {
-        state.get().captured
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
-        Self.state.modify {
-            $0.captured.append(request)
-            handler = $0.handler
-        }
-        guard let handler else {
-            client?.urlProtocol(self, didFailWithError: URLError(.unknown))
-            return
-        }
-        do {
-            let (response, data) = try handler(request)
-            if (300..<400).contains(response.statusCode),
-               let location = response.value(forHTTPHeaderField: "Location"),
-               let nextURL = URL(string: location) {
-                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: nextURL), redirectResponse: response)
-                return
-            }
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
 // MARK: - Store & Client Tests
 
 @available(macOS 14.0, *)
 @MainActor
 final class MobileWorkStoreAndClientTests: XCTestCase {
+    override func tearDown() {
+        StubURLProtocol.state.reset()
+        super.tearDown()
+    }
     private let hostID = try! NativeID("11111111-1111-4111-8111-111111111111")
     private let ownerID = try! NativeID("22222222-2222-4222-8222-222222222222")
     private let phoneID = try! NativeID("44444444-4444-4444-8444-444444444444")
@@ -344,7 +298,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         let authAttempts = LockBox(0)
         let gateOpen = LockBox(true)
 
-        MobileWorkURLProtocolStub.install { req in
+        StubURLProtocol.state.install { req in
             let url = req.url!
             if url.path == "/api/matrix/v1/me" {
                 XCTAssertEqual(req.value(forHTTPHeaderField: "x-atum-capabilities"), "1")
@@ -371,7 +325,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
                 authAttempts.modify { $0 += 1 }
                 return forceRefresh ? "token-refreshed" : "token-1"
             },
-            protocolClasses: [MobileWorkURLProtocolStub.self]
+            protocolClasses: [StubURLProtocol.self]
         )
 
         // 1. `/me` with `x-atum-capabilities: 1`
@@ -388,18 +342,18 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
 
         // 3. Dispatch gate closes after 401 -> blocks 401 retry before leaving device!
         gateOpen.set(true)
-        let beforeCount = MobileWorkURLProtocolStub.capturedRequests.count
+        let beforeCount = StubURLProtocol.state.requests.count
         do {
             _ = try await client.workPhoneHosts(phoneID: phoneID, dispatchGate: { gateOpen.get() })
             XCTFail("Expected NativeDispatchBlocked on 401 retry")
         } catch is NativeDispatchBlocked {
             // Only the initial attempt hit the wire; retry was blocked before leaving device!
-            XCTAssertEqual(MobileWorkURLProtocolStub.capturedRequests.count, beforeCount + 1)
+            XCTAssertEqual(StubURLProtocol.state.requests.count, beforeCount + 1)
         }
     }
 
     func testDoorClientEnforcesAllowlistNoRedirectHeadersAndDispatchGate() async throws {
-        let doorClient = MobileWorkDoorClient(protocolClasses: [MobileWorkURLProtocolStub.self])
+        let doorClient = MobileWorkDoorClient(protocolClasses: [StubURLProtocol.self])
 
         // Reject untrusted or non-HTTPS endpoints
         XCTAssertFalse(doorClient.isAllowedEndpoint("http://mac-a.work-tunnel.atum.test"))
@@ -414,7 +368,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         }
 
         // Dispatch gate blocks before hitting network
-        MobileWorkURLProtocolStub.install { _ in
+        StubURLProtocol.state.install { _ in
             XCTFail("Network must not be called when dispatchGate is false")
             throw URLError(.cancelled)
         }
@@ -425,7 +379,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         } catch is NativeDispatchBlocked {}
 
         // Redirects are refused
-        MobileWorkURLProtocolStub.install { req in
+        StubURLProtocol.state.install { req in
             let resp = HTTPURLResponse(url: req.url!, statusCode: 302, httpVersion: nil,
                                        headerFields: ["Location": "https://other.work-tunnel.atum.test/atum/phone/v1/status"])!
             return (resp, Data())
@@ -438,7 +392,7 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         }
 
         // Valid request carries exact AtumWorkPhone auth & contract header
-        MobileWorkURLProtocolStub.install { req in
+        StubURLProtocol.state.install { req in
             XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "AtumWorkPhone header.payload.sig")
             XCTAssertEqual(req.value(forHTTPHeaderField: "x-atum-work-phone-contract"), "1")
             let body = Data("{\"door\":\"atum.work-phone/1\",\"visibility\":\"verified\",\"projects\":1,\"granted\":{\"reply\":true,\"decide\":true}}".utf8)
@@ -1602,8 +1556,8 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
         XCTAssertEqual(config0.timeoutIntervalForResource, 10)
 
         // Verify live door request carries exact `wait + 10 s` timeout on URLRequest.
-        let doorClient = MobileWorkDoorClient(protocolClasses: [MobileWorkURLProtocolStub.self])
-        MobileWorkURLProtocolStub.install { req in
+        let doorClient = MobileWorkDoorClient(protocolClasses: [StubURLProtocol.self])
+        StubURLProtocol.state.install { req in
             XCTAssertEqual(req.timeoutInterval, 35)
             let body = Data("{\"view\":\"v1:detail-1\",\"events\":[],\"cursor\":\"eyJjb250cmFjdCI6ImF0dW0ud29yay1waG9uZS8xIn0.iPIDwKXjSyVWtDcWAt3gAKhwCxB5TrVZpkhFl2qWSVE\"}".utf8)
             return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil,

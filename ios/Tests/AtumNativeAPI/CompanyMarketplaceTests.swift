@@ -11,7 +11,7 @@ final class CompanyMarketplaceTests: XCTestCase {
     private static let companyB = "0b0b0b0b-0000-4000-8000-00000000000b"
 
     override func tearDown() {
-        MarketplaceURLProtocol.state.reset()
+        StubURLProtocol.state.reset()
         super.tearDown()
     }
 
@@ -237,7 +237,7 @@ final class CompanyMarketplaceTests: XCTestCase {
     func testClientReadsOnlyTheTwoFixedGetRoutesWithTheProfileHeader() async throws {
         let companyID = try NativeID(Self.companyA)
         let catalog = try fixtureData("catalog"), agents = try fixtureData("agents")
-        MarketplaceURLProtocol.state.handler = { request in
+        StubURLProtocol.state.tupleHandler = { request in
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertNil(request.url?.query)
             XCTAssertNil(request.httpBody)
@@ -265,7 +265,7 @@ final class CompanyMarketplaceTests: XCTestCase {
         let notFound = try fixtureData("404")
         for (status, body) in [(403, notFound), (404, notFound), (200, Data("{}".utf8))] {
             // Refusals are final at the headers, even with an unusable error body.
-            MarketplaceURLProtocol.state.handler = { _ in
+            StubURLProtocol.state.tupleHandler = { _ in
                 let headers = status == 403 ? ["Content-Length": "9999999"] : ["Content-Type": "application/json"]
                 return (status, headers, body)
             }
@@ -284,12 +284,12 @@ final class CompanyMarketplaceTests: XCTestCase {
         }
 
         // The gate is honoured before anything is sent.
-        let sent = MarketplaceURLProtocol.state.requestCount
+        let sent = StubURLProtocol.state.requestCount
         do {
             _ = try await client.companyStoreCatalog(companyID: companyID, isCurrent: { false })
             XCTFail("A closed gate must not dispatch")
         } catch {}
-        XCTAssertEqual(MarketplaceURLProtocol.state.requestCount, sent)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, sent)
 
         // Only the two read routes are accepted by the transport.
         for suffix in ["store/purchases", "store/purchases/\(Self.companyB)", "store/entitlements",
@@ -302,13 +302,13 @@ final class CompanyMarketplaceTests: XCTestCase {
                 XCTAssertEqual(error as? NativeDomainClientFailure, .invalidRequest, suffix)
             }
         }
-        XCTAssertEqual(MarketplaceURLProtocol.state.requestCount, sent)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, sent)
     }
 
     @MainActor
     private func makeClient() -> NativeDomainClient {
         NativeDomainClient(testAuthorization: { _ in "bearer-token-1" },
-                           protocolClasses: [MarketplaceURLProtocol.self],
+                           protocolClasses: [StubURLProtocol.self],
                            onAuthenticationFailure: { _ in })
     }
 
@@ -325,7 +325,7 @@ final class CompanyMarketplaceTests: XCTestCase {
                 } catch {}
             }
         }
-        XCTAssertEqual(MarketplaceURLProtocol.state.requestCount, 0)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
     }
 
     @MainActor
@@ -336,7 +336,7 @@ final class CompanyMarketplaceTests: XCTestCase {
         store.select(companyID: try NativeID(Self.companyA))
         for suffix in ["store/catalog", "agents"] {
             for status in [403, 404] {
-                MarketplaceURLProtocol.state.handler = { request in
+                StubURLProtocol.state.tupleHandler = { request in
                     (200, ["Content-Type": "application/json"],
                      request.url!.path.hasSuffix("agents") ? agents : catalog)
                 }
@@ -344,7 +344,7 @@ final class CompanyMarketplaceTests: XCTestCase {
                 XCTAssertEqual(store.active?.agents.count, 2)
                 XCTAssertEqual(store.active?.refreshFailed, false)
                 for failure in [503, status] {
-                    MarketplaceURLProtocol.state.handler = { request in
+                    StubURLProtocol.state.tupleHandler = { request in
                         if request.url!.path.hasSuffix(suffix) { return (failure, [:], Data()) }
                         return (200, ["Content-Type": "application/json"], catalog)
                     }
@@ -465,7 +465,7 @@ final class CompanyMarketplaceTests: XCTestCase {
             store.select(companyID: a)
             await read.value
             XCTAssertTrue(read.isCancelled)
-            XCTAssertEqual(MarketplaceURLProtocol.state.requestCount, 0)
+            XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
             XCTAssertNil(store.active)
         }
     }
@@ -577,7 +577,7 @@ final class CompanyMarketplaceTests: XCTestCase {
         XCTAssertNil(store.active)
         await store.refreshNow(for: Self.companyA, generation: epoch)
         await store.refreshNow(for: Self.companyB, generation: store.generation)
-        XCTAssertEqual(MarketplaceURLProtocol.state.requestCount, 0)
+        XCTAssertEqual(StubURLProtocol.state.requestCount, 0)
     }
 
     @MainActor
@@ -753,50 +753,4 @@ private final class DeferredMarketplaceAPI: CompanyMarketplaceAPI {
         teams[slot].continuation = nil
         continuation.resume(with: outcome)
     }
-}
-
-private final class MarketplaceURLProtocolState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _handler: ((URLRequest) -> (Int, [String: String], Data))?
-    private var _requestCount = 0
-
-    var handler: ((URLRequest) -> (Int, [String: String], Data))? {
-        get { lock.withLock { _handler } }
-        set { lock.withLock { _handler = newValue } }
-    }
-
-    var requestCount: Int { lock.withLock { _requestCount } }
-
-    func handle(_ request: URLRequest) -> (Int, [String: String], Data) {
-        let handler = lock.withLock { () -> ((URLRequest) -> (Int, [String: String], Data))? in
-            _requestCount += 1
-            return _handler
-        }
-        return handler?(request) ?? (500, [:], Data())
-    }
-
-    func reset() {
-        lock.withLock {
-            _handler = nil
-            _requestCount = 0
-        }
-    }
-}
-
-private final class MarketplaceURLProtocol: URLProtocol {
-    static let state = MarketplaceURLProtocolState()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        let (status, headers, body) = Self.state.handle(request)
-        let url = request.url ?? URL(string: "https://api.atumplatform.com")!
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }
