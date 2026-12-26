@@ -118,7 +118,7 @@ final class AtumHTTPTransportTests: XCTestCase {
         let policy = AtumHTTPRequestPolicy(protocolClasses: [TransportTestProtocol.self])
         let (events, signal) = AsyncStream<String>.makeStream()
         let release = DispatchSemaphore(value: 0)
-        TransportTestProtocol.state.handler = { _ in .init(chunks: [Data(count: 1)]) }
+        TransportTestProtocol.state.handler = { _ in .init(headers: [:], chunks: [Data(count: 1)]) }
         let task = Task {
             try await AtumHTTPTransport.stream(request, policy: policy, onResponse: { _, _ in
                 signal.yield("opening")
@@ -178,7 +178,7 @@ final class AtumHTTPTransportTests: XCTestCase {
         // 1. Gate false before initial send -> zero wire requests.
         TransportTestProtocol.state.handler = { _ in
             XCTFail("Network must not run when dispatch gate is false")
-            return .init(status: 200)
+            return .init(status: 200, headers: [:])
         }
         do {
             _ = try await AtumHTTPTransport.sendAuthorized(
@@ -195,7 +195,7 @@ final class AtumHTTPTransportTests: XCTestCase {
 
         // 2. Gate flips false during 401 refresh -> retry never hits wire.
         var gateOpen = true
-        TransportTestProtocol.state.handler = { _ in .init(status: 401) }
+        TransportTestProtocol.state.handler = { _ in .init(status: 401, headers: [:]) }
         do {
             _ = try await AtumHTTPTransport.sendAuthorized(
                 policy: policy,
@@ -244,7 +244,7 @@ final class AtumHTTPTransportTests: XCTestCase {
 
         TransportTestProtocol.state.handler = { request in
             if request.value(forHTTPHeaderField: "Authorization") == "Bearer stale-token" {
-                return .init(status: 401)
+                return .init(status: 401, headers: [:])
             }
             return .init(status: 200, headers: ["Content-Type": "application/json"], chunks: [Data("{\"ok\":true}".utf8)])
         }
@@ -292,7 +292,7 @@ final class AtumHTTPTransportTests: XCTestCase {
 
         // Repeated 401 invokes onRepeatedUnauthorized once with the refreshed token.
         TransportTestProtocol.state.reset()
-        TransportTestProtocol.state.handler = { _ in .init(status: 401) }
+        TransportTestProtocol.state.handler = { _ in .init(status: 401, headers: [:]) }
         var reportedToken: String?
         let repeated = try await AtumHTTPTransport.sendAuthorized(
             policy: policy,
@@ -453,7 +453,7 @@ final class AtumHTTPTransportTests: XCTestCase {
 
         // Unexpected HTTP status & redirect never echo bearer token or server body.
         TransportTestProtocol.state.handler = { _ in
-            .init(status: 403, chunks: [Data(("leaked:" + secret).utf8)])
+            .init(status: 403, headers: [:], chunks: [Data(("leaked:" + secret).utf8)])
         }
         do {
             _ = try await MatrixHomeserverHTTP.send(

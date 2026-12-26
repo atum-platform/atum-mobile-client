@@ -20,7 +20,7 @@ import XCTest
 
     private func stubReply(headers: [String: String] = [:], _ handler: @escaping @Sendable (URLRequest) -> Data) {
         let fields = ["Content-Type": "application/json"].merging(headers) { first, _ in first }
-        StubURLProtocol.state.handler = { request in .json(handler(request), headers: fields) }
+        StubURLProtocol.state.handler = { @Sendable request in .json(handler(request), headers: fields) }
     }
 
     func testTheAdmittedDirectoryIsReadUnder14AndMustBelongToTheCompanyAsked() async throws {

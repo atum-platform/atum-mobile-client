@@ -348,7 +348,7 @@ final class DriveCacheTests: XCTestCase {
                                     domainClient: domain, protocolClasses: [DriveTestProtocol.self])
         DriveTestProtocol.state.handler = { request in
             if request.value(forHTTPHeaderField: "Authorization") == "Bearer first-token" {
-                return .init(status: 401)
+                return .init(status: 401, headers: [:])
             }
             return .json(#"{"value":[{"id":"personal-space","name":"My files","driveType":"personal"}]}"#)
         }
@@ -380,7 +380,7 @@ final class DriveCacheTests: XCTestCase {
                                         protocolClasses: [DriveTestProtocol.self])
         let drive = try DriveClient(serverURL: URL(string: "https://drive.atum.test")!,
                                     domainClient: domain, protocolClasses: [DriveTestProtocol.self])
-        DriveTestProtocol.state.handler = { _ in .init(status: 401) }
+        DriveTestProtocol.state.handler = { _ in .init(status: 401, headers: [:]) }
         do {
             _ = try await drive.personalDrive()
             XCTFail("ingress denial must fail")
@@ -424,7 +424,7 @@ final class DriveCacheTests: XCTestCase {
             case ("/graph/v1.0/me/drive/root/children", nil):
                 return .json(root)
             default:
-                return .init(status: 404)
+                return .init(status: 404, headers: [:])
             }
         }
 
@@ -486,7 +486,7 @@ final class DriveCacheTests: XCTestCase {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "If-Match"), #""file""#)
                 return .init(headers: ["ETag": #""file""#, "Content-Length": "5"],
                              chunks: [Data("hello".utf8)])
-            default: return .init(status: 404)
+            default: return .init(status: 404, headers: [:])
             }
         }
 

@@ -8,8 +8,6 @@ import XCTest
 /// phone reads and draws them, ported from the desktop's `view.ts` and its
 /// tests (`apps/desktop/src/app/connections/view.test.ts`, #106).
 final class AccountConnectionsTests: XCTestCase {
-    override func tearDown() { StubURLProtocol.state.reset(); super.tearDown() }
-
     /// The desktop's typed example (`ACCOUNT_CONNECTIONS_FIXTURE`), on the wire.
     static let fixture = Data("""
     {"profile":"atum.account-connections/1","connections":[
@@ -363,6 +361,8 @@ final class AccountConnectionsTests: XCTestCase {
 /// The read is the desktop's own request on the existing device-services
 /// transport: a POST of exactly `{"operation":"account_connections_read"}`.
 @MainActor final class AccountConnectionsTransportTests: XCTestCase {
+    override func tearDown() { StubURLProtocol.state.reset(); super.tearDown() }
+
     func testReadinessPostsExactOperationAndSeparatesUnsupportedFromUnavailable() async throws {
         let probe = PollProbe()
         let client = NativeDomainClient(
@@ -481,6 +481,8 @@ final class AccountConnectionsTests: XCTestCase {
 }
 
 @MainActor final class WorkAccountConsentTests: XCTestCase {
+    override func tearDown() { StubURLProtocol.state.reset(); super.tearDown() }
+
     private let off = #"{"state":"off","alsoWhenScheduled":false,"revision":0,"pausedPlans":[]}"#
     private let granted = #"{"state":"on","alsoWhenScheduled":false,"revision":1,"grantedAt":0,"pausedPlans":[]}"#
     private let revoked = #"{"state":"off","alsoWhenScheduled":false,"revision":2,"grantedAt":0,"revokedAt":1,"pausedPlans":[]}"#
@@ -649,7 +651,10 @@ private enum AccountConnectionsProtocol {
         StubURLProtocol.state.reset()
         StubURLProtocol.state.enqueue(
             answers.map { .json($0.1, status: $0.0) },
-            defaultReply: .init(error: URLError(.resourceUnavailable))
+            defaultReply: .init(error: URLError(.resourceUnavailable), deferSend: { send in
+                XCTFail("Unexpected device-services request")
+                send()
+            })
         )
     }
 }

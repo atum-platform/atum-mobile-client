@@ -11,7 +11,7 @@ import XCTest
     func testTransportStatusesAndAllowlist() async throws {
         let client = NativeDomainClient(testAuthorization: { _ in "native-token" }, protocolClasses: [StubURLProtocol.self])
         for status in [201, 200, 400, 401, 403, 404, 409, 503] {
-            StubURLProtocol.state.handler = { request in
+            StubURLProtocol.state.handler = { @Sendable request in
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer native-token")
                 XCTAssertTrue(request.url!.path.hasPrefix("/api/matrix/v1/device-services"))
                 let data = status < 300 ? Data("{}".utf8)
@@ -27,7 +27,7 @@ import XCTest
                 XCTAssertEqual(error.details?.reason, "invalid")
             }
         }
-        StubURLProtocol.state.handler = { request in
+        StubURLProtocol.state.handler = { @Sendable request in
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer native-token")
             XCTAssertTrue(request.url!.path.hasPrefix("/api/matrix/v1/device-services"))
             return .json("{}", status: 200)
@@ -47,7 +47,7 @@ import XCTest
     }
 
     private func stubAnswer(_ block: @escaping @Sendable (String?) -> (Int, Data)) {
-        StubURLProtocol.state.handler = { request in
+        StubURLProtocol.state.handler = { @Sendable request in
             let (status, data) = block(request.value(forHTTPHeaderField: "Atum-Device-Service-Version"))
             return .json(data, status: status)
         }

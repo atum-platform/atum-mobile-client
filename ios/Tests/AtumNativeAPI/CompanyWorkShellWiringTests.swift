@@ -129,7 +129,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
         }, protocolClasses: [StubURLProtocol.self], onAuthenticationFailure: { _ in
             XCTFail("A Company Work refusal must not reject the OAuth session")
         })
-        StubURLProtocol.state.tupleHandler = { request in
+        StubURLProtocol.state.tupleHandler = { @Sendable request in
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(request.value(forHTTPHeaderField: "x-atum-company-work-contract"), "1")
             XCTAssertNil(request.value(forHTTPHeaderField: "Atum-Company-Invites"))
@@ -174,7 +174,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
         }
         """
 
-        StubURLProtocol.state.tupleHandler = { request in
+        StubURLProtocol.state.tupleHandler = { @Sendable request in
             XCTAssertEqual(request.url?.path, "/api/matrix/v1/company-capabilities")
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(request.value(forHTTPHeaderField: "Atum-Company-Work"), "1")
@@ -205,7 +205,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
             protocolClasses: [StubURLProtocol.self]
         )
 
-        StubURLProtocol.state.tupleHandler = { [companyA] request in
+        StubURLProtocol.state.tupleHandler = { @Sendable [companyA] request in
             XCTAssertEqual(request.url?.path, "/api/matrix/v1/companies/\(companyA.rawValue)/work")
             XCTAssertEqual(request.value(forHTTPHeaderField: "x-atum-company-work-contract"), "1")
             return (
@@ -254,7 +254,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
 
         flags.current = true
         flags.offline = true
-        StubURLProtocol.state.tupleHandler = { _ in
+        StubURLProtocol.state.tupleHandler = { @Sendable _ in
             throw URLError(.notConnectedToInternet)
         }
         do {
@@ -333,7 +333,7 @@ final class CompanyWorkShellWiringTests: XCTestCase {
           }
         }
         """
-        StubURLProtocol.state.tupleHandler = { [companyA] request in
+        StubURLProtocol.state.tupleHandler = { @Sendable [companyA] request in
             if request.url?.path == "/api/matrix/v1/company-capabilities" {
                 return (200, ["Content-Type": "application/json"], Data(capJSON.utf8))
             }

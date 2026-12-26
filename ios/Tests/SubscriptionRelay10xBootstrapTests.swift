@@ -705,7 +705,8 @@ import XCTest
 
         let client = makeBootstrapTestClient([
             .init(status: 200, headers: ["Content-Type": "application/json", "ETag": "\"boot-v42\""], body: fullPayload),
-            .init(status: 304, headers: [:], body: Data()),
+            // The body: initializer adds a JSON Content-Type, even for empty data.
+            .init(status: 304, headers: [:]),
             .init(status: 404, headers: ["Content-Type": "application/json"], body: Data(#"{"error":"not_found"}"#.utf8)),
             .init(status: 501, headers: ["Content-Type": "application/json"], body: Data(#"{"error":"not_implemented"}"#.utf8)),
         ])
@@ -1675,7 +1676,7 @@ import XCTest
         // Part A: Non-JSON 404 (HTML proxy page / empty body) and non-JSON 501 (text/plain) -> .unsupported
         let client = makeBootstrapTestClient([
             .init(status: 404, headers: ["Content-Type": "text/html; charset=utf-8"], body: Data("<html>404</html>".utf8)),
-            .init(status: 404, headers: [:], body: Data()),
+            .init(status: 404, headers: [:]),
             .init(status: 501, headers: ["Content-Type": "text/plain"], body: Data("Not Implemented".utf8)),
         ])
         let html404 = try await client.agentModelBootstrap(principals: [agentA], includeAccount: true)
