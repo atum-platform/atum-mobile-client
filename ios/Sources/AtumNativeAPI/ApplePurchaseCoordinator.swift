@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 public struct AppleStoreProduct: Equatable, Sendable, Identifiable {
     public let id, displayPrice: String
@@ -43,7 +43,8 @@ public extension ApplePurchaseStore {
 }
 
 /// No local crediting or persisted signed payloads. StoreKit owns the durable queue.
-@MainActor public final class ApplePurchaseCoordinator: ObservableObject {
+@available(macOS 14.0, *)
+@MainActor @Observable public final class ApplePurchaseCoordinator {
     public enum State: Equatable, Sendable {
         case idle, loading, unavailable, closed, ready, purchasing, pending, cancelled, retrying
         case succeeded, needsSupport(String), otherAccount, revoked, sandboxCapExceeded
@@ -54,9 +55,9 @@ public extension ApplePurchaseStore {
         public var isCredited: Bool { state == .credited || state == .alreadyCredited }
     }
     public static let productIDs: Set<String> = ["com.atum.mobile.protons.100k", "com.atum.mobile.protons.500k"]
-    @Published public private(set) var state: State = .idle
-    @Published public private(set) var packs: [AppleProductsResponse.Pack] = []
-    @Published public private(set) var products: [AppleStoreProduct] = []
+    public private(set) var state: State = .idle
+    public private(set) var packs: [AppleProductsResponse.Pack] = []
+    public private(set) var products: [AppleStoreProduct] = []
     public var canPurchase: Bool {
         guard checkoutOpen, let acceptedEnvironment, deviceEnvironment == acceptedEnvironment, !products.isEmpty,
               !purchaseInProgress, awaitingPurchaseProductID == nil, unresolvedTransactions.isEmpty
@@ -68,34 +69,34 @@ public extension ApplePurchaseStore {
     }
     public func purchaseState(for productID: String) -> State { purchaseStates[productID] ?? .idle }
 
-    private let store: any ApplePurchaseStore
+    @ObservationIgnored private let store: any ApplePurchaseStore
     private var deviceEnvironment: ApplePurchaseEnvironment?
     /// The account's catalogue environment, admitted only after a runtime match.
-    @Published public private(set) var acceptedEnvironment: ApplePurchaseEnvironment?
-    private let sleep: @MainActor (UInt64) async throws -> Void
-    private let refreshWallet: @MainActor () async -> Void
-    private var api: (any ApplePurchasesAPI)?
-    private var accountID: String?
-    private var generation = UUID()
-    private var tokens: [String: UUID] = [:]
-    @Published public private(set) var checkoutOpen = false
+    public private(set) var acceptedEnvironment: ApplePurchaseEnvironment?
+    @ObservationIgnored private let sleep: @MainActor (UInt64) async throws -> Void
+    @ObservationIgnored private let refreshWallet: @MainActor () async -> Void
+    @ObservationIgnored private var api: (any ApplePurchasesAPI)?
+    @ObservationIgnored private var accountID: String?
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var tokens: [String: UUID] = [:]
+    public private(set) var checkoutOpen = false
     /// Latest state by product ID; transaction identity is carried by needsSupport.
-    @Published public private(set) var purchaseStates: [String: State] = [:]
+    public private(set) var purchaseStates: [String: State] = [:]
     /// Acknowledged outcomes by StoreKit transaction ID, scoped like settled row feedback.
-    @Published public private(set) var transactionOutcomes: [String: TransactionOutcome] = [:]
-    private var acknowledgementOrder = 0
-    private var rowAcknowledgements: [String: Int] = [:]
-    private var listener: Task<Void, Never>?
-    private var loadTask: Task<Void, Never>?
-    @Published private var purchaseInProgress = false
+    public private(set) var transactionOutcomes: [String: TransactionOutcome] = [:]
+    @ObservationIgnored private var acknowledgementOrder = 0
+    @ObservationIgnored private var rowAcknowledgements: [String: Int] = [:]
+    @ObservationIgnored private var listener: Task<Void, Never>?
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    private var purchaseInProgress = false
     // Set before StoreKit can deliver an approval on either purchase path.
     private var awaitingPurchaseProductID: String?
-    @Published private var unresolvedTransactions = Set<String>()
-    private var submissions: [String: Task<Void, Never>] = [:]
+    private var unresolvedTransactions = Set<String>()
+    @ObservationIgnored private var submissions: [String: Task<Void, Never>] = [:]
     // Track credits for this account after the sheet drops their feedback.
-    private var acknowledgedCredits = Set<String>()
-    private var unresolvedRefunds = Set<String>()
-    private var finished = Set<String>()
+    @ObservationIgnored private var acknowledgedCredits = Set<String>()
+    @ObservationIgnored private var unresolvedRefunds = Set<String>()
+    @ObservationIgnored private var finished = Set<String>()
 
     /// `environment` is retained for source compatibility with build-origin callers.
     /// Only the store's verified runtime environment authorizes purchases.

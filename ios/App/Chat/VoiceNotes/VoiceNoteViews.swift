@@ -193,7 +193,7 @@ struct VoiceNoteStartButton: View {
 /// field its focus) whether or not the room has an engine yet. Notes stop
 /// playing when the microphone opens.
 struct VoiceNotePhaseReader: View {
-    @ObservedObject var engine: VoiceNoteEngine
+    let engine: VoiceNoteEngine
     @Binding var phase: VoiceNotePresentation.Phase
 
     var body: some View {
@@ -214,7 +214,7 @@ struct VoiceNotePhaseReader: View {
 /// a status line, then Stop or Send as the round ink button. The consent line
 /// sits above it when an assistant would transcribe the note.
 struct VoiceNoteLedgeView: View {
-    @ObservedObject var engine: VoiceNoteEngine
+    let engine: VoiceNoteEngine
     let design: LiveDesign
     /// The room takes voice notes now (desktop `!disabled && voiceRoom`).
     let available: Bool

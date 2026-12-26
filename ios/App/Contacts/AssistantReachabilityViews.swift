@@ -89,17 +89,10 @@ struct AssistantReachabilityEntrySection: View {
     let context: AssistantReachabilityContext
     let rowBackground: Color
 
-    @ObservedObject private var store: AssistantReachabilityStore
     @State private var showsSheet = false
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-
-    init(design: LiveDesign, context: AssistantReachabilityContext, rowBackground: Color) {
-        self.design = design
-        self.context = context
-        self.rowBackground = rowBackground
-        _store = ObservedObject(wrappedValue: context.store)
-    }
+    private var store: AssistantReachabilityStore { context.store }
 
     static func isVisible(_ context: AssistantReachabilityContext) -> Bool {
         let store = context.store
@@ -164,7 +157,6 @@ struct AssistantReachabilitySheet: View {
     let design: LiveDesign
     let context: AssistantReachabilityContext
 
-    @ObservedObject private var store: AssistantReachabilityStore
     @State private var feedback: AssistantReachFeedback?
     @State private var confirmingEnable = false
     @State private var capText = ""
@@ -182,14 +174,9 @@ struct AssistantReachabilitySheet: View {
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
+    private var store: AssistantReachabilityStore { context.store }
 
     private typealias Presentation = AssistantReachabilityPresentation
-
-    init(design: LiveDesign, context: AssistantReachabilityContext) {
-        self.design = design
-        self.context = context
-        _store = ObservedObject(wrappedValue: context.store)
-    }
 
     var body: some View {
         NavigationStack {
@@ -888,23 +875,13 @@ struct AssistantReachEnableSheet: View {
     let budgetMicroUsd: Int64?
     let report: (AssistantReachFeedback?) -> Void
 
-    @ObservedObject private var store: AssistantReachabilityStore
     @State private var submitted = false
     @State private var failure: AssistantReachabilityPresentation.CopyLine?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
-
-    init(design: LiveDesign, context: AssistantReachabilityContext, capMicroUsd: Int64?, budgetMicroUsd: Int64?,
-         report: @escaping (AssistantReachFeedback?) -> Void) {
-        self.design = design
-        self.context = context
-        self.capMicroUsd = capMicroUsd
-        self.budgetMicroUsd = budgetMicroUsd
-        self.report = report
-        _store = ObservedObject(wrappedValue: context.store)
-    }
+    private var store: AssistantReachabilityStore { context.store }
 
     /// The limits the confirmation names and the write sends: the owner's
     /// valid draft, else the OD-6 defaults.
@@ -1017,7 +994,6 @@ struct AssistantStrangerSafetySheet: View {
     let item: AssistantReachabilityPresentation.StrangerItem
     let report: (AssistantReachFeedback?) -> Void
 
-    @ObservedObject private var store: AssistantReachabilityStore
     @State private var reason: AssistantReachabilityPresentation.SafetyReportReason?
     @State private var working = false
     @State private var failure: AssistantReachText.Key?
@@ -1027,16 +1003,7 @@ struct AssistantStrangerSafetySheet: View {
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
-
-    init(design: LiveDesign, context: AssistantReachabilityContext,
-         item: AssistantReachabilityPresentation.StrangerItem,
-         report: @escaping (AssistantReachFeedback?) -> Void) {
-        self.design = design
-        self.context = context
-        self.item = item
-        self.report = report
-        _store = ObservedObject(wrappedValue: context.store)
-    }
+    private var store: AssistantReachabilityStore { context.store }
 
     var body: some View {
         let model = AssistantReachabilityPresentation.safetySheetModel()
@@ -1187,23 +1154,15 @@ struct PersonalContactAssistantReachSection: View {
     let personName: String
     let context: AssistantReachabilityContext
 
-    @ObservedObject private var store: AssistantReachabilityStore
     @State private var confirmingBlock = false
     @State private var confirmingUnblock = false
     @State private var feedback: AssistantReachFeedback?
     @Environment(\.colorScheme) private var scheme
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
+    private var store: AssistantReachabilityStore { context.store }
 
     private typealias Presentation = AssistantReachabilityPresentation
-
-    init(design: LiveDesign, subject: String, personName: String, context: AssistantReachabilityContext) {
-        self.design = design
-        self.subject = subject
-        self.personName = personName
-        self.context = context
-        _store = ObservedObject(wrappedValue: context.store)
-    }
 
     private var isBlocked: Bool { store.isContactBlocked(mxid: subject) }
     private var snapshot: Presentation.PolicySnapshot? { store.policy.map(Presentation.PolicySnapshot.init) }

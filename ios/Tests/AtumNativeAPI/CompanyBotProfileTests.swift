@@ -3,6 +3,7 @@ import Foundation
 import XCTest
 @testable import AtumNativeAPI
 
+@available(macOS 14.0, *)
 final class CompanyBotProfileTests: XCTestCase {
     private static let skinexaCompanyID = "d6e07954-be2e-42d0-bcda-7b9efe7e02ce"
     private static let otherCompanyID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"

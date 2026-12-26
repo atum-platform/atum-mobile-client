@@ -70,7 +70,8 @@ struct ListingHireView: View {
     @Environment(\.protonTopUp) private var topUp
     @Environment(\.atumBetaFeatures) private var betaFeatures
     @Environment(\.colorScheme) private var scheme
-    @State private var checkout: StorePurchaseGate.Checkout = .closed
+
+    private var checkout: StorePurchaseGate.Checkout { StorePurchaseGate.checkout(topUp) }
 
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var kit: AtumKit { design.kit }
@@ -138,7 +139,6 @@ struct ListingHireView: View {
         .background(atum.color(.ground, scheme: scheme))
         .phoneScreenName(copy(ListingHireCopy.newAssistant))
         .safeAreaInset(edge: .bottom, spacing: 0) { actionBar }
-        .onReceive(StorePurchaseGate.checkoutUpdates(topUp)) { checkout = $0 }
         .onChange(of: hire.phase) { _, phase in
             guard !comingSoon else { return }
             if let spoken = announcement(phase) { AccessibilityNotification.Announcement(spoken).post() }

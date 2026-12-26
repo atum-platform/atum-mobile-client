@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 /// What a workspace settings write came to, for the section's notice.
 public enum CompanyWorkspaceAdminOutcome<Value: Equatable & Sendable>: Equatable, Sendable {
@@ -74,20 +74,21 @@ public struct CompanyWorkspaceLogoOverride: Equatable, Sendable {
 ///   erases it.
 /// - One write per company at a time. A conflict or lost answer re-reads the
 ///   administration snapshot instead of replaying the write.
-@MainActor public final class CompanyWorkspaceAdminStore: ObservableObject {
-    @Published public private(set) var states = [NativeID: CompanyWorkspaceAdminState]()
-    @Published public private(set) var logoOverrides = [NativeID: CompanyWorkspaceLogoOverride]()
+@available(macOS 14.0, *)
+@MainActor @Observable public final class CompanyWorkspaceAdminStore {
+    public private(set) var states = [NativeID: CompanyWorkspaceAdminState]()
+    public private(set) var logoOverrides = [NativeID: CompanyWorkspaceLogoOverride]()
     /// Companies with a write in flight (at most one write per company).
-    @Published public private(set) var mutatingCompanyIDs = Set<NativeID>()
+    public private(set) var mutatingCompanyIDs = Set<NativeID>()
     public private(set) var accountID: String?
-    @Published public private(set) var generation: UInt64 = 0
+    public private(set) var generation: UInt64 = 0
 
-    private var api: (any CompanyWorkspaceAdminAPI)?
-    private var reads = [NativeID: Task<Void, Never>]()
+    @ObservationIgnored private var api: (any CompanyWorkspaceAdminAPI)?
+    @ObservationIgnored private var reads = [NativeID: Task<Void, Never>]()
     /// Bumped by every saved authority write, so an earlier read cannot erase it.
-    private var savedWrites = [NativeID: UInt64]()
+    @ObservationIgnored private var savedWrites = [NativeID: UInt64]()
     /// A refusal clears the visible roster, but cannot make an older owner snapshot current again.
-    private var authorityFloor = [NativeID: Int64]()
+    @ObservationIgnored private var authorityFloor = [NativeID: Int64]()
 
     public init() {}
 

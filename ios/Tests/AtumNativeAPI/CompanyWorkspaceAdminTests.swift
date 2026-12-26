@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import XCTest
 @testable import AtumNativeAPI
@@ -7,6 +6,7 @@ import XCTest
 /// and `set-avatar` contracts, the client's fixed routes and wires, the
 /// per-company admin store (scope, monotonic generations, conflicts without
 /// replay, one write at a time) and the locked five-locale copy.
+@available(macOS 14.0, *)
 final class CompanyWorkspaceAdminTests: XCTestCase {
     private static let companyA = "0a0a0a0a-0000-4000-8000-00000000000a"
     private static let companyB = "0b0b0b0b-0000-4000-8000-00000000000b"

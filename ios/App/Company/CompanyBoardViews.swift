@@ -26,7 +26,7 @@ private struct CompanyBoardCardSelection: Identifiable, Equatable {
 /// The Board page with a live store: the toolbar over loading, the board, or unavailable.
 struct CompanyBoardLiveView: View {
     let design: LiveDesign
-    @ObservedObject var store: CompanyBoardStore
+    let store: CompanyBoardStore
     let generation: UInt64
     let companyID: String
     @Binding var selectedCardID: String?
@@ -535,7 +535,7 @@ private struct CompanyBoardOwnerFaces: View {
 /// attachments and Archive, each editable only as the card's `can*` flags say.
 struct CompanyBoardCardDetailSheet: View {
     let design: LiveDesign
-    @ObservedObject var store: CompanyBoardStore
+    let store: CompanyBoardStore
     let generation: UInt64
     let companyID: String
     let cardID: String
@@ -904,7 +904,7 @@ struct CompanyBoardCardDetailSheet: View {
 /// A focused title and Create; the new card opens once the board has it.
 struct CompanyBoardCreateSheet: View {
     let design: LiveDesign
-    @ObservedObject var store: CompanyBoardStore
+    let store: CompanyBoardStore
     let generation: UInt64
     let companyID: String
     let created: (CompanyBoardCard) -> Void

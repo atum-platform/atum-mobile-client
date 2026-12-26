@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 @testable import AtumNativeAPI
 
+@available(macOS 14.0, *)
 final class ApplePurchaseContractTests: XCTestCase {
     @MainActor func testV12AllowlistedCatalogueAndPromoOnlyCredit() throws {
         let catalog = try NativeAPI.decode(AppleProductsResponse.self,

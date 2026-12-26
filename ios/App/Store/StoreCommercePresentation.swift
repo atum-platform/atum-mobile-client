@@ -1,6 +1,5 @@
 import AtumChat
 import AtumNativeAPI
-import Combine
 import Foundation
 
 /// Every visible word on the Store's item, review, Purchased and renewal
@@ -125,14 +124,11 @@ enum StorePurchaseGate {
     /// (fails closed: hidden while settling or closed). The balance stays.
     static func showsTopUpEntry(_ checkout: Checkout) -> Bool { checkout == .open }
 
-    /// The coordinator's checkout as it changes; `.closed` where no top-up
-    /// context is installed. `@Published` replays the current values.
-    @MainActor static func checkoutUpdates(_ context: ProtonTopUpContext?) -> AnyPublisher<Checkout, Never> {
-        guard let purchases = context?.purchases else { return Just(.closed).eraseToAnyPublisher() }
-        return purchases.$state.combineLatest(purchases.$checkoutOpen)
-            .map { Checkout(state: $0, checkoutOpen: $1) }
-            .removeDuplicates()
-            .eraseToAnyPublisher()
+    /// The coordinator's checkout state; `.closed` where no top-up context is
+    /// installed. Reads `@Observable` properties directly for native tracking.
+    @MainActor static func checkout(_ context: ProtonTopUpContext?) -> Checkout {
+        guard let purchases = context?.purchases else { return .closed }
+        return Checkout(state: purchases.state, checkoutOpen: purchases.checkoutOpen)
     }
 }
 

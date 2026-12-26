@@ -93,7 +93,7 @@ struct CompanyWorkspaceThemeSettingsSection: View {
     let companyID: String
     let logoURI: String?
     let actions: CompanyWorkspaceThemeActions
-    @ObservedObject var store: CompanyWorkspaceThemeStore
+    let store: CompanyWorkspaceThemeStore
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
 
     private struct LogoSwatches: Equatable {

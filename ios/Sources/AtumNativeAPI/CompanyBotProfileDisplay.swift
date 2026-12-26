@@ -103,11 +103,13 @@ public enum CompanyBotEditorAccess: Equatable, Sendable {
     /// The current workspace owner (`canEdit`), not revoked by a write denial.
     case owner
 
+    @available(macOS 14.0, *)
     @MainActor
     public static func resolve(_ store: CompanyBotProfileStore, companyID: String?) -> CompanyBotEditorAccess {
         resolve(state: store.state, profile: store.profile, canEdit: store.canEdit, companyID: companyID)
     }
 
+    @available(macOS 14.0, *)
     public static func resolve(state: CompanyBotProfileStore.State,
                                profile: CompanyBotProfileView?,
                                canEdit: Bool,
@@ -243,6 +245,7 @@ public struct CompanyBotProfileEditorDraft: Equatable, Sendable {
 
     /// The handle may be written: valid, changed, no 30-day cooldown running, and
     /// the latest availability check answered "available" for exactly this handle.
+    @available(macOS 14.0, *)
     public func handleSubmittable(check: CompanyBotProfileStore.HandleCheckState,
                                   cooldownUntil: Date?,
                                   now: Date) -> Bool {
@@ -255,6 +258,7 @@ public struct CompanyBotProfileEditorDraft: Equatable, Sendable {
 
     /// The Save button is live: something changed, every changed field passes, and
     /// a changed handle is submittable (never submitting into a guaranteed failure).
+    @available(macOS 14.0, *)
     public func canSave(check: CompanyBotProfileStore.HandleCheckState,
                         cooldownUntil: Date?,
                         now: Date,
@@ -267,6 +271,7 @@ public struct CompanyBotProfileEditorDraft: Equatable, Sendable {
     }
 
     /// The note under the handle field.
+    @available(macOS 14.0, *)
     public func handleNote(check: CompanyBotProfileStore.HandleCheckState,
                            cooldownSeconds: Int?,
                            cooldownUntil: Date?,

@@ -1,7 +1,6 @@
 import AtumChat
 import AtumVoiceNote
 import AVFoundation
-import Combine
 import Foundation
 import Observation
 import OSLog
@@ -790,7 +789,7 @@ enum CaptureRecordingResult {
 @MainActor
 private final class EngineCaptureRecording: CaptureRecording {
     private let engine: VoiceNoteEngine
-    private var levelSubscription: AnyCancellable?
+    private var observingLevels = false
     var onLevel: (@MainActor (Double) -> Void)?
 
     init(url: URL, isCurrent: @escaping @MainActor () -> Bool,
@@ -806,32 +805,41 @@ private final class EngineCaptureRecording: CaptureRecording {
         }
     }
 
+    private func observeLevels() {
+        guard observingLevels else { return }
+        let peaks = withObservationTracking {
+            engine.livePeaks
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeLevels() }
+        }
+        guard let peak = peaks.last else { return }
+        let normalized = min(1.0, max(0.0, Double(peak) / 1024.0))
+        // Gentle perceptual curve so everyday speech visibly drives the halo.
+        onLevel?(min(1.0, sqrt(normalized) * 1.15))
+    }
+
     func start() async -> CaptureRecordingStart {
         // The engine takes this same lease before it first suspends.
         guard !MicrophoneLease.shared.isHeld else { return .microphoneBusy }
-        levelSubscription = engine.$livePeaks.sink { [weak self] peaks in
-            guard let peak = peaks.last else { return }
-            let normalized = min(1.0, max(0.0, Double(peak) / 1024.0))
-            // Gentle perceptual curve so everyday speech visibly drives the halo.
-            self?.onLevel?(min(1.0, sqrt(normalized) * 1.15))
-        }
+        observingLevels = true
+        observeLevels()
         await engine.start()
         switch engine.state {
         case .recording: return .recording
         case .idle:
-            levelSubscription = nil
+            observingLevels = false
             return .cancelled
         case .error(.microphoneDenied, _):
-            levelSubscription = nil
+            observingLevels = false
             return .microphoneDenied
         default:
-            levelSubscription = nil
+            observingLevels = false
             return .failed
         }
     }
 
     func stop() async -> CaptureRecordingResult {
-        levelSubscription = nil
+        observingLevels = false
         await engine.stop()
         defer { engine.cancel() }
         switch engine.state {
@@ -842,7 +850,7 @@ private final class EngineCaptureRecording: CaptureRecording {
     }
 
     func cancel() {
-        levelSubscription = nil
+        observingLevels = false
         engine.cancel()
     }
 }

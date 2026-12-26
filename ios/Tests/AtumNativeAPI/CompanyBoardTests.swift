@@ -6,6 +6,7 @@ import XCTest
 /// fixtures, the exact command bodies, the client's three fixed routes and
 /// header, the per-company, per-account store (scope and race tests mirror
 /// Slice T and P-4b), conflict reconciliation, and the locked copy.
+@available(macOS 14.0, *)
 final class CompanyBoardTests: XCTestCase {
     /// The frozen fixtures' company, board and card.
     private static let companyA = "77000000-0000-4000-8000-000000000001"

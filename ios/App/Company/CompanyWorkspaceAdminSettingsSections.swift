@@ -124,7 +124,7 @@ struct CompanyWorkspaceLogoSettingsSection: View {
     let companyName: String
     let logoURI: String?
     let actions: CompanyWorkspaceAdminActions
-    @ObservedObject var store: CompanyWorkspaceAdminStore
+    let store: CompanyWorkspaceAdminStore
     let loadMatrixThumbnail: ((String, Int) async -> Data?)?
 
     private enum Notice: Equatable {
@@ -344,7 +344,7 @@ struct CompanyWorkspacePolicySettingsSection: View {
     let design: LiveDesign
     let companyID: String
     let actions: CompanyWorkspaceAdminActions
-    @ObservedObject var store: CompanyWorkspaceAdminStore
+    let store: CompanyWorkspaceAdminStore
 
     private enum Notice: Equatable {
         case saved, conflict, forbidden, failed

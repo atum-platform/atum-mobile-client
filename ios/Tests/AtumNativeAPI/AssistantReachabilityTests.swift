@@ -1,8 +1,10 @@
 import Foundation
+import Observation
 import XCTest
 @testable import AtumChat
 @testable import AtumNativeAPI
 
+@available(macOS 14.0, *)
 final class AssistantReachabilityTests: XCTestCase {
     private let assistantA = try! NativeID("11111111-1111-4111-8111-1111111111a1")
     private let assistantB = try! NativeID("22222222-2222-4222-8222-2222222222b2")
@@ -961,7 +963,14 @@ final class AssistantReachabilityTests: XCTestCase {
         mock.unblockStrangerHandler = { _, id in
             try AssistantStrangerUnblockResponse(removedCount: 1, sessionId: id, visitorMxid: self.aliceMXID)
         }
+        let changed = XCTestExpectation(description: "Blocked section invalidated")
+        let before = withObservationTracking {
+            store.presentationStrangersSections.blocked.count
+        } onChange: { changed.fulfill() }
+        XCTAssertEqual(before, 1)
         _ = try await store.unblockStranger(sessionID: session1)
+        let result = await XCTWaiter.fulfillment(of: [changed], timeout: 1)
+        XCTAssertEqual(result, .completed)
         XCTAssertEqual(store.strangerSession(id: session1)?.state, .blocked)
         XCTAssertTrue(store.presentationStrangersSections.blocked.isEmpty)
         XCTAssertFalse(store.isContactBlocked(mxid: aliceMXID))

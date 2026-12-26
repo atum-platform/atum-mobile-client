@@ -30,10 +30,10 @@ struct StoreItemSheet: View {
     /// Hosted here, not on the short-of-Protons button: the credit turns that
     /// button into Get, which would otherwise dismiss the sheet mid-flow.
     @State private var showsTopUp = false
-    /// Mirrors the coordinator (`StorePurchaseGate.Checkout`): settling until
-    /// it answers, closed whenever no top-up context is installed. Only
-    /// `.open` shows a paid Get, and Confirm re-reads `checkoutOpen` itself.
-    @State private var checkout: StorePurchaseGate.Checkout = .settling
+    /// Read directly from the `@Observable` coordinator: settling until it
+    /// answers, closed whenever no top-up context is installed. Only `.open`
+    /// shows a paid Get, and Confirm re-reads `checkoutOpen` itself.
+    private var checkout: StorePurchaseGate.Checkout { StorePurchaseGate.checkout(topUp) }
     private var purchasesOpen: Bool { checkout == .open }
     @Environment(\.protonTopUp) private var topUp
     @Environment(\.atumBetaFeatures) private var betaFeatures
@@ -60,7 +60,6 @@ struct StoreItemSheet: View {
                           onFinished: { Task { await commerce?.refresh() } })
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(commerce?.busy == true)
-        .onReceive(StorePurchaseGate.checkoutUpdates(topUp)) { checkout = $0 }
         .onChange(of: betaFeatures) { _, enabled in
             if !enabled && item.kind == .skill { showsTopUp = false }
         }

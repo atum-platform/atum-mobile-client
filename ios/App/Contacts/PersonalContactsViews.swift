@@ -129,7 +129,6 @@ struct PersonalContactsListView: View {
     let actions: PersonalContactsActions
     let close: () -> Void
 
-    @ObservedObject private var store: PersonalContactsStore
     @State private var query = ""
     @State private var path = [Route]()
     @State private var card: PersonalContactCardRequest?
@@ -138,13 +137,7 @@ struct PersonalContactsListView: View {
 
     private enum Route: Hashable { case add }
 
-    init(design: LiveDesign, actions: PersonalContactsActions, close: @escaping () -> Void) {
-        self.design = design
-        self.actions = actions
-        self.close = close
-        _store = ObservedObject(wrappedValue: actions.store)
-    }
-
+    private var store: PersonalContactsStore { actions.store }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private var locale: Locale { Locale(identifier: design.locale) }
 
@@ -465,22 +458,14 @@ struct PersonalContactAddView: View {
     let actions: PersonalContactsActions
     let pick: (PersonalContactCardRequest) -> Void
 
-    @ObservedObject private var store: PersonalContactsStore
     @State private var query = ""
     @State private var matches = [HomeGroupCandidate]()
     @State private var searching = false
     @State private var failed = false
     @FocusState private var focused: Bool
     @Environment(\.colorScheme) private var scheme
+    private var store: PersonalContactsStore { actions.store }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-
-    init(design: LiveDesign, actions: PersonalContactsActions,
-         pick: @escaping (PersonalContactCardRequest) -> Void) {
-        self.design = design
-        self.actions = actions
-        self.pick = pick
-        _store = ObservedObject(wrappedValue: actions.store)
-    }
 
     var body: some View {
         Form {
@@ -581,7 +566,6 @@ struct PersonalContactDetailSheet: View {
     let showsMessage: Bool
     let finish: (Outcome) -> Void
 
-    @ObservedObject private var store: PersonalContactsStore
     /// The contact as loaded into the form, the draft and the line shown
     /// (`PersonalContactCardSession`): every diff and revision fence comes
     /// from here, never from the store's newer copy.
@@ -604,13 +588,13 @@ struct PersonalContactDetailSheet: View {
         self.actions = actions
         self.showsMessage = showsMessage
         self.finish = finish
-        _store = ObservedObject(wrappedValue: actions.store)
         _session = State(initialValue: PersonalContactCardSession(
             subject: request.subject, opening: actions.store.contact(forSubject: request.subject),
             fromSearch: request.fromSearch))
         _profile = State(initialValue: request.profile)
     }
 
+    private var store: PersonalContactsStore { actions.store }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
     private let avatarSize: CGFloat = 72
 
@@ -1159,20 +1143,10 @@ struct PersonalContactChatInfoSection: View {
     let actions: PersonalContactsActions
     let rowBackground: Color
 
-    @ObservedObject private var store: PersonalContactsStore
     @State private var card: PersonalContactCardRequest?
     @Environment(\.colorScheme) private var scheme
+    private var store: PersonalContactsStore { actions.store }
     private var atum: AtumVisualSystem { AtumVisualSystem(design: design) }
-
-    init(design: LiveDesign, peerUserID: String, peerName: String, actions: PersonalContactsActions,
-         rowBackground: Color) {
-        self.design = design
-        self.peerUserID = peerUserID
-        self.peerName = peerName
-        self.actions = actions
-        self.rowBackground = rowBackground
-        _store = ObservedObject(wrappedValue: actions.store)
-    }
 
     var body: some View {
         if let contact = store.contact(forSubject: peerUserID) {

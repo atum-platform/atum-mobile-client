@@ -4,6 +4,7 @@ import XCTest
 @testable import AtumNativeAPI
 
 @MainActor
+@available(macOS 14.0, *)
 final class CompanyWorkStoreTests: XCTestCase {
     private let companyA = try! NativeID("c1111111-1111-4111-8111-111111111111")
     private let companyB = try! NativeID("c2222222-2222-4222-8222-222222222222")

@@ -2,6 +2,7 @@ import Foundation
 import StoreKit
 
 /// Only verified consumables from our two product IDs cross into the coordinator.
+@available(macOS 14.0, *)
 @MainActor public final class StoreKitPurchaseStore: ApplePurchaseStore {
     private var loaded: [String: Product] = [:]
     public init() {}

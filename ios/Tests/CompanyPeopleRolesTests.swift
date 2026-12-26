@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 @testable import AtumNativeAPI
 
+@available(macOS 14.0, *)
 final class CompanyPeopleRolesTests: XCTestCase {
     private static let companyID = try! NativeID("11111111-1111-4111-8111-111111111111")
     private static let otherCompanyID = try! NativeID("99999999-9999-4999-8999-999999999999")

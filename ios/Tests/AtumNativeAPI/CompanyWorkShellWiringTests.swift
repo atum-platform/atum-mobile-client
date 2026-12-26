@@ -1,9 +1,11 @@
 import CryptoKit
 import Foundation
+import os
 import XCTest
 @testable import AtumNativeAPI
 
 @MainActor
+@available(macOS 14.0, *)
 final class CompanyWorkShellWiringTests: XCTestCase {
     private let companyA = try! NativeID("11111111-1111-4111-8111-111111111111")
     private let companyB = try! NativeID("22222222-2222-4222-8222-222222222222")
@@ -203,8 +205,8 @@ final class CompanyWorkShellWiringTests: XCTestCase {
             protocolClasses: [CompanyWorkTestURLProtocol.self]
         )
 
-        CompanyWorkTestURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.path, "/api/matrix/v1/companies/\(self.companyA.rawValue)/work")
+        CompanyWorkTestURLProtocol.handler = { [companyA] request in
+            XCTAssertEqual(request.url?.path, "/api/matrix/v1/companies/\(companyA.rawValue)/work")
             XCTAssertEqual(request.value(forHTTPHeaderField: "x-atum-company-work-contract"), "1")
             return (
                 401,
@@ -331,11 +333,11 @@ final class CompanyWorkShellWiringTests: XCTestCase {
           }
         }
         """
-        CompanyWorkTestURLProtocol.handler = { request in
+        CompanyWorkTestURLProtocol.handler = { [companyA] request in
             if request.url?.path == "/api/matrix/v1/company-capabilities" {
                 return (200, ["Content-Type": "application/json"], Data(capJSON.utf8))
             }
-            if request.url?.path == "/api/matrix/v1/companies/\(self.companyA.rawValue)/work" {
+            if request.url?.path == "/api/matrix/v1/companies/\(companyA.rawValue)/work" {
                 return (200, ["Content-Type": "application/json"], Data(summaryJSON.utf8))
             }
             return (404, ["Content-Type": "application/json"], Data("{}".utf8))
@@ -485,33 +487,28 @@ private final class RecordingAsyncPhoneKeyStore: AsyncCancellablePhoneApprovalKe
 
 private final class CompanyWorkTestURLProtocol: URLProtocol, @unchecked Sendable {
     typealias Handler = @Sendable (URLRequest) throws -> (Int, [String: String], Data)
-    private static let lock = NSLock()
-    private static var _handler: Handler?
-    private static var _requestCount = 0
+    private static let state = OSAllocatedUnfairLock(initialState: (handler: Handler?.none, count: 0))
 
     static var handler: Handler? {
-        get { lock.withLock { _handler } }
-        set { lock.withLock { _handler = newValue } }
+        get { state.withLock { $0.handler } }
+        set { state.withLock { $0.handler = newValue } }
     }
 
     static var requestCount: Int {
-        lock.withLock { _requestCount }
+        state.withLock { $0.count }
     }
 
     static func reset() {
-        lock.withLock {
-            _handler = nil
-            _requestCount = 0
-        }
+        state.withLock { $0 = (nil, 0) }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let handler: Handler? = Self.lock.withLock {
-            Self._requestCount += 1
-            return Self._handler
+        let handler: Handler? = Self.state.withLock {
+            $0.count += 1
+            return $0.handler
         }
         guard let handler, let url = request.url else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))

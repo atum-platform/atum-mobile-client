@@ -8,6 +8,7 @@ import Foundation
 /// drive the real engine through start, the live meter, stop, encoding,
 /// review, send and discard. Permission, capture length, the half-second
 /// minimum and Ogg Opus encoding are the production paths.
+@available(macOS 14.0, *)
 public extension VoiceNoteEngine {
     static func scripted(send: @escaping Send) -> VoiceNoteEngine {
         // The shared lease, as in production: the playback coordinator and

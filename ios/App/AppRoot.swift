@@ -1984,9 +1984,6 @@ private struct RootTabsHost: View {
 
     @State private var markDestinations: [CaptureDestination] = []
     @State private var markSelectedID: String?
-    /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the open company's pages and theme
-    /// for the bar, read by `CompanyBarObserver`.
-    @State private var companyBar = CompanyBarState()
 
     private var model: LiveAppModel { shell.model }
     private var router: Router { shell.router }
@@ -1996,6 +1993,22 @@ private struct RootTabsHost: View {
     private var companyScope: Bool { router.spaceSwitchEnabled && router.spaceScope.isCompany }
     private var space: RedesignSpace { router.spaceScope.redesignSpace }
     private var floatingMark: Bool { shell.redesignGate.isAvailable(.floatingMark, space: space) }
+    /// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: the open company's ID while in a
+    /// retained company space; Personal space reads nothing from company stores.
+    private var scopedCompanyID: String? {
+        guard router.spaceSwitchEnabled, let scopedID = router.spaceScope.companyID,
+              model.companyWorkspace.retainedCompanyIDs.contains(scopedID) else { return nil }
+        return scopedID
+    }
+    private var companyPages: [CompanySpaceTab] {
+        let companyID = scopedCompanyID
+        return CompanySpaceTabs.ids(
+            marketplaceAvailable: model.companyMarketplace.isAvailable(for: companyID),
+            workAvailable: companyID.flatMap { try? NativeID($0) }.map { model.companyWorkStore.isEntryVisible(for: $0) } ?? false)
+    }
+    private var companyTheme: CompanyWorkspaceThemeTokens? {
+        model.companyWorkspaceTheme.tokens(for: scopedCompanyID)
+    }
 
     var body: some View {
         let gate = shell.redesignGate
@@ -2034,8 +2047,8 @@ private struct RootTabsHost: View {
                 if route == .recordings { router.presentSettings(.legacy("voiceCapture")) }
             },
             showsWorkTab: showsWorkTab,
-            companyPages: companyBar.pages,
-            companyTheme: companyBar.theme
+            companyPages: companyPages,
+            companyTheme: companyTheme
         ) {
             HomeTabHost(shell: shell, account: account)
         } drive: {
@@ -2065,11 +2078,10 @@ private struct RootTabsHost: View {
         .background {
             VoiceMarkDestinationObserver(model: model, enabled: floatingMark && !companyScope,
                                          destinations: $markDestinations, selectedID: $markSelectedID)
-            CompanyBarObserver(shell: shell, state: $companyBar)
         }
         // A company page the open company no longer has (another company
         // without Marketplace or Work, or Work hidden) falls back to Chats.
-        .onChange(of: companyBar.pages, initial: true) { _, pages in
+        .onChange(of: companyPages, initial: true) { _, pages in
             router.reconcileCompanyPages(pages)
         }
         // The company a space names is the one Team Space shows.
@@ -2143,54 +2155,6 @@ private struct WorkTabHost: View {
 /// RD-3: the personal capture destinations the mark's hold offers, read in
 /// this invisible leaf (the list scans the joined rooms) and handed up only
 /// when it changes.
-/// REQ-TEAMSPACE-BOTTOM-NAV-WORK-01: what a company space's bar draws. Chats
-/// and Board always; Work and Marketplace while the open company has them.
-private struct CompanyBarState: Equatable {
-    var pages: [CompanySpaceTab] = CompanySpaceTabs.ids(marketplaceAvailable: false)
-    var theme: CompanyWorkspaceThemeTokens?
-}
-
-/// Reads the open company's Work, Marketplace and theme stores for the bar,
-/// so `RootTabsHost`'s body re-runs only when what the bar draws changed (the
-/// `VoiceMarkDestinationObserver` pattern). The answers are the displayed
-/// company's own, as `TeamSpaceTabHost` reads them; Personal reads nothing.
-private struct CompanyBarObserver: View {
-    let shell: RootShell
-    @Binding var state: CompanyBarState
-    @ObservedObject private var work: CompanyWorkStore
-    @ObservedObject private var marketplace: CompanyMarketplaceStore
-    @ObservedObject private var theme: CompanyWorkspaceThemeStore
-
-    init(shell: RootShell, state: Binding<CompanyBarState>) {
-        self.shell = shell
-        _state = state
-        _work = ObservedObject(wrappedValue: shell.model.companyWorkStore)
-        _marketplace = ObservedObject(wrappedValue: shell.model.companyMarketplace)
-        _theme = ObservedObject(wrappedValue: shell.model.companyWorkspaceTheme)
-    }
-
-    var body: some View {
-        let router = shell.router
-        let companyID: String? = if router.spaceSwitchEnabled, let scopedID = router.spaceScope.companyID,
-                                    shell.model.companyWorkspace.retainedCompanyIDs.contains(scopedID) {
-            scopedID
-        } else {
-            nil
-        }
-        let next = CompanyBarState(
-            pages: CompanySpaceTabs.ids(
-                marketplaceAvailable: marketplace.isAvailable(for: companyID),
-                workAvailable: companyID.flatMap { try? NativeID($0) }.map { work.isEntryVisible(for: $0) } ?? false),
-            theme: theme.tokens(for: companyID))
-        Color.clear
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .onChange(of: next, initial: true) { _, value in
-                if state != value { state = value }
-            }
-    }
-}
-
 private struct VoiceMarkDestinationState: Equatable {
     let destinations: [CaptureDestination]
     let selectedID: String?
@@ -2517,28 +2481,19 @@ private struct StoreTabHost: View {
 /// The Team Space tab (S3): the company workspace over the shared rows.
 private struct TeamSpaceTabHost: View {
     let shell: RootShell
-    @ObservedObject private var companyWorkStore: CompanyWorkStore
-    /// Slice T: the open company's logo-derived theme (Team Space root only).
-    @ObservedObject private var workspaceTheme: CompanyWorkspaceThemeStore
-    /// Workspace settings: the channel policy and logos saved here (owners and admins).
-    @ObservedObject private var workspaceAdmin: CompanyWorkspaceAdminStore
-    /// P-4b: the open company's Marketplace (`atum.company-store/1`, browse only).
-    @ObservedObject private var marketplace: CompanyMarketplaceStore
-    @ObservedObject private var board: CompanyBoardStore
-
-    init(shell: RootShell) {
-        self.shell = shell
-        _companyWorkStore = ObservedObject(wrappedValue: shell.model.companyWorkStore)
-        _workspaceTheme = ObservedObject(wrappedValue: shell.model.companyWorkspaceTheme)
-        _workspaceAdmin = ObservedObject(wrappedValue: shell.model.companyWorkspaceAdmin)
-        _marketplace = ObservedObject(wrappedValue: shell.model.companyMarketplace)
-        _board = ObservedObject(wrappedValue: shell.model.companyBoard)
-    }
 
     private var model: LiveAppModel { shell.model }
     private var router: Router { shell.router }
     private var design: LiveDesign { shell.design }
     private var companyThreads: CompanyThreadsCoordinator { shell.companyThreads }
+    private var companyWorkStore: CompanyWorkStore { model.companyWorkStore }
+    /// Slice T: the open company's logo-derived theme (Team Space root only).
+    private var workspaceTheme: CompanyWorkspaceThemeStore { model.companyWorkspaceTheme }
+    /// Workspace settings: the channel policy and logos saved here (owners and admins).
+    private var workspaceAdmin: CompanyWorkspaceAdminStore { model.companyWorkspaceAdmin }
+    /// P-4b: the open company's Marketplace (`atum.company-store/1`, browse only).
+    private var marketplace: CompanyMarketplaceStore { model.companyMarketplace }
+    private var board: CompanyBoardStore { model.companyBoard }
 
     var body: some View {
         let rooms = model.cachedProductRooms()
@@ -2787,22 +2742,15 @@ private struct TeamSpaceTabHost: View {
 private struct AccountSheetHost: View {
     let shell: RootShell
     let account: LiveAccountSummary
-    /// Slice T `T-M2`: Settings › Team Space offers Workspace once the open company's theme answered.
-    @ObservedObject private var workspaceTheme: CompanyWorkspaceThemeStore
-    /// … or its administration read did (logo and channel policy).
-    @ObservedObject private var workspaceAdmin: CompanyWorkspaceAdminStore
-
-    init(shell: RootShell, account: LiveAccountSummary) {
-        self.shell = shell
-        self.account = account
-        _workspaceTheme = ObservedObject(wrappedValue: shell.model.companyWorkspaceTheme)
-        _workspaceAdmin = ObservedObject(wrappedValue: shell.model.companyWorkspaceAdmin)
-    }
 
     private var model: LiveAppModel { shell.model }
     private var router: Router { shell.router }
     private var design: LiveDesign { shell.design }
     private var reporting: LiveReporting { .shared }
+    /// Slice T `T-M2`: Settings › Team Space offers Workspace once the open company's theme answered.
+    private var workspaceTheme: CompanyWorkspaceThemeStore { model.companyWorkspaceTheme }
+    /// … or its administration read did (logo and channel policy).
+    private var workspaceAdmin: CompanyWorkspaceAdminStore { model.companyWorkspaceAdmin }
 
     var body: some View {
         let rooms = model.cachedProductRooms()

@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 /// Typed failures surfaced by `CompanyPeopleRolesStore`.
 /// Never carries raw server bodies or credentials.
@@ -74,7 +74,8 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
 /// - Error-as-empty prohibition: transient `503`/transport failures preserve the loaded
 ///   snapshot with `isStale = true` and `lastError`; `404 not_found` enters `.unavailable`
 ///   cleanly with `lastError = nil`.
-@MainActor public final class CompanyPeopleRolesStore: ObservableObject {
+@available(macOS 14.0, *)
+@MainActor @Observable public final class CompanyPeopleRolesStore {
     public enum State: Equatable, Sendable {
         case idle
         case loading
@@ -86,7 +87,7 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
         case failed(CompanyPeopleRolesFailure)
     }
 
-    public var onChange: (@MainActor (State) -> Void)?
+    @ObservationIgnored public var onChange: (@MainActor (State) -> Void)?
 
     /// The app's own fence, checked with the store's generation before every
     /// dispatch (as the request's `NativeDispatchGate`) and before adopting
@@ -94,34 +95,34 @@ public enum CompanyPeopleRolesFailure: Error, Equatable, Sendable {
     /// account and open company, and that company is not being left. It
     /// closes the gap between the app changing its open company (room
     /// routing, a leave) and the store being re-bound to it.
-    public var externalScopeCheck: (@MainActor (_ owner: String, _ companyID: NativeID) -> Bool)?
+    @ObservationIgnored public var externalScopeCheck: (@MainActor (_ owner: String, _ companyID: NativeID) -> Bool)?
 
-    @Published public private(set) var owner: String?
-    @Published public private(set) var activeCompanyID: NativeID?
-    @Published public private(set) var state: State = .idle
-    @Published public private(set) var viewer: CompanyPeopleRolesViewer?
-    @Published public private(set) var snapshotDigest: String?
-    @Published public private(set) var people: [CompanyPersonRoleEntry] = []
-    @Published public private(set) var hasCompleteSnapshot: Bool = false
-    @Published public private(set) var isStale: Bool = false
-    @Published public private(set) var lastError: CompanyPeopleRolesFailure?
-    @Published public private(set) var hasConfirmedAvailability: Bool = false
+    public private(set) var owner: String?
+    public private(set) var activeCompanyID: NativeID?
+    public private(set) var state: State = .idle
+    public private(set) var viewer: CompanyPeopleRolesViewer?
+    public private(set) var snapshotDigest: String?
+    public private(set) var people: [CompanyPersonRoleEntry] = []
+    public private(set) var hasCompleteSnapshot: Bool = false
+    public private(set) var isStale: Bool = false
+    public private(set) var lastError: CompanyPeopleRolesFailure?
+    public private(set) var hasConfirmedAvailability: Bool = false
     /// A description save was refused with `403 denied` (the viewer was
     /// demoted or removed): editing stops at once, before the re-read of the
     /// viewer's role lands. Cleared by a complete snapshot or a wipe.
-    @Published public private(set) var writePermissionRevoked: Bool = false
+    public private(set) var writePermissionRevoked: Bool = false
     /// A full GET for the active company returned `403 denied` (the viewer is
     /// no longer an active member). Stays true across subsequent retries
     /// (`.loading` or transient failures) so cached legacy roster UI stays
     /// closed until a fresh authoritative `200` succeeds or the scope wipes.
-    @Published public private(set) var membershipDenied: Bool = false
+    public private(set) var membershipDenied: Bool = false
 
-    private var api: (any CompanyPeopleRolesAPI)?
-    private var generation: UInt64 = 0
-    private var refreshNonce: UInt64 = 0
+    @ObservationIgnored private var api: (any CompanyPeopleRolesAPI)?
+    @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var refreshNonce: UInt64 = 0
     private var peopleByMemberRef: [String: CompanyPersonRoleEntry] = [:]
     private var descriptionRevisionFence: [String: Int] = [:]
-    private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
     public init() {}
 

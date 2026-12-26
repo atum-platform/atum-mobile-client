@@ -12,7 +12,7 @@ import SwiftUI
 
 struct CompanyWorkThreadDetailView: View {
     let design: LiveDesign
-    @ObservedObject var store: CompanyWorkStore
+    let store: CompanyWorkStore
     let companyID: NativeID
     let threadID: String
     let roster: CompanyWorkRosterLookup
@@ -611,7 +611,7 @@ private struct CompanyWorkRequestCard: View {
 /// read-only line and no send control.
 private struct CompanyWorkComposer: View {
     let copy: CompanyWorkCopyResolver
-    @ObservedObject var store: CompanyWorkStore
+    let store: CompanyWorkStore
     let threadID: String
     let generation: UInt64
     let canReply: Bool

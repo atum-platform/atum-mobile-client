@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 /// P-4b: the open Team Space's Marketplace (`atum.company-store/1`), cached per
 /// company for one account. Mirrors `CompanyWorkspaceThemeStore`.
@@ -13,20 +13,21 @@ import Foundation
 ///   `generation`, so every answer from the prior scope is dropped.
 /// - A refusal on either route hides the page. A transient outage keeps the
 ///   last good data with a warning. A first team outage can show the catalog alone.
-@MainActor public final class CompanyMarketplaceStore: ObservableObject {
+@available(macOS 14.0, *)
+@MainActor @Observable public final class CompanyMarketplaceStore {
     public enum Entry: Equatable, Sendable {
         case loaded(CompanyMarketplaceSnapshot)
         case unavailable
     }
 
-    @Published public private(set) var activeCompanyID: NativeID?
-    @Published public private(set) var active: CompanyMarketplaceSnapshot?
+    public private(set) var activeCompanyID: NativeID?
+    public private(set) var active: CompanyMarketplaceSnapshot?
     public private(set) var accountID: String?
     public private(set) var generation: UInt64 = 0
 
-    private var api: (any CompanyMarketplaceAPI)?
-    private var cache = [NativeID: Entry]()
-    private var reads = [NativeID: Task<Void, Never>]()
+    @ObservationIgnored private var api: (any CompanyMarketplaceAPI)?
+    @ObservationIgnored private var cache = [NativeID: Entry]()
+    @ObservationIgnored private var reads = [NativeID: Task<Void, Never>]()
 
     public init() {}
 

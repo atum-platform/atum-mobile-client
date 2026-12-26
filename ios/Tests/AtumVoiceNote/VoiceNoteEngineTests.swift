@@ -4,6 +4,7 @@ import AVFoundation
 import XCTest
 
 @MainActor
+@available(macOS 14.0, *)
 final class VoiceNoteEngineTests: XCTestCase {
     func testRecorderStartThrowReleasesMicrophoneLeaseAndReportsRecordFailed() async {
         let microphone = MicrophoneLease()

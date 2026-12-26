@@ -46,6 +46,7 @@ public struct CompanyPeopleRolesRosterMember: Equatable, Hashable, Sendable {
 
 /// The parts of `CompanyPeopleRolesStore` the projection reads, copied so the
 /// projection stays a pure function.
+@available(macOS 14.0, *)
 public struct CompanyPeopleRolesStoreSnapshot: Equatable, Sendable {
     public var state: CompanyPeopleRolesStore.State
     public var activeCompanyID: NativeID?
@@ -342,6 +343,7 @@ public enum CompanyPeopleRolesProjection {
     /// The surface for the open company. `companyID` is the company the view
     /// is drawing; a store bound to any other company falls back to legacy.
     /// `unnamed` is the app's word for a member the roster cannot name.
+    @available(macOS 14.0, *)
     public static func surface(store: CompanyPeopleRolesStoreSnapshot,
                                companyID: NativeID?,
                                roster: [CompanyPeopleRolesRosterMember],
@@ -450,6 +452,7 @@ public enum CompanyPeopleRolesProjection {
     /// The viewer's membership in `companyID` was refused (`403`): the
     /// existing roster's faces and count stay hidden across retries until a
     /// fresh authoritative `200` succeeds or the scope clears.
+    @available(macOS 14.0, *)
     public static func isMembershipDenied(store: CompanyPeopleRolesStoreSnapshot, companyID: String) -> Bool {
         store.activeCompanyID?.rawValue == companyID && (store.membershipDenied || store.state == .failed(.denied))
     }
