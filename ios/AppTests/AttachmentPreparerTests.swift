@@ -1,4 +1,5 @@
 @testable import AtumMobile
+import AtumChat
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -53,6 +54,42 @@ final class AttachmentPreparerTests: XCTestCase {
             XCTFail("Expected an over-limit GIF to be rejected before frame re-encoding")
         } catch {
             XCTAssertEqual(error as? AttachmentPreparationFailure, .tooLargePhoto)
+        }
+    }
+
+    func testAnimatedGIFFromFileKeepsItsFrames() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("loop.gif")
+        try animatedGIF().write(to: source)
+        let prepared = try await AttachmentPreparer(folder: folder).preparePhoto(
+            url: source, suggestedFilename: nil, type: .gif, uploadLimit: AttachmentPreparer.fallbackUploadLimit)
+        XCTAssertEqual(prepared.mimetype, "image/gif")
+        let result = try XCTUnwrap(CGImageSourceCreateWithURL(URL(fileURLWithPath: prepared.filePath) as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(result), 2)
+    }
+
+    func testRemovalNeverTouchesPathsOutsideStagingAndNamesStayVisible() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let other = folder.appendingPathComponent("keep.pdf")
+        let bytes = Data("keep".utf8)
+        try bytes.write(to: other)
+        let preparer = AttachmentPreparer(folder: folder.appendingPathComponent("staging", isDirectory: true))
+        let external = OutgoingChatAttachment(id: UUID().uuidString.lowercased(), kind: .file,
+                                              filePath: other.path, thumbnailPath: other.path,
+                                              filename: "keep.pdf", mimetype: "application/pdf", byteSize: 4)
+        await preparer.remove(external)
+        XCTAssertEqual(try Data(contentsOf: other), bytes)
+        for name in ["..", ".hidden.pdf", "file.p\0df", "../.."] {
+            let staged = try await preparer.prepareFile(data: bytes, suggestedFilename: name,
+                                                        type: .pdf, uploadLimit: 100)
+            XCTAssertFalse(staged.filename.hasPrefix("."))
+            XCTAssertFalse(staged.filename.contains("\0"))
+            XCTAssertEqual(URL(fileURLWithPath: staged.filePath).lastPathComponent, staged.filename)
+            await preparer.remove(staged)
         }
     }
 

@@ -686,9 +686,7 @@ actor SDKTimelineSource: UnreadFlagTimelineSource {
         // Remove only the thumbnail file after ingestion; keep `filePath` in the disposable
         // launch-cleaned staging folder so local-echo previews and QuickLook never race ENOENT.
         try await handle.join()
-        if let thumbnailPath = attachment.thumbnailPath {
-            try? FileManager.default.removeItem(atPath: thumbnailPath)
-        }
+        await AttachmentPreparer.shared.removeThumbnail(attachment)
     }
 
     func edit(_ item: ChatEventRef, text: String) async throws {

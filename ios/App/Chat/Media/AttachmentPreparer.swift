@@ -51,6 +51,7 @@ actor AttachmentPreparer {
     }
 
     private let folder: URL
+    private var retiredEchoes = [OutgoingChatAttachment]()
 
     init(folder: URL? = nil) {
         self.folder = folder ?? FileManager.default.temporaryDirectory
@@ -58,6 +59,7 @@ actor AttachmentPreparer {
     }
 
     func cleanForLaunch() {
+        retiredEchoes.removeAll()
         let fm = FileManager()
         try? fm.removeItem(at: folder)
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -128,18 +130,37 @@ actor AttachmentPreparer {
         }.value
     }
 
+    // Keep one recent batch through the Quick Look / viewer handoff.
+    // Never evict drafts, in-flight uploads or echoes awaiting a remote row.
+    func retireEcho(_ attachment: OutgoingChatAttachment) {
+        retiredEchoes.append(attachment)
+        while retiredEchoes.count > Self.maximumItems {
+            remove(retiredEchoes.removeFirst())
+        }
+    }
+
     func remove(_ attachment: OutgoingChatAttachment) {
-        let fm = FileManager()
-        let fileURL = URL(fileURLWithPath: attachment.filePath)
-        try? fm.removeItem(at: fileURL)
-        let parent = fileURL.deletingLastPathComponent().standardizedFileURL
-        let root = folder.standardizedFileURL
-        if parent.deletingLastPathComponent() == root {
-            try? fm.removeItem(at: parent)
-        }
-        if let thumbnailPath = attachment.thumbnailPath {
-            try? fm.removeItem(atPath: thumbnailPath)
-        }
+        guard let directory = ownedDirectory(for: attachment) else { return }
+        // Delete only the UUID directory we created. Never follow a supplied
+        // path into another directory, even for a scripted or restored draft.
+        try? FileManager.default.removeItem(at: directory)
+        removeThumbnail(attachment)
+    }
+
+    func removeThumbnail(_ attachment: OutgoingChatAttachment) {
+        guard ownedDirectory(for: attachment) != nil, let path = attachment.thumbnailPath else { return }
+        let thumbnail = folder.appendingPathComponent(attachment.id + "-thumbnail.jpg")
+        guard path == thumbnail.path else { return }
+        try? FileManager.default.removeItem(at: thumbnail)
+    }
+
+    private func ownedDirectory(for attachment: OutgoingChatAttachment) -> URL? {
+        guard UUID(uuidString: attachment.id)?.uuidString.lowercased() == attachment.id else { return nil }
+        let directory = folder.appendingPathComponent(attachment.id, isDirectory: true)
+        let file = URL(fileURLWithPath: attachment.filePath)
+        guard file.deletingLastPathComponent().path == directory.path,
+              file.lastPathComponent == attachment.filename else { return nil }
+        return directory
     }
 
     /// Coordinates reading a URL through `NSFileCoordinator` so dataless iCloud Drive
@@ -223,10 +244,10 @@ actor AttachmentPreparer {
             // never materializes the full 48MP sensor bitmap in memory.
             let resized = try subsampledImage(from: source, maximumLongSide: maximumPhotoLongSide)
             dimensions = (UInt64(resized.width), UInt64(resized.height))
-            let hasVisibleAlpha = sourceMayHaveAlpha(source) && hasTranslucentPixels(resized)
-            if hasVisibleAlpha,
-               let png = encode(resized, type: .png),
-               UInt64(png.count) <= uploadLimit {
+            if hasTranslucentPixels(resized) {
+                guard let png = encode(resized, type: .png) else {
+                    throw AttachmentPreparationFailure.unreadable
+                }
                 filename = safeFilename(suggestedFilename, fallback: id + ".png", extension: "png")
                 mimetype = "image/png"
                 output = png
@@ -278,7 +299,7 @@ actor AttachmentPreparer {
         let fm = FileManager()
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let id = UUID().uuidString.lowercased()
-        let proposedExtension = ((suggestedFilename ?? "") as NSString).pathExtension
+        let proposedExtension = (cleanLeaf(suggestedFilename) as NSString).pathExtension
         let ext = proposedExtension.isEmpty ? (type?.preferredFilenameExtension ?? "") : proposedExtension
         let fallback = ext.isEmpty ? id : id + "." + ext
         let name = safeFilename(suggestedFilename, fallback: fallback, extension: ext)
@@ -325,43 +346,26 @@ actor AttachmentPreparer {
         return image
     }
 
-    private nonisolated static func sourceMayHaveAlpha(_ source: CGImageSource) -> Bool {
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        return (properties?[kCGImagePropertyHasAlpha] as? Bool) == true
-    }
-
-    /// Distinguishes genuinely transparent PNGs/WebPs from opaque screenshots
-    /// that carry an all-255 alpha channel.
+    /// Inspect every output pixel. Source metadata can omit alpha, and a
+    /// reduced sample can miss thin transparent lines. Copy replaces the
+    /// destination alpha instead of compositing onto an opaque background.
     private nonisolated static func hasTranslucentPixels(_ image: CGImage) -> Bool {
         switch image.alphaInfo {
-        case .none, .noneSkipFirst, .noneSkipLast:
-            return false
-        case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly:
-            break
-        @unknown default:
-            return false
+        case .none, .noneSkipFirst, .noneSkipLast: return false
+        default: break
         }
-        let width = image.width
-        let height = image.height
-        guard width > 0, height > 0 else { return false }
-        let scale = min(1.0, 256.0 / Double(max(width, height)))
-        let sampleW = max(1, Int((Double(width) * scale).rounded()))
-        let sampleH = max(1, Int((Double(height) * scale).rounded()))
-        var alphaBytes = [UInt8](repeating: 255, count: sampleW * sampleH)
-        let drawn = alphaBytes.withUnsafeMutableBytes { buffer -> Bool in
-            guard let base = buffer.baseAddress,
-                  let context = CGContext(data: base, width: sampleW, height: sampleH,
-                                          bitsPerComponent: 8, bytesPerRow: sampleW,
-                                          space: CGColorSpaceCreateDeviceGray(),
-                                          bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else {
-                return false
-            }
-            context.interpolationQuality = .none
-            context.draw(image, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
-            return true
+        let width = image.width, height = image.height
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue |
+                                          CGImageAlphaInfo.premultipliedFirst.rawValue),
+              let bytes = context.data else { return true }
+        context.setBlendMode(.copy)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return withExtendedLifetime(context) {
+            let pixels = UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: UInt32.self), count: width * height)
+            return pixels.contains { $0 >> 24 != 255 }
         }
-        guard drawn else { return true }
-        return alphaBytes.contains { $0 < 250 }
     }
 
     private nonisolated static func encodeBoundedJPEG(_ image: CGImage, uploadLimit: UInt64) throws -> Data {
@@ -419,12 +423,16 @@ actor AttachmentPreparer {
         return output as Data
     }
 
-    private nonisolated static func safeFilename(_ proposed: String?, fallback: String, extension ext: String) -> String {
-        let last = (proposed ?? "").split(separator: "/").last.map(String.init) ?? ""
+    private nonisolated static func cleanLeaf(_ proposed: String?) -> String {
+        let last = (proposed ?? "").split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
         let clean = last.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean != ".", clean != ".." else { return fallback }
-        let base = (clean as NSString).deletingPathExtension
-        guard !base.isEmpty, base != ".", base != ".." else { return fallback }
+        guard !clean.hasPrefix("."), clean.rangeOfCharacter(from: .controlCharacters) == nil else { return "" }
+        return clean
+    }
+
+    private nonisolated static func safeFilename(_ proposed: String?, fallback: String, extension ext: String) -> String {
+        let base = (cleanLeaf(proposed) as NSString).deletingPathExtension
+        guard !base.isEmpty else { return fallback }
         return ext.isEmpty ? base : base + "." + ext
     }
 }

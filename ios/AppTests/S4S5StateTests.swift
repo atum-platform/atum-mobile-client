@@ -312,6 +312,14 @@ final class S4S5StateTests: XCTestCase {
         let replacement = LiveConversationStore(info: info, localMediaDraft: draft)
         XCTAssertEqual(replacement.localMediaFiles, matched)
         XCTAssertEqual(draft.match(rows: [secondRow, firstRow]), matched)
+
+        var remote = secondRow
+        remote.item.isLocalEcho = false
+        XCTAssertEqual(draft.match(rows: [remote, firstRow]), matched, "join is still pending")
+        draft.didJoin(second)
+        XCTAssertEqual(draft.match(rows: [remote, firstRow]), [firstRow.id: URL(fileURLWithPath: first.filePath)])
+        draft.removePending(ids: [first.id])
+        XCTAssertTrue(draft.filesByDisplayID.isEmpty)
     }
 
     private func localEcho(id: String, attachment: OutgoingChatAttachment) -> ChatRow {
@@ -545,7 +553,9 @@ final class S4S5StateTests: XCTestCase {
 
     @MainActor
     func testImportImagesFallbackStagesPastedUIImagesAndRespectsScope() async throws {
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 18)).image { context in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 18), format: format).image { context in
             UIColor.systemTeal.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 24, height: 18))
         }
@@ -565,14 +575,18 @@ final class S4S5StateTests: XCTestCase {
 
     @MainActor
     func testImportItemProvidersDownsamplesRawPhotoExceedingUploadLimit() async throws {
-        let largeImage = UIGraphicsImageRenderer(size: CGSize(width: 1_200, height: 900)).pngData { context in
-            for y in stride(from: 0, to: 900, by: 20) {
-                UIColor(hue: CGFloat(y) / 900.0, saturation: 0.8, brightness: 0.9, alpha: 1).setFill()
-                context.fill(CGRect(x: 0, y: y, width: 1_200, height: 20))
-            }
+        // Make the source larger than the limit independently of display
+        // scale and PNG compression. ImageIO ignores bytes after IEND.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 200, height: 150), format: format).pngData { context in
+            UIColor.orange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 200, height: 150))
         }
-        // Tight upload limit smaller than the raw PNG but larger than the downsampled JPEG.
-        let tightLimit = UInt64(max(1, largeImage.count - 1))
+        let tightLimit: UInt64 = 64 * 1_024
+        let largeImage = png + Data(count: Int(tightLimit))
+        XCTAssertGreaterThan(UInt64(largeImage.count), tightLimit)
         let state = ChatMediaComposerState()
         state.setUploadLimit(tightLimit)
         let provider = NSItemProvider()
@@ -588,6 +602,19 @@ final class S4S5StateTests: XCTestCase {
         XCTAssertEqual(outgoing.mimetype, "image/jpeg")
         XCTAssertNil(state.refusal)
         state.discardAll()
+    }
+
+    @MainActor
+    func testFailedBatchRestorationNeverTruncatesTheNewDraft() {
+        let state = ChatMediaComposerState()
+        let batch = (0...MediaAttachmentPolicy.maximumItems).map { index in
+            OutgoingChatAttachment(id: String(index), kind: .file, filePath: "/tmp/fixture-\(index)",
+                                   filename: "fixture", mimetype: "text/plain", byteSize: 1)
+        }
+        state.restore(Array(batch.dropFirst()))
+        state.restore([batch[0], batch[0]])
+        XCTAssertEqual(state.items.compactMap(\.outgoing), batch)
+        XCTAssertEqual(state.refusal, .tooMany(limit: MediaAttachmentPolicy.maximumItems))
     }
 
     @MainActor

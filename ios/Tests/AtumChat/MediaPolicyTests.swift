@@ -454,6 +454,10 @@ final class MediaPolicyTests: XCTestCase {
             XCTAssertEqual(classify([.item, .data, .fileURL, .plainText, .image, type]),
                            .photo(typeIdentifier: type.identifier))
         }
+        let privateImage = MediaAttachmentIntakePolicy.uiKitImageIdentifier
+        XCTAssertEqual(MediaAttachmentIntakePolicy.classify(typeIdentifiers: [privateImage, UTType.data.identifier]),
+                       .photo(typeIdentifier: privateImage))
+        XCTAssertEqual(classify([.png, .gif]), .photo(typeIdentifier: UTType.gif.identifier))
         XCTAssertEqual(classify([.jpeg, .png]), .photo(typeIdentifier: UTType.jpeg.identifier))
         XCTAssertEqual(classify([.data, .image]), .photo(typeIdentifier: UTType.image.identifier))
         XCTAssertEqual(classify([.plainText, .image]), .textOnly)

@@ -99,23 +99,25 @@ final class ChatMediaComposerState {
             guard let id = reserve(.photo, name: "photo") else { return nil }
             return (id, image)
         }
-        guard !jobs.isEmpty else { return true }
+        Self.runImports(count: jobs.count) { index in
+            let (id, image) = jobs[index]
+            await self.importUIImage(image, id: id)
+        }
+        return true
+    }
+
+    // Keep NSItemProvider and UIKit values on their owning actor. Only the
+    // index and Sendable operation cross into the bounded child tasks.
+    static func runImports(count: Int, operation: @escaping @MainActor @Sendable (Int) async -> Void) {
+        guard count > 0 else { return }
         Task {
             await withTaskGroup(of: Void.self) { group in
-                var iterator = jobs.makeIterator()
-                for _ in 0..<min(3, jobs.count) {
-                    if let (id, image) = iterator.next() {
-                        group.addTask { @MainActor in await self.importUIImage(image, id: id) }
-                    }
-                }
-                while await group.next() != nil {
-                    if let (id, image) = iterator.next() {
-                        group.addTask { @MainActor in await self.importUIImage(image, id: id) }
-                    }
+                for index in 0..<count {
+                    if index >= 3 { await group.next() }
+                    group.addTask { await operation(index) }
                 }
             }
         }
-        return true
     }
 
     private func importUIImage(_ image: UIImage, id: String) async {
@@ -176,30 +178,10 @@ final class ChatMediaComposerState {
             )
             return (id, provider, identifier, hint, initial)
         }
-        if !jobs.isEmpty {
-            Task {
-                await withTaskGroup(of: Void.self) { group in
-                    var iterator = jobs.makeIterator()
-                    for _ in 0..<min(3, jobs.count) {
-                        if let job = iterator.next() {
-                            group.addTask { @MainActor in
-                                await self.importItemProvider(job.1, id: job.0, identifier: job.2,
-                                                              hint: job.3, initial: job.4,
-                                                              admitsFiles: admitsFiles)
-                            }
-                        }
-                    }
-                    while await group.next() != nil {
-                        if let job = iterator.next() {
-                            group.addTask { @MainActor in
-                                await self.importItemProvider(job.1, id: job.0, identifier: job.2,
-                                                              hint: job.3, initial: job.4,
-                                                              admitsFiles: admitsFiles)
-                            }
-                        }
-                    }
-                }
-            }
+        Self.runImports(count: jobs.count) { index in
+            let (id, provider, identifier, hint, initial) = jobs[index]
+            await self.importItemProvider(provider, id: id, identifier: identifier, hint: hint,
+                                          initial: initial, admitsFiles: admitsFiles)
         }
         return true
     }
@@ -277,8 +259,8 @@ final class ChatMediaComposerState {
 
     func restore(_ values: [OutgoingChatAttachment]) {
         guard !values.isEmpty else { return }
-        let existing = Set(items.map(\.id))
-        let restored = values.filter { !existing.contains($0.id) }.map { value in
+        var existing = Set(items.map(\.id) + items.compactMap { $0.outgoing?.id })
+        let restored = values.filter { existing.insert($0.id).inserted }.map { value in
             let hint: StagedChatAttachment.Hint = switch value.kind {
             case .image: .photo
             case .file: .file
@@ -288,7 +270,10 @@ final class ChatMediaComposerState {
                                         displayName: value.filename,
                                         state: .ready(value))
         }
-        items = Array((restored + items).prefix(MediaAttachmentPolicy.maximumItems))
+        // The user may have staged a new batch while the previous join was
+        // pending. Keep both drafts visible and enforce the limit on send.
+        items = restored + items
+        if items.count > MediaAttachmentPolicy.maximumItems { showTooMany() }
     }
 
     func discardAll() {
@@ -414,6 +399,17 @@ private enum ItemProviderAttachment: Sendable {
                                  uploadLimit: UInt64, admitsFiles: Bool = true) -> InitialItemProviderLoad {
         let name = provider.suggestedName
         let type = UTType(identifier)
+        if identifier == MediaAttachmentIntakePolicy.uiKitImageIdentifier {
+            return InitialItemProviderLoad { finish in
+                provider.loadItem(forTypeIdentifier: identifier, options: nil) { @Sendable item, error in
+                    finish(Result {
+                        guard error == nil, let image = item as? UIImage else { return nil }
+                        let (data, type) = try encodeUIImage(image)
+                        return .photo(data, name, type)
+                    })
+                }
+            }
+        }
         if type?.conforms(to: .fileURL) == true {
             return InitialItemProviderLoad { finish in
                 provider.loadItem(forTypeIdentifier: identifier, options: nil) { @Sendable item, error in

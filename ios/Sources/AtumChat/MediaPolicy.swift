@@ -444,22 +444,31 @@ public enum MediaAttachmentIntakePolicy {
             }
         }
         if carriesMedia { return .media }
-        // Private UIKit image representations (e.g. `com.apple.uikit.image`) do
-        // not conform to `UTType.image`, so `classify` returns `.unsupported`.
-        // When UIKit reports images and no item is clipboard text, take the media route.
+        // UIKit can report images even when no listed type declares an image.
         if hasImages, !itemTypes.contains(where: { classify(typeIdentifiers: $0) == .textOnly }) {
             return .media
         }
         return .text
     }
 
+    public static let uiKitImageIdentifier = "com.apple.uikit.image"
+
     public static func classify(typeIdentifiers: [String]) -> Classification {
         let types = typeIdentifiers.compactMap { UTType($0) }
         if types.contains(where: { $0.conforms(to: .directory) || $0.conforms(to: .package) || $0.conforms(to: .volume) }) {
             return .unsupported
         }
+        // Providers can advertise a still preview before the original GIF.
+        if let gif = types.first(where: { $0.conforms(to: .gif) }) {
+            return .photo(typeIdentifier: gif.identifier)
+        }
         if let image = types.first(where: { $0 != .image && isPhotoRepresentation($0) }) {
             return .photo(typeIdentifier: image.identifier)
+        }
+        // A mixed paste must not drop a UIKit-only photo just because
+        // another provider in the batch has a public image representation.
+        if typeIdentifiers.contains(uiKitImageIdentifier) {
+            return .photo(typeIdentifier: uiKitImageIdentifier)
         }
         if let file = types.first(where: isExplicitDocument) {
             return .file(typeIdentifier: file.identifier)

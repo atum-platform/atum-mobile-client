@@ -67,22 +67,48 @@ enum InitialChatTimelineState: Equatable { case waiting, cacheHit, cacheMiss, un
 @MainActor
 final class ConversationLocalMediaDraft {
     private var pending = [OutgoingChatAttachment]()
+    private var matched = [String: OutgoingChatAttachment]()
+    private var joining = Set<String>()
     private(set) var filesByDisplayID = [String: URL]()
 
-    func append(_ values: [OutgoingChatAttachment]) { pending.append(contentsOf: values) }
-    func removePending(ids: Set<String>) { pending.removeAll { ids.contains($0.id) } }
+    func append(_ values: [OutgoingChatAttachment]) {
+        pending.append(contentsOf: values)
+        joining.formUnion(values.map(\.id))
+    }
+
+    func didJoin(_ attachment: OutgoingChatAttachment) {
+        joining.remove(attachment.id)
+    }
+
+    func removePending(ids: Set<String>) {
+        joining.subtract(ids)
+        pending.removeAll { ids.contains($0.id) }
+        for (rowID, value) in matched where ids.contains(value.id) {
+            matched[rowID] = nil
+            filesByDisplayID[rowID] = nil
+        }
+    }
 
     func match(rows: [ChatRow]) -> [String: URL] {
-        for row in rows where row.item.isLocalEcho && row.item.media != nil && filesByDisplayID[row.id] == nil {
+        guard !rows.isEmpty, !pending.isEmpty || !matched.isEmpty else { return filesByDisplayID }
+        for row in rows where row.item.isLocalEcho && row.item.media != nil && matched[row.id] == nil {
             let candidates = pending.indices.filter { kindMatches(pending[$0], row: row) }
-            let exact = candidates.filter { factsMatch(pending[$0], row: row) }
-            let index: Int? = !exact.isEmpty ? exact[0] : (candidates.count == 1 ? candidates[0] : nil)
-            guard let index else { continue }
-            filesByDisplayID[row.id] = URL(fileURLWithPath: pending.remove(at: index).filePath)
+            let exact = candidates.first { factsMatch(pending[$0], row: row) }
+            let hasFacts = row.item.media.map {
+                $0.filename?.isEmpty == false || $0.mimetype?.isEmpty == false || $0.byteSize != nil
+            } ?? false
+            guard let index = exact ?? (!hasFacts && candidates.count == 1 ? candidates.first : nil) else { continue }
+            let value = pending.remove(at: index)
+            matched[row.id] = value
+            filesByDisplayID[row.id] = URL(fileURLWithPath: value.filePath)
         }
-        if !rows.isEmpty {
-            let live = Set(rows.lazy.map(\.id))
-            filesByDisplayID = filesByDisplayID.filter { live.contains($0.key) }
+        // A stable display ID can outlive its local echo. Switch to the SDK
+        // once the remote event arrives, never while join can still fail.
+        let settled = Set(rows.lazy.filter { !$0.item.isLocalEcho && $0.item.media != nil }.map(\.id))
+        for (rowID, value) in matched where settled.contains(rowID) && !joining.contains(value.id) {
+            matched[rowID] = nil
+            filesByDisplayID[rowID] = nil
+            Task { await AttachmentPreparer.shared.retireEcho(value) }
         }
         return filesByDisplayID
     }
@@ -557,6 +583,10 @@ final class LiveConversationStore: ConversationStore {
     func send(memoryGate: NativeDispatchGate?) {
         guard (memoryGate ?? allowsOrdinarySend)?() != false, memoryGate == nil || isAttached else { return }
         if editTarget == nil, !mediaComposer.items.isEmpty {
+            guard mediaComposer.items.count <= MediaAttachmentPolicy.maximumItems else {
+                mediaComposer.showTooMany()
+                return
+            }
             let cap = attachmentCapability?() ?? .resolve(kind: kind, isConversation: false, appTransport: nil)
             if let refusal = mediaComposer.sendRefusal(for: cap) { mediaComposer.showSendRefusal(refusal); return }
             if let attachments = mediaComposer.takeReadyAttachments(), let payload = draftState.takeMediaCaption() {
@@ -723,7 +753,11 @@ final class LiveConversationStore: ConversationStore {
             restoreDraft(MobileComposerDraftPolicy.draftAfterRefusedSend(currentDraft: draftValue, sentBody: item.text, sameRoomOpen: true).draft)
         }
         if replyTargetValue == nil, editTarget == nil, let reply = item.replyToEventID { draftState.setReplyTarget(reply); syncDraftMirrors() }
-        if !item.attachments.isEmpty { localMediaDraft.removePending(ids: Set(item.attachments.map(\.id))); mediaComposer.restore(item.attachments) }
+        if !item.attachments.isEmpty {
+            localMediaDraft.removePending(ids: Set(item.attachments.map(\.id)))
+            localMediaFiles = localMediaDraft.filesByDisplayID
+            mediaComposer.restore(item.attachments)
+        }
     }
 
     func retryHeldDispatch() {
@@ -1360,7 +1394,6 @@ final class LiveConversationStore: ConversationStore {
 
     private func enqueueAttachments(_ attachments: [OutgoingChatAttachment], caption: String?,
                                     replyToEventID: String?, memoryGate: NativeDispatchGate?) {
-        localMediaDraft.append(attachments)
         let tokens = attachments.map { _ in beginSendHandoff() }
         let previous = sendTail, roomID = roomID, roomKind = info.context.kind.rawValue
         sendTail = Task { @MainActor [self] in
@@ -1374,12 +1407,23 @@ final class LiveConversationStore: ConversationStore {
                                        replyToEventID: index == 0 ? replyToEventID : nil, outcome: "media_consent_held")
                     return
                 }
+                // The catalog may have reclassified this room during the
+                // consent check or while the previous attachment was joining.
+                let cap = attachmentCapability?() ?? .resolve(kind: kind, isConversation: false, appTransport: nil)
+                if let refusal = cap.sendRefusal(for: [attachment]) {
+                    restoreAttachments(Array(attachments[index...]), caption: index == 0 ? caption : nil,
+                                       replyToEventID: index == 0 ? replyToEventID : nil, outcome: "media_refused")
+                    if !isClosed { mediaComposer.showSendRefusal(refusal) }
+                    return
+                }
                 do {
                     guard (memoryGate ?? allowsOrdinarySend)?() != false,
                           let controller = controller ?? closingController else { throw CancellationError() }
+                    localMediaDraft.append([attachment])
                     sendHandoff.dispatch(tokens[index], rows: snapshot.rows)
                     try await controller.send(attachment: attachment, caption: index == 0 ? caption : nil,
                                               replyToEventID: index == 0 ? replyToEventID : nil)
+                    localMediaDraft.didJoin(attachment)
                     submitted += 1; awaitSendEcho(tokens[index])
                 } catch {
                     restoreAttachments(Array(attachments[index...]), caption: index == 0 ? caption : nil,

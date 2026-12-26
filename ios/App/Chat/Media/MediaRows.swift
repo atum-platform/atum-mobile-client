@@ -19,7 +19,7 @@ struct MediaImageContent: View {
     @State private var phase = MediaImagePhase.loading
     @State private var retryGeneration = 0
     @State private var activeLoadID: LoadID?
-    @State private var retainedImage: (rowID: String, image: UIImage)?
+    @State private var retainedImage: (rowID: String, scope: AtumAvatarArtMemo.Scope, image: UIImage)?
 
     private var theme: ChatTheme? { chat.theme }
     private var access: ChatMediaAccess { chat.mediaAccess }
@@ -70,7 +70,8 @@ struct MediaImageContent: View {
     private var shownImage: UIImage? {
         if let warm = warmImage { return warm }
         if case let .loaded(media) = presentationPhase, let image = media.image { return image }
-        if let retained = retainedImage, retained.rowID == row.id { return retained.image }
+        if let retained = retainedImage, retained.rowID == row.id,
+           retained.scope == AtumAvatarArtMemo.shared.scope { return retained.image }
         return nil
     }
 
@@ -105,24 +106,16 @@ struct MediaImageContent: View {
         .clipShape(shape)
         .contentShape(shape)
         .onTapGesture { tapped() }
-        .onChange(of: loadID) { old, new in
-            if old.rowID != new.rowID {
-                retainedImage = nil
-                activeLoadID = nil
-                phase = .loading
-            }
-        }
         .task(id: loadID) {
             let identity = loadID
-            let sameRow = activeLoadID?.rowID == identity.rowID
-            activeLoadID = identity
-            if !sameRow {
+            if activeLoadID?.rowID != identity.rowID || activeLoadID?.scope != identity.scope {
                 retainedImage = nil
-                phase = .loading
             }
+            phase = .loading
+            activeLoadID = identity
             await load(identity)
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: image != nil)
+        .animation(reduceMotion || image == nil ? nil : .easeInOut(duration: 0.15), value: image != nil)
         .accessibilityElement()
         .accessibilityLabel(accessibilityLabel)
         .accessibilityHint(showsFailure ? "" : copy(.mediaOpenPhotoHint))
@@ -166,7 +159,7 @@ struct MediaImageContent: View {
             }.value
             guard isCurrent(identity) else { return }
             if let (data, image) = decoded {
-                if let image { retainedImage = (identity.rowID, image) }
+                if let image { retainedImage = (identity.rowID, identity.scope, image) }
                 phase = .loaded(DecodedMedia(data: data, image: image))
                 return
             }
@@ -187,7 +180,7 @@ struct MediaImageContent: View {
         }.value
         guard isCurrent(identity) else { return }
         if let image {
-            retainedImage = (identity.rowID, image)
+            retainedImage = (identity.rowID, identity.scope, image)
             remember(image, identity: identity)
         }
         phase = .loaded(DecodedMedia(data: data, image: image))

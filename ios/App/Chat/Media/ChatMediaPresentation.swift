@@ -24,10 +24,12 @@ struct ChatMediaAccess: Sendable {
                    let data = await model.mediaContent(sourceHandle: thumb) {
                     return data
                 }
+                guard !Task.isCancelled else { return nil }
                 if let data = await model.mediaThumbnail(sourceHandle: media.sourceHandle,
                                                          pixelWidth: width, pixelHeight: height) {
                     return data
                 }
+                guard !Task.isCancelled, media.thumbnailSourceHandle != media.sourceHandle else { return nil }
                 return await model.mediaContent(sourceHandle: media.sourceHandle)
             },
             content: { media in await model()?.mediaContent(sourceHandle: media.sourceHandle) },
@@ -217,36 +219,25 @@ struct ChatMediaPickers: ViewModifier {
             return (id, item, name)
         }
         guard !jobs.isEmpty else { return }
-        Task { [mediaComposer] in
-            await withTaskGroup(of: Void.self) { group in
-                var iterator = jobs.makeIterator()
-                for _ in 0..<min(3, jobs.count) {
-                    if let (id, item, name) = iterator.next() {
-                        group.addTask { await Self.loadPickedPhoto(id: id, item: item, reservedName: name, into: mediaComposer) }
-                    }
-                }
-                while await group.next() != nil {
-                    if let (id, item, name) = iterator.next() {
-                        group.addTask { await Self.loadPickedPhoto(id: id, item: item, reservedName: name, into: mediaComposer) }
-                    }
-                }
-            }
+        ChatMediaComposerState.runImports(count: jobs.count) { [mediaComposer] index in
+            let (id, item, name) = jobs[index]
+            await Self.loadPickedPhoto(id: id, item: item, reservedName: name, into: mediaComposer)
         }
         presenter.requestComposerFocus()
     }
 
     private static func loadPickedPhoto(id: String, item: PhotosPickerItem, reservedName: String,
                                         into mediaComposer: ChatMediaComposerState) async {
-        guard await MainActor.run(body: { mediaComposer.items.contains(where: { $0.id == id }) }) else { return }
+        guard mediaComposer.items.contains(where: { $0.id == id }) else { return }
         if let picked = try? await item.loadTransferable(type: PickedPhotoFile.self) {
             defer { try? FileManager.default.removeItem(at: picked.url) }
-            guard await MainActor.run(body: { mediaComposer.items.contains(where: { $0.id == id }) }) else { return }
+            guard mediaComposer.items.contains(where: { $0.id == id }) else { return }
             await mediaComposer.finishPhoto(id: id, url: picked.url, filename: picked.filename,
                                             type: picked.type ?? item.supportedContentTypes.first)
             return
         }
         let data = (try? await item.loadTransferable(type: Data.self)) ?? Data()
-        guard await MainActor.run(body: { mediaComposer.items.contains(where: { $0.id == id }) }) else { return }
+        guard mediaComposer.items.contains(where: { $0.id == id }) else { return }
         // PHAsset local identifiers look like "<UUID>/L0/001" — never pass them as filenames.
         let cleanName = reservedName.contains("/") ? nil : reservedName
         await mediaComposer.finishPhoto(id: id, data: data, filename: cleanName, type: item.supportedContentTypes.first)
@@ -274,26 +265,11 @@ struct ChatMediaPickers: ViewModifier {
                 return (id, url, url.startAccessingSecurityScopedResource())
             }
             guard !jobs.isEmpty else { return }
-            Task { [mediaComposer] in
-                await withTaskGroup(of: Void.self) { group in
-                    var iterator = jobs.makeIterator()
-                    for _ in 0..<min(3, jobs.count) {
-                        if let (id, url, secured) = iterator.next() {
-                            group.addTask {
-                                defer { if secured { url.stopAccessingSecurityScopedResource() } }
-                                await mediaComposer.finishFile(id: id, url: url)
-                            }
-                        }
-                    }
-                    while await group.next() != nil {
-                        if let (id, url, secured) = iterator.next() {
-                            group.addTask {
-                                defer { if secured { url.stopAccessingSecurityScopedResource() } }
-                                await mediaComposer.finishFile(id: id, url: url)
-                            }
-                        }
-                    }
-                }
+            ChatMediaComposerState.runImports(count: jobs.count) { [mediaComposer] index in
+                let (id, url, secured) = jobs[index]
+                defer { if secured { url.stopAccessingSecurityScopedResource() } }
+                guard mediaComposer.items.contains(where: { $0.id == id }) else { return }
+                await mediaComposer.finishFile(id: id, url: url)
             }
             presenter.requestComposerFocus()
         }
@@ -550,10 +526,16 @@ final class ComposerTextView: UITextView {
     override func paste(_ sender: Any?) {
         // A user paste: reading the providers here raises no banner.
         if pasteRoute(for: .general) == .media {
-            if pasteHandler.claim(UIPasteboard.general.itemProviders) { return }
-            if UIPasteboard.general.hasImages,
-               let images = UIPasteboard.general.images, !images.isEmpty,
-               pasteHandler.claimImages(images) { return }
+            let board = UIPasteboard.general
+            let providers = board.itemProviders
+            // UIKit may expose an opaque object instead of image bytes. For
+            // an all-private board ask UIKit for the images directly.
+            if board.hasImages, providers.allSatisfy({
+                MediaAttachmentIntakePolicy.classify(typeIdentifiers: $0.registeredTypeIdentifiers)
+                    == .photo(typeIdentifier: MediaAttachmentIntakePolicy.uiKitImageIdentifier)
+            }), let images = board.images, pasteHandler.claimImages(images) { return }
+            if pasteHandler.claim(providers) { return }
+            if board.hasImages, let images = board.images, pasteHandler.claimImages(images) { return }
         }
         super.paste(sender)
     }

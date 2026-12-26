@@ -230,11 +230,11 @@ struct MediaViewer: View {
         }
 
         if let mediaFile = await access.file(request.media), !Task.isCancelled {
-            shareFile = mediaFile
             let url = mediaFile.url
             if let data = await Task.detached(priority: .userInitiated, operation: {
                 try? Data(contentsOf: url, options: [.mappedIfSafe])
             }).value, !Task.isCancelled {
+                shareFile = mediaFile
                 imageData = data
                 failed = false
                 return
