@@ -153,17 +153,16 @@ import XCTest
 
     private func transport(registry: @escaping @MainActor @Sendable () throws -> AccountConnections?) -> ModelBootstrapTransport {
         ModelBootstrapTransport(
-            readOffer: { _ in .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil },
-                                              accountConnections: { try registry() })
-            },
-            fetchBootstrap: nil
+            fetchBootstrap: { _, _, _, _, _ in
+                let connections = try registry()
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [],
+                    account: PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil, accountConnections: connections),
+                    planMachines: [.codex: [], .claude: [], .antigravity: []],
+                    planMachineStates: [.codex: .ready, .claude: .ready, .antigravity: .ready],
+                    snapshotRevision: 1
+                ))
+            }
         )
     }
 
@@ -228,20 +227,26 @@ import XCTest
                                             now: { now }, retryPolicy: .disabled)
         var failClaudeMachines = false
         let customTransport = ModelBootstrapTransport(
-            readOffer: { _ in .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { plan, _ in
-                if plan == .claude && failClaudeMachines { throw TransientNetworkError() }
-                return []
-            },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil },
-                                              accountConnections: { self.registry() })
-            },
-            fetchBootstrap: nil
+            fetchBootstrap: { _, _, _, _, _ in
+                if failClaudeMachines {
+                    return .batch(ModelBootstrapBatchResponse(
+                        agents: [],
+                        account: PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil,
+                                                          accountConnections: self.registry()),
+                        planMachines: [.codex: [], .antigravity: []],
+                        planMachineStates: [.codex: .ready, .claude: .failed, .antigravity: .ready],
+                        snapshotRevision: 2
+                    ))
+                }
+                return .batch(ModelBootstrapBatchResponse(
+                    agents: [],
+                    account: PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil,
+                                                      accountConnections: self.registry()),
+                    planMachines: [.codex: [], .claude: [], .antigravity: []],
+                    planMachineStates: [.codex: .ready, .claude: .ready, .antigravity: .ready],
+                    snapshotRevision: 1
+                ))
+            }
         )
         store.bind(accountID: "@alice:atum.test", transport: customTransport,
                    allowsWorkReads: { true }, isCurrent: { true })
@@ -278,16 +283,6 @@ import XCTest
         var suspendContinuation: CheckedContinuation<ModelBootstrapFetchOutcome, Never>?
         var startedConsolidated = false
         let batchTransport = ModelBootstrapTransport(
-            readOffer: { _ in .failed },
-            readDestination: { _ in .failed },
-            readWorkSelection: { _, _ in throw TransientNetworkError() },
-            readWorkEligibility: { _, _ in throw TransientNetworkError() },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil },
-                                              accountConnections: { self.registry() })
-            },
             fetchBootstrap: { principals, includeAccount, _, _, _ in
                 if !principals.isEmpty && includeAccount {
                     startedConsolidated = true

@@ -1011,33 +1011,82 @@ struct ScriptedChatHost: View {
 
         func bind(accountID: String, allowsWorkReads: Bool) {
             let transport = ModelBootstrapTransport(
-                readOffer: { [weak self] _ in
-                    await ScriptedChatHost.slowOfferRead()
-                    guard let self else { return .unavailable }
-                    return .value(self.models)
-                },
-                readDestination: { [weak self] _ in
-                    guard let self else { return .unavailable }
-                    return ScriptedChatHost.pickerReads.contains("destination-failed")
-                        ? .failed : .value(self.destinations)
-                },
-                readWorkSelection: { [weak self] _, isCurrent in
-                    await ScriptedChatHost.slowWorkRead()
+                fetchBootstrap: { [weak self] principals, includeAccount, _, _, isCurrent in
+                    async let offerDelay: Void = ScriptedChatHost.slowOfferRead()
+                    async let workDelay: Void = ScriptedChatHost.slowWorkRead()
+                    _ = await (offerDelay, workDelay)
                     guard isCurrent(), let self else { throw ScriptedReadFailure() }
-                    return ScriptedChatHost.workDemo == nil
-                        ? .init(revision: self.models.revision, selection: nil)
-                        : ScriptedChatHost.scriptedWork
-                },
-                readWorkEligibility: { _, isCurrent in
-                    guard isCurrent(), ScriptedChatHost.workDemo != nil,
-                          !ScriptedChatHost.pickerReads.contains("work-failed") else {
-                        throw ScriptedReadFailure()
+                    let account: PhoneSubscriptionAccount?
+                    let planMachines: [AccountPlan: [WorkPlanMachine]]
+                    let planMachineStates: [AccountPlan: PhoneModelPickerReadState]
+                    if includeAccount {
+                        if let demo = ScriptedChatHost.subscriptionDemo {
+                            let base = ScriptedChatHost.subscriptionAccount(demo)
+                            let chatGPTFailed = ScriptedChatHost.pickerReads.contains("chatgpt-failed")
+                            account = PhoneSubscriptionAccount(
+                                chatGPT: chatGPTFailed ? nil : base.chatGPT,
+                                openCodeGo: base.openCodeGo,
+                                accountConnections: base.accountConnections,
+                                chatGPTState: chatGPTFailed ? .failed : nil
+                            )
+                        } else {
+                            account = PhoneSubscriptionAccount(chatGPT: nil, openCodeGo: nil, accountConnections: nil)
+                        }
+                        var machines: [AccountPlan: [WorkPlanMachine]] = [:]
+                        var states: [AccountPlan: PhoneModelPickerReadState] = [:]
+                        for plan in AccountPlan.allCases {
+                            machines[plan] = ScriptedChatHost.scriptedWorkMachines(plan)
+                            states[plan] = .ready
+                        }
+                        planMachines = machines
+                        planMachineStates = states
+                    } else {
+                        account = nil
+                        planMachines = [:]
+                        planMachineStates = [:]
                     }
-                    return ScriptedChatHost.scriptedWorkEligibility
-                },
-                readWorkMachines: { plan, isCurrent in
-                    guard isCurrent() else { throw ScriptedReadFailure() }
-                    return ScriptedChatHost.scriptedWorkMachines(plan)
+                    let revision = max(self.models.revision, self.destinations.revision)
+                    let records: [AgentModelBootstrapRecord] = principals.map { principal in
+                        let destination: PhoneModelPickerReadResult<ManagedModelDestinationSnapshot> =
+                            ScriptedChatHost.pickerReads.contains("destination-failed")
+                                ? .failed : .value(self.destinations)
+                        let workSelection: WorkModelSelectionSnapshot = ScriptedChatHost.workDemo == nil
+                            ? .init(revision: self.models.revision, selection: nil)
+                            : ScriptedChatHost.scriptedWork
+                        let workEligible = ScriptedChatHost.workDemo != nil
+                            && !ScriptedChatHost.pickerReads.contains("work-failed")
+                        let eligibility: WorkPlanEligibilitySnapshot? = workEligible
+                            ? ScriptedChatHost.scriptedWorkEligibility : nil
+                        let eligibilityState: PhoneModelPickerReadState = workEligible ? .ready : .failed
+                        var recordMachines: [AccountPlan: [WorkPlanMachine]] = [:]
+                        var recordStates: [AccountPlan: PhoneModelPickerReadState] = [:]
+                        if let eligibility {
+                            for row in eligibility.plans where row.status == .selectable {
+                                guard let plan = AccountPlan(rawValue: row.plan) else { continue }
+                                recordMachines[plan] = ScriptedChatHost.scriptedWorkMachines(plan)
+                                recordStates[plan] = .ready
+                            }
+                        }
+                        return AgentModelBootstrapRecord(
+                            agentPrincipal: principal,
+                            offer: .value(self.models),
+                            destination: destination,
+                            workSelection: workSelection,
+                            workSelectionState: .ready,
+                            planEligibility: eligibility,
+                            planEligibilityState: eligibilityState,
+                            planMachines: recordMachines,
+                            planMachineStates: recordStates,
+                            revision: revision
+                        )
+                    }
+                    return .batch(ModelBootstrapBatchResponse(
+                        agents: records,
+                        account: account,
+                        planMachines: planMachines,
+                        planMachineStates: planMachineStates,
+                        snapshotRevision: revision
+                    ))
                 },
                 writeWorkSelection: { [weak self] _, selection, revision, isCurrent in
                     guard isCurrent(), ScriptedChatHost.workDemo != nil else { throw ScriptedReadFailure() }
@@ -1054,20 +1103,6 @@ struct ScriptedChatHost: View {
                         self.store.recordWorkSelection(ScriptedChatHost.scriptedWork, for: self.models.agentPrincipal)
                     }
                     return .saved(ScriptedChatHost.scriptedWork)
-                },
-                readAccount: {
-                    if let demo = ScriptedChatHost.subscriptionDemo {
-                        let account = ScriptedChatHost.subscriptionAccount(demo)
-                        return PhoneSubscriptionAccountReads(
-                            chatGPT: {
-                                if ScriptedChatHost.pickerReads.contains("chatgpt-failed") { throw ScriptedReadFailure() }
-                                return account.chatGPT
-                            },
-                            openCodeGo: { account.openCodeGo },
-                            accountConnections: { account.accountConnections }
-                        )
-                    }
-                    return PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
                 }
             )
             store.bind(accountID: accountID, transport: transport, allowsWorkReads: { allowsWorkReads }, isCurrent: { true })

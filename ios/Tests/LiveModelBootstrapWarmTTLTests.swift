@@ -27,15 +27,6 @@ final class LiveModelBootstrapWarmTTLTests: XCTestCase {
             retryPolicy: .disabled
         )
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .unavailable },
-            readDestination: { _ in .unavailable },
-            readWorkSelection: { _, _ in WorkModelSelectionSnapshot(revision: 1, selection: nil) },
-            readWorkEligibility: { _, _ in WorkPlanEligibilitySnapshot(plans: []) },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            },
             fetchBootstrap: { _, _, revision, _, _ in
                 fetchCalls += 1
                 if fetchCalls == 5 { XCTAssertNil(revision) }
@@ -113,15 +104,6 @@ final class LiveModelBootstrapWarmTTLTests: XCTestCase {
             retryPolicy: .disabled
         )
         let transport = ModelBootstrapTransport(
-            readOffer: { _ in .unavailable },
-            readDestination: { _ in .unavailable },
-            readWorkSelection: { _, _ in WorkModelSelectionSnapshot(revision: 1, selection: nil) },
-            readWorkEligibility: { _, _ in WorkPlanEligibilitySnapshot(plans: []) },
-            readWorkMachines: { _, _ in [] },
-            writeWorkSelection: { _, _, _, _ in .conflict },
-            readAccount: {
-                PhoneSubscriptionAccountReads(chatGPT: { nil }, openCodeGo: { nil }, accountConnections: { nil })
-            },
             fetchBootstrap: { [weak store] _, _, _, _, _ in
                 fetchCalls += 1
                 if fetchCalls == 1 { store?.cancelAccountWarm() }
