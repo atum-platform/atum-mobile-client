@@ -3908,7 +3908,7 @@
 			repositoryURL = "https://github.com/atum-platform/atum-matrix-rust-components-swift.git";
 			requirement = {
 				kind = revision;
-				revision = 0885b34b7964f7899cfc3ee2dd32d76c30eedc06;
+				revision = a315f858275b9889e1f02caf2276921fbeddd601;
 			};
 		};
 		ACABA9F6041B895BCF2F1221 /* XCRemoteSwiftPackageReference "textual" */ = {

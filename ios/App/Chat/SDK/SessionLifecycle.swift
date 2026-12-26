@@ -261,7 +261,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
 
     /// Discovers rooms that currently have unsent requests in storage so
     /// consent-scoped wakes only enable queues with pending work and leave
-    /// idle rooms cold. (`MatrixRustSDK 26.12.17-atum.1` enters the Tokio
+    /// idle rooms cold. (`MatrixRustSDK 26.12.17-atum.2` enters the Tokio
     /// runtime inside `Room::enable_send_queue`, superseding the earlier
     /// `ATUM-MOBILE-IOS-4` panic workaround while preserving the `f2dbba4a`
     /// consent-fence invariant.)

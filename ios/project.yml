@@ -9,7 +9,7 @@ packages:
     path: .
   MatrixRustSDK:
     url: https://github.com/atum-platform/atum-matrix-rust-components-swift.git
-    revision: 0885b34b7964f7899cfc3ee2dd32d76c30eedc06
+    revision: a315f858275b9889e1f02caf2276921fbeddd601
   Textual:
     url: https://github.com/gonzalezreal/textual.git
     revision: 01b51875a5406eefc95f52a058cb059e7bc94dc4
