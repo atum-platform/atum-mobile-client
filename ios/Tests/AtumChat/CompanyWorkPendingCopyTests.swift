@@ -5,7 +5,7 @@ import XCTest
 /// the 14 Dec 2026 lock (`copy-space-work-split-phase2-v1-20261214.md`) in all five locales,
 /// NFC-normalized, positional `%N$@` / `%N$lld` only, and byte for byte the lock.
 final class CompanyWorkPendingCopyTests: XCTestCase {
-    private let keyCount = 148
+    private let keyCount = 143
 
     func testEveryKeyHasAllFiveLocalesNonEmptyAndNFC() {
         XCTAssertEqual(CompanyWorkPendingCopy.Key.allCases.count, keyCount)

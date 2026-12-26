@@ -82,14 +82,13 @@ final class AtumCopyTableTests: XCTestCase {
     func testWave2AppCopyJSONTablesLoadCompleteAndValidFromAtumChatBundle() {
         let fullFiveLocales = Set(["en", "vi", "ja", "zh", "zh-Hant"])
         let expectedCounts: [(name: String, keys: Int, strings: Int, allFiveLocales: Bool)] = [
-            ("CapturePendingCopy", 83, 415, true),
+            ("CapturePendingCopy", 74, 370, true),
             ("CaptureOverlayExtraCopy", 81, 405, true),
-            ("TeamSpaceWave3PendingCopy", 76, 380, true),
-            ("TeamSpaceWave1PendingCopy", 61, 305, true),
-            ("TeamSpacePendingCopy", 54, 231, false),
-            ("ConversationPendingCopy", 30, 150, true),
+            ("TeamSpaceWave1PendingCopy", 55, 275, true),
+            ("TeamSpacePendingCopy", 27, 96, false),
+            ("ConversationPendingCopy", 2, 10, true),
             ("TeamSpaceThreadsPendingCopy", 25, 125, true),
-            ("CompanyPendingCopy", 20, 100, true),
+            ("CompanyPendingCopy", 1, 5, true),
             ("TeamSpaceWave1Round2Copy", 14, 70, true),
         ]
 
@@ -113,11 +112,11 @@ final class AtumCopyTableTests: XCTestCase {
                 }
             }
         }
-        XCTAssertEqual(totalKeys, 444)
-        XCTAssertEqual(totalStrings, 2181)
+        XCTAssertEqual(totalKeys, 279)
+        XCTAssertEqual(totalStrings, 1356)
 
         // Locale-first tables used by ConversationPendingCopy and CompanyPendingCopy.
-        for (name, expectedKeys) in [("ConversationPendingCopy", 30), ("CompanyPendingCopy", 20)] {
+        for (name, expectedKeys) in [("ConversationPendingCopy", 2), ("CompanyPendingCopy", 1)] {
             let byLocale: [String: [String: String]] = AtumCopyTable.load(
                 named: name, bundle: AtumCopyTable.resourceBundle
             ).byLocale()
@@ -132,7 +131,7 @@ final class AtumCopyTableTests: XCTestCase {
         XCTAssertTrue(r2.entries.keys.allSatisfy { $0.hasPrefix("ios.team-space-w1r2.copy.") })
         XCTAssertEqual(r2.text("ios.team-space-w1r2.copy.settingUp", locale: "vi"), "Đang thiết lập…")
         let capture = AtumCopyTable.load(named: "CapturePendingCopy", bundle: AtumCopyTable.resourceBundle)
-        XCTAssertEqual(capture.text("overlay.limit", locale: "en"), "Recording · max 30:00")
+        XCTAssertEqual(capture.text("la.recording", locale: "en"), "Recording")
         let extra = AtumCopyTable.load(named: "CaptureOverlayExtraCopy", bundle: AtumCopyTable.resourceBundle)
         XCTAssertEqual(extra.text("overlay.sendingTo", locale: "vi"), "Đang gửi tới {agent}…")
     }
@@ -140,18 +139,15 @@ final class AtumCopyTableTests: XCTestCase {
     func testWave3CopyJSONTablesLoadCompleteAndValidFromAtumChatBundle() {
         let fullFiveLocales = Set(["en", "vi", "ja", "zh", "zh-Hant"])
         let expectedCounts: [(name: String, keys: Int, strings: Int, locales: Set<String>)] = [
-            ("AppManagePendingCopy", 58, 116, Set(["en", "vi"])),
-            ("PhoneModelPickerPendingCopy", 17, 85, fullFiveLocales),
-            ("ChatNotificationPendingCopy", 10, 50, fullFiveLocales),
+            ("AppManagePendingCopy", 5, 10, Set(["en", "vi"])),
+            ("PhoneModelPickerPendingCopy", 12, 60, fullFiveLocales),
             ("CompanyOwnerDmOnboardingCopy", 9, 45, fullFiveLocales),
-            ("CompanyPendingCopyExtras", 9, 45, fullFiveLocales),
-            ("ConversationPendingCopyExtras", 3, 15, fullFiveLocales),
-            ("AppleSourcesPurposeStrings", 3, 15, fullFiveLocales),
+            ("CompanyPendingCopyExtras", 6, 30, fullFiveLocales),
+            ("ConversationPendingCopyExtras", 2, 10, fullFiveLocales),
             ("MediaDropPendingCopy", 2, 10, fullFiveLocales),
             ("AppChatMediaPendingCopy", 2, 10, fullFiveLocales),
             ("AgentScreenPhonePendingCopy", 3, 15, fullFiveLocales),
             ("MessageFoldPendingCopy", 2, 10, fullFiveLocales),
-            ("GroupThreadsPendingCopy", 1, 5, fullFiveLocales),
             ("DrivePendingCopy", 1, 5, fullFiveLocales),
             ("VoiceTranscriptPendingCopy", 1, 5, fullFiveLocales),
         ]
@@ -167,9 +163,9 @@ final class AtumCopyTableTests: XCTestCase {
                 }
             }
         }
-        // Verify AppManagePendingCopy combines 58 JSON keys + 10 Swift-kept reviewed rows = all 68 keys.
+        // Verify AppManagePendingCopy holds only the 5 unpinned Slice 5 keys (the other 63 are pinned).
         for locale in AppManagePendingCopy.locales {
-            XCTAssertEqual(AppManagePendingCopy.tables[locale]?.count, AppManagePendingCopy.Key.allCases.count, locale)
+            XCTAssertEqual(AppManagePendingCopy.tables[locale]?.count, 5, locale)
         }
     }
 

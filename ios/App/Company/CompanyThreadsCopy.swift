@@ -40,6 +40,7 @@ struct CompanyThreadsCopy {
     var noThreads: String { text(Self.thread + "noThreads") }
     var noFilteredThreads: String { text(Self.thread + "noFilteredThreads") }
     var threadUnavailable: String { text(Self.thread + "threadUnavailable") }
+    var threadOptions: String { text(Self.thread + "threadOptions") }
     var reply: String { text(Self.thread + "reply") }
     var unread: String { text(Self.thread + "unread") }
     func panelFilter(_ filter: CompanyThreadFilter) -> String {

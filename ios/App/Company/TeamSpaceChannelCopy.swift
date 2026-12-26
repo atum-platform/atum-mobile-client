@@ -5,7 +5,7 @@ import Foundation
 // leave, archive and restore. Every key is the desktop's own
 // (`apps/desktop/shared/matrix-team-space-copy.ts`), read from the design
 // export first and, until it carries the key, from the generated pending
-// tables (`TeamSpaceWave1PendingCopy`, `TeamSpaceWave3PendingCopy`).
+// table (`TeamSpaceWave1PendingCopy`).
 
 extension TeamSpaceCopy {
     private static let w1 = "shared.matrix-team-space-copy.copy."

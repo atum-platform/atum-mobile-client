@@ -11,7 +11,7 @@ final class WorkPendingCopyTests: XCTestCase {
     ]
 
     func testExactKeyCountAndFiveLocalesComplete() {
-        XCTAssertEqual(WorkPendingCopy.Key.allCases.count, 174)
+        XCTAssertEqual(WorkPendingCopy.Key.allCases.count, 162)
         XCTAssertEqual(WorkPendingCopy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
 
         var totalStrings = 0
@@ -24,7 +24,7 @@ final class WorkPendingCopyTests: XCTestCase {
 
         for locale in WorkPendingCopy.locales {
             let table = WorkPendingCopy.tables[locale] ?? [:]
-            XCTAssertEqual(table.count, 174, "Locale \(locale) must define all 174 keys")
+            XCTAssertEqual(table.count, 162, "Locale \(locale) must define all 162 keys")
             for key in WorkPendingCopy.Key.allCases {
                 let value = table[key] ?? ""
                 XCTAssertFalse(value.isEmpty, "\(locale).\(key.rawValue) is empty")
@@ -60,7 +60,7 @@ final class WorkPendingCopyTests: XCTestCase {
                 totalStrings += 1
             }
         }
-        XCTAssertEqual(totalStrings, 870)
+        XCTAssertEqual(totalStrings, 810)
     }
 
     func testAllTwentyParameterizedAccessorsAndLocaleResolution() {

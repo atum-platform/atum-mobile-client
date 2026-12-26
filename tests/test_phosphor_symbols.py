@@ -24,17 +24,17 @@ class PhosphorSymbolsTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("299 symbols", result.stdout)
+        self.assertIn("295 symbols", result.stdout)
 
     def test_curated_light_and_mapped_fill_counts_match_disk(self):
         subset = json.loads((VENDOR / "phosphor-icons.json").read_text(encoding="utf-8"))
         excluded = set(json.loads((VENDOR / "phosphor-map.json").read_text(encoding="utf-8"))["exclude"])
         self.assertEqual(excluded, {"gift"})
-        self.assertEqual(len(subset["light"]), 287)
+        self.assertEqual(len(subset["light"]), 283)
         self.assertEqual(len(subset["fill"]), 12)
 
         symbolsets = {p.name for p in ASSETS.glob("*.symbolset")}
-        self.assertEqual(len(symbolsets), 299)
+        self.assertEqual(len(symbolsets), 295)
         for name in excluded:
             self.assertNotIn(name, subset["light"])
             self.assertNotIn(f"ph.{name}.symbolset", symbolsets)
@@ -47,7 +47,7 @@ class PhosphorSymbolsTests(unittest.TestCase):
         swift_text = SWIFT.read_text(encoding="utf-8")
         curated_block = swift_text.split("static let curatedNames: Set<String> = [", 1)[1].split("]", 1)[0]
         curated_names = set(re.findall(r'"([a-z0-9-]+)"', curated_block))
-        self.assertEqual(len(curated_names), 287)
+        self.assertEqual(len(curated_names), 283)
 
         panel_text = PANEL_PAGES.read_text(encoding="utf-8")
         alias_block = panel_text.split("static let aliases: [String: String] = [", 1)[1].split("]", 1)[0]

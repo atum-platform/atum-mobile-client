@@ -40,7 +40,7 @@ CAMERA_PENDING = {
 
 # REQ-APPLE-INTEGRATIONS-01 Wave 3 (S4u): PENDING-COPY. Neon's locked C0
 # section A purpose strings (2026-12-13), mirrored in
-# AppleSourcesPendingCopy.purposeStrings. Each export key wins once the export
+# AppleSourcesPurposeStrings.json test fixture. Each export key wins once the export
 # carries it; until then the five locales below are projected.
 APPLE_PENDING = {
     "NSCalendarsFullAccessUsageDescription": (

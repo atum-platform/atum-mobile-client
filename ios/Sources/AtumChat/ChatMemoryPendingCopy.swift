@@ -14,8 +14,6 @@ import Foundation
 public enum ChatMemoryPendingCopy {
     public enum Key: String, CaseIterable, Sendable {
         // Section 1: entry point, menu actions, toggle and accessibility labels.
-        case featureTitle
-        case featureFullTitle
         case menuPauseAction
         case menuResumeAction
         case menuViewStatusAction

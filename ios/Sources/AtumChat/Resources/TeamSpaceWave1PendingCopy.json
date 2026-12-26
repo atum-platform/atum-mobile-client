@@ -13,20 +13,6 @@
     "zh": "公司里的每个人都已在这里。",
     "zh-Hant": "公司裡的每個人都已在這裡。"
   },
-  "shared.matrix-team-space-copy.copy.addPeopleSearch": {
-    "en": "Search people",
-    "vi": "Tìm người",
-    "ja": "メンバーを検索",
-    "zh": "搜索成员",
-    "zh-Hant": "搜尋成員"
-  },
-  "shared.matrix-team-space-copy.copy.addPeopleTitle": {
-    "en": "Add people",
-    "vi": "Thêm người",
-    "ja": "メンバーを追加",
-    "zh": "添加成员",
-    "zh-Hant": "新增成員"
-  },
   "shared.matrix-team-space-copy.copy.addPersonAction": {
     "en": "Add",
     "vi": "Thêm",
@@ -229,34 +215,6 @@
     "ja": "{0} をメールで招待",
     "zh": "通过邮件邀请 {0}",
     "zh-Hant": "透過電子郵件邀請 {0}"
-  },
-  "shared.matrix-team-space-copy.copy.leaveChannelConfirm": {
-    "en": "Leave channel",
-    "vi": "Rời kênh",
-    "ja": "チャンネルを退出",
-    "zh": "离开频道",
-    "zh-Hant": "離開頻道"
-  },
-  "shared.matrix-team-space-copy.copy.leaveChannelPrivate": {
-    "en": "Leave now; returning needs a new invitation.",
-    "vi": "Rời bây giờ; quay lại cần lời mời mới.",
-    "ja": "退出後、戻るには新しい招待が必要です。",
-    "zh": "离开后需要新邀请才能回来。",
-    "zh-Hant": "離開後需要新邀請才能回來。"
-  },
-  "shared.matrix-team-space-copy.copy.leaveChannelPublic": {
-    "en": "Leave now; rejoin later from Browse channels.",
-    "vi": "Rời bây giờ; tham gia lại từ Duyệt kênh.",
-    "ja": "退出後、「チャンネルを探す」から再参加できます。",
-    "zh": "离开后可从“浏览频道”重新加入。",
-    "zh-Hant": "離開後可從「瀏覽頻道」重新加入。"
-  },
-  "shared.matrix-team-space-copy.copy.leaveChannelTitle": {
-    "en": "Leave {0}?",
-    "vi": "Rời {0}?",
-    "ja": "{0} を退出しますか？",
-    "zh": "离开 {0}？",
-    "zh-Hant": "離開 {0}？"
   },
   "shared.matrix-team-space-copy.copy.memberListHidden": {
     "en": "Only owners and admins can view this member list.",

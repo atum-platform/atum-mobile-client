@@ -437,13 +437,21 @@ final class CompanySwitcherTests: XCTestCase {
 
     @MainActor
     func testTheLeaveConfirmNamesTheCompanyAndSaysAnInviteIsNeededToReturn() throws {
-        let copy = CompanyCopy(design: try LiveDesign())
+        let design = try LiveDesign()
+        let copy = CompanyCopy(design: design)
         XCTAssertEqual(copy.leaveTitle(company: "Anka"), "Leave Anka?")
         XCTAssertEqual(copy.leaveMessage, "Leave now; returning needs a new invitation.")
         XCTAssertNotEqual(copy.leaveMessage, "leaveReturnBody", "unresolved key")
         for locale in ["en", "vi", "ja", "zh", "zh-Hant"] {
-            XCTAssertTrue(CompanyPendingCopy.leaveTitle(company: "Anka", locale: locale).contains("Anka"), locale)
-            XCTAssertFalse(CompanyPendingCopy.text("leaveReturnBody", locale: locale).isEmpty, locale)
+            XCTAssertTrue(
+                try design.copy.text("shared.matrix-company-copy.copy.leaveTitleNamed",
+                                     locale: locale, arguments: [.text("Anka")]).contains("Anka"),
+                locale
+            )
+            XCTAssertFalse(
+                try design.copy.text("shared.matrix-company-copy.copy.leaveReturnBody", locale: locale).isEmpty,
+                locale
+            )
         }
     }
 

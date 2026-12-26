@@ -13,7 +13,7 @@ final class MultiMacCopyTests: XCTestCase {
     func testEveryStringIsTheLocksOwnBytes() throws {
         let table = try shipped()
         XCTAssertEqual(Set(table.keys), Set(MultiMacCopy.Key.allCases.map(\.rawValue)))
-        XCTAssertEqual(table.count, 55)
+        XCTAssertEqual(table.count, 54)
         // The digest of the lock's 55 pairs: key, locale and text in key
         // order. A changed, normalized or invented byte changes it.
         var canonical = Data()
@@ -24,7 +24,7 @@ final class MultiMacCopyTests: XCTestCase {
             }
         }
         XCTAssertEqual(SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined(),
-                       "0103cfcfa76deb813e19039c2a4950232d9a188664fd67ff25b62ea5c8007c7c")
+                       "7fcc93191c1219d9ccdc4f68d1bcc47dff026d507f4b487a3e31224ff8bd2712")
     }
 
     func testEveryStringIsNFCAndResolvesFromTheTable() throws {

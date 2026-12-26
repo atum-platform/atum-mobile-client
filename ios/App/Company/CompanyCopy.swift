@@ -28,11 +28,7 @@ struct CompanyCopy {
     func text(_ key: String) -> String { text(CompanyCopyKey(key)) }
 
     func openChannel(_ name: String) -> String {
-        let key = CompanyCopyKey("openChannel")
-        if design.copy.contains(key.rawValue) {
-            return design.text(key.rawValue, arguments: [.text(name)])
-        }
-        return CompanyPendingCopy.openChannel(name, locale: design.locale)
+        design.text(CompanyCopyKey("openChannel").rawValue, arguments: [.text(name)])
     }
 
     func memberCount(_ count: Int) -> String {
@@ -53,8 +49,8 @@ struct CompanyCopy {
     /// "A mời bạn vào công ty B", with a neutral word when the inviter is gone.
     func joinInvitation(inviter: String?, company: String) -> String {
         let name = inviter.flatMap { $0.isEmpty ? nil : $0 } ?? text(CompanyCopyKey("someone"))
-        return CompanyPendingCopy.joinInvitation(inviter: name, company: company,
-                                                  locale: design.locale)
+        return design.text(CompanyCopyKey("joinInvitation").rawValue,
+                           arguments: [.text(name), .text(company)])
     }
 
     func role(_ role: CompanyRole) -> String {
@@ -156,11 +152,7 @@ struct CompanyCopy {
     var leaveAction: String { text(CompanyCopyKey("leaveAction")) }
     /// "Leave Anka?": the confirm names the company.
     func leaveTitle(company: String) -> String {
-        let key = CompanyCopyKey("leaveTitleNamed")
-        if design.copy.contains(key.rawValue) {
-            return design.text(key.rawValue, arguments: [.text(company)])
-        }
-        return CompanyPendingCopy.leaveTitle(company: company, locale: design.locale)
+        design.text(CompanyCopyKey("leaveTitleNamed").rawValue, arguments: [.text(company)])
     }
 
     /// What the person loses, then that they need an invite to return.
@@ -195,10 +187,6 @@ enum CompanyPendingCopy {
         return row?[locale] ?? row?["en"] ?? fallback ?? key
     }
 
-    static func openChannel(_ name: String, locale: String) -> String {
-        AtumCopyTable.formatPositional(extra("openChannel", locale: locale), arguments: [.text(name)])
-    }
-
     static func memberCount(_ count: Int, locale: String) -> String {
         switch locale {
         case "vi": return "\(count) thành viên"
@@ -211,14 +199,5 @@ enum CompanyPendingCopy {
 
     static func channelState(_ state: String, locale: String) -> String {
         extra("channelState." + state, locale: locale, fallback: "Preparing")
-    }
-
-    static func leaveTitle(company: String, locale: String) -> String {
-        AtumCopyTable.formatPositional(extra("leaveTitle", locale: locale), arguments: [.text(company)])
-    }
-
-    static func joinInvitation(inviter: String, company: String, locale: String) -> String {
-        AtumCopyTable.formatPositional(extra("joinInvitation", locale: locale),
-                                       arguments: [.text(inviter), .text(company)])
     }
 }

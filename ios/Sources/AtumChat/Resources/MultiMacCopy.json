@@ -99,10 +99,6 @@
     "en": "Status unknown",
     "vi": "Chưa rõ trạng thái"
   },
-  "priority.this_mac": {
-    "en": "This Mac",
-    "vi": "Máy Mac này"
-  },
   "priority.drag_handle_a11y": {
     "en": "Reorder {macName}, currently #{rank}",
     "vi": "Đổi vị trí {macName}, hiện ở hạng #{rank}"

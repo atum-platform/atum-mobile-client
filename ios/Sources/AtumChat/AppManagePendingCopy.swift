@@ -103,43 +103,12 @@ public enum AppManagePendingCopy {
     public static let exportPrefix = "src.matrix.app-bots.panel-copy.manageCopy."
     public static let locales = ["en", "vi"]
 
-    // Keep the 10 withdraw-wording rows in Swift so `AtumChat/Resources/*.json`
-    // adds zero App Review watch-list hits (`test_spm_copy_bundles_add_no_app_review_hits`).
+    // All 10 withdraw-wording rows (and 53 other keys) are now pinned in
+    // `ios/Vendor/AtumDesign/Localizable.xcstrings`; only the 5 unpinned Slice 5
+    // keys remain in `AppManagePendingCopy.json`.
     static let tables: [String: [Key: String]] = AtumCopyTable.load(
         named: "AppManagePendingCopy", bundle: AtumCopyTable.resourceBundle
-    ).byLocale(including: [
-        .disconnectGuestAlsoWithdraws: [
-            "en": "This also withdraws {0}’s chat permission. You can use {0} as a guest again after you agree again.",
-            "vi": "Việc này cũng rút lại quyền trò chuyện của {0}. Bạn có thể dùng {0} với tư cách khách sau khi đồng ý lại.",
-        ],
-        .consentWithdrawn: ["en": "Withdrawn", "vi": "Đã rút lại"],
-        .withdrawAction: ["en": "Withdraw permission", "vi": "Rút lại quyền"],
-        .withdrawConfirmTitle: [
-            "en": "Withdraw {0}’s chat permission?",
-            "vi": "Rút lại quyền trò chuyện của {0}?",
-        ],
-        .withdrawConfirmBodyChat: [
-            "en": "Atum will withdraw this permission. To use {0} in your chats again, you’ll need to agree again.",
-            "vi": "Atum sẽ rút lại quyền này. Để dùng lại {0} trong trò chuyện, bạn cần đồng ý lại.",
-        ],
-        .withdrawConfirmBodyPages: [
-            "en": "Atum will withdraw this permission. Messages you send in the chat still reach {0}.",
-            "vi": "Atum sẽ rút lại quyền này. Tin nhắn bạn gửi trong trò chuyện vẫn đến {0}.",
-        ],
-        .withdrawConfirmAction: ["en": "Withdraw", "vi": "Rút lại"],
-        .withdrawDone: [
-            "en": "Atum withdrew {0}’s chat permission.",
-            "vi": "Atum đã rút lại quyền trò chuyện của {0}.",
-        ],
-        .withdrawUnknown: [
-            "en": "Atum couldn’t confirm the withdrawal. Check again to see where it stands.",
-            "vi": "Atum chưa xác nhận được việc rút lại quyền. Hãy kiểm tra lại để xem tình trạng hiện tại.",
-        ],
-        .withdrawNotDone: [
-            "en": "Atum couldn’t confirm the withdrawal, and the permission still shows as allowed. You can try again.",
-            "vi": "Atum chưa xác nhận được việc rút lại quyền, và quyền này vẫn hiện là đã cho phép. Bạn có thể thử lại.",
-        ],
-    ])
+    ).byLocale()
 
     /// The pending value in `locale` (English for a locale without a table),
     /// with `{0}` filled.

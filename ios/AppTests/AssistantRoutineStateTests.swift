@@ -49,9 +49,13 @@ final class AssistantCardCopyTests: XCTestCase {
             case let .export(name):
                 XCTAssertTrue(pin.contains(name), "\(key): \(name) is not in the pin")
             case let .pending(pending):
-                for locale in pin.locales {
-                    let value = AgentHomePendingCopy.text(pending, locale: locale)
-                    XCTAssertNotEqual(value, pending.rawValue, "\(locale) \(key) fell through")
+                if let export = AgentHomePendingCopy.exportKey(pending), pin.contains(export) {
+                    XCTAssertTrue(pin.contains(export), "\(key): \(export)")
+                } else {
+                    for locale in pin.locales {
+                        let value = AgentHomePendingCopy.text(pending, locale: locale)
+                        XCTAssertNotEqual(value, pending.rawValue, "\(locale) \(key) fell through")
+                    }
                 }
             }
         }
@@ -108,13 +112,13 @@ final class AssistantCardCopyTests: XCTestCase {
         let design = try LiveDesign()
         let copy = AssistantCardCopy(design: design)
         let pin = try AtumCopy()
-        for key in AssistantRoutinePendingCopy.Key.allCases where !pin.contains(key.exportKey) {
-            XCTAssertEqual(copy.routine(key, name: "Mai"),
-                           AssistantRoutinePendingCopy.text(key, locale: design.locale, name: "Mai"))
+        for key in AssistantRoutinePendingCopy.Key.allCases {
+            XCTAssertTrue(pin.contains(key.exportKey), key.exportKey)
+            let kinds = pin.parameterKinds(key.exportKey) ?? []
+            XCTAssertFalse(copy.routine(key, name: kinds.isEmpty ? nil : "Mai").isEmpty, key.rawValue)
         }
-        if !pin.contains(AssistantCardCopyKey.routineCount.rawValue) {
-            XCTAssertEqual(copy.routineCount(3), AssistantRoutinePendingCopy.count(3, locale: design.locale))
-        }
+        XCTAssertTrue(pin.contains(AssistantCardCopyKey.routineCount.rawValue))
+        XCTAssertFalse(copy.routineCount(3).isEmpty)
     }
 
     /// The wave 3 pin declares `count`/`day` as numbers where the pending tables

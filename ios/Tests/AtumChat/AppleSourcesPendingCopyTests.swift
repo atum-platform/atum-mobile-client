@@ -8,7 +8,7 @@ import XCTest
 final class AppleSourcesPendingCopyTests: XCTestCase {
     func testEveryKeyHasAllFiveLocalesAndOnlyCardDeniedTakesTheSource() {
         XCTAssertEqual(AppleSourcesPendingCopy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
-        XCTAssertEqual(AppleSourcesPendingCopy.Key.allCases.count, 74, "C0 sections B–H")
+        XCTAssertEqual(AppleSourcesPendingCopy.Key.allCases.count, 71, "C0 sections B–H (active keys)")
         XCTAssertEqual(Set(AppleSourcesPendingCopy.tables.keys), Set(AppleSourcesPendingCopy.locales))
         for locale in AppleSourcesPendingCopy.locales {
             let table = AppleSourcesPendingCopy.tables[locale] ?? [:]
@@ -101,11 +101,16 @@ final class AppleSourcesPendingCopyTests: XCTestCase {
         XCTAssertEqual(ja, "iOS の設定で Atum のカレンダーがオフになっています。")
     }
 
-    func testPurposeStringsCoverTheThreeKeysInEveryLocale() {
-        XCTAssertEqual(Set(AppleSourcesPendingCopy.purposeStrings.keys),
+    func testPurposeStringsCoverTheThreeKeysInEveryLocale() throws {
+        let url = try XCTUnwrap(
+            Bundle.module.url(forResource: "AppleSourcesPurposeStrings", withExtension: "json",
+                              subdirectory: "Fixtures")
+        )
+        let purposeStrings = try JSONDecoder().decode([String: [String: String]].self, from: Data(contentsOf: url))
+        XCTAssertEqual(Set(purposeStrings.keys),
                        ["NSCalendarsFullAccessUsageDescription", "NSRemindersFullAccessUsageDescription",
                         "NSContactsUsageDescription"])
-        for (key, values) in AppleSourcesPendingCopy.purposeStrings {
+        for (key, values) in purposeStrings {
             XCTAssertEqual(Set(values.keys), Set(AppleSourcesPendingCopy.locales), key)
             for (locale, value) in values {
                 XCTAssertTrue(value.contains("Atum"), "\(key) \(locale)")

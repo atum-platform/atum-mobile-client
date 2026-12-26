@@ -1,32 +1,4 @@
 {
-  "src.matrix.model-picker-copy.COPY.badgeDefault": {
-    "en": "Default",
-    "vi": "Mặc định",
-    "ja": "デフォルト",
-    "zh": "默认",
-    "zh-Hant": "預設"
-  },
-  "src.matrix.model-picker-copy.COPY.favoritesOnly": {
-    "en": "Favorites only",
-    "vi": "Chỉ yêu thích",
-    "ja": "お気に入りのみ",
-    "zh": "仅看收藏",
-    "zh-Hant": "僅看收藏"
-  },
-  "src.matrix.model-picker-copy.COPY.filter": {
-    "en": "Filter",
-    "vi": "Lọc",
-    "ja": "フィルター",
-    "zh": "筛选",
-    "zh-Hant": "篩選"
-  },
-  "src.matrix.model-picker-copy.COPY.filterWith": {
-    "en": "Filter: %1$@",
-    "vi": "Lọc: %1$@",
-    "ja": "フィルター: %1$@",
-    "zh": "筛选：%1$@",
-    "zh-Hant": "篩選：%1$@"
-  },
   "src.matrix.model-picker-copy.COPY.taglineEveryday": {
     "en": "Good for everyday tasks",
     "vi": "Phù hợp tác vụ hàng ngày",
@@ -40,13 +12,6 @@
     "ja": "難しいタスクに適しています",
     "zh": "适合困难任务",
     "zh-Hant": "適合困難任務"
-  },
-  "src.matrix.model-picker-copy.COPY.subscriptions": {
-    "en": "Subscriptions",
-    "vi": "Gói đăng ký",
-    "ja": "サブスクリプション",
-    "zh": "订阅",
-    "zh-Hant": "訂閱"
   },
   "src.matrix.model-picker-copy.COPY.options": {
     "en": "Options",

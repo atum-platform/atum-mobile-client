@@ -39,10 +39,8 @@ public enum CompanyWorkPendingCopy {
         case paneTitle
         case paneSubtitle
         case refreshAction
-        case refreshingLabel
         case retryAction
         case cancelAction
-        case closeAction
         case confirmAction
         case doneAction
         case entryLoading
@@ -123,7 +121,6 @@ public enum CompanyWorkPendingCopy {
         case threadStatusRunning
         case threadStatusWaiting
         case threadStatusCompleted
-        case threadStatusStopped
         case threadStatusFailed
         case threadWorkedFor
         case threadMobileViewExpiredBanner
@@ -160,7 +157,6 @@ public enum CompanyWorkPendingCopy {
         case requestStatusResolverUnknown
         case requestStatusExpired
         case requestStatusCancelled
-        case requestAlreadyResolvedNotice
         case requestOutcomeUnknownNotice
         case composerPlaceholder
         case composerReadOnlyPlaceholder
@@ -181,7 +177,6 @@ public enum CompanyWorkPendingCopy {
         case replyErrorFailedTextKept
         case errorRateLimited
         case errorNetworkOffline
-        case errorUnavailableGeneric
         case errorActionUnavailable
 
         public var exportKey: String { CompanyWorkPendingCopy.exportPrefix + rawValue }
@@ -202,7 +197,7 @@ public enum CompanyWorkPendingCopy {
     public static let locales = ["en", "vi", "ja", "zh", "zh-Hant"]
 
     /// FNV-1a 64 of the table (key, locale, value in `Key` then `locales` order).
-    static let lockDigest: UInt64 = 0xcbe294c565db0a6f
+    static let lockDigest: UInt64 = 0xf05382a90b1dd0a5
 
     /// The value in `locale` (English for a locale without a table), its positional
     /// arguments filled in a single pass.
