@@ -10,6 +10,12 @@ enum VoiceNoteDestination: Equatable {
     case assistant(userID: String)
 }
 
+enum VoiceNoteDeliveryAdmission: Equatable, Sendable {
+    case admitted(provider: VoiceNoteProvider?, verifiedEncrypted: Bool)
+    case transcriptionRequired(VoiceNoteProvider)
+    case transcriptionUnavailable
+}
+
 enum VoiceNoteMatrixError: Error {
     case unavailable
 }
@@ -128,16 +134,7 @@ extension LiveMatrixSession {
         return nil
     }
 
-    /// The composer's encrypted attachment upload (`VoiceNoteDeliveryCoordinator`).
-    func uploadVoiceNoteMedia(_ ciphertext: Data) async throws -> String {
-        try runtime.requireCurrent()
-        return try await runtime.client.uploadMedia(
-            mimeType: "application/octet-stream", data: ciphertext, progressWatcher: nil
-        )
-    }
-
-    /// Single-event room history boundary for lost-ack reconciliation (shared by
-    /// composer voice notes and voice capture).
+    /// Single-event room history boundary for lost-ack reconciliation (voice capture).
     func latestRoomEventID(roomID: String) async throws -> String? {
         try await captureHistory(roomID: roomID, from: nil, limit: 1).chunk.first?.event_id
     }
@@ -306,21 +303,6 @@ enum VoiceNoteMatrixSend {
     }
 
     @MainActor
-    @discardableResult
-    static func send(_ note: OutgoingVoiceNote, provider: VoiceNoteProvider?, room: Room,
-                     verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool,
-                     readEncryption: @MainActor () async throws -> Bool,
-                     upload: @MainActor (Data) async throws -> String) async throws -> String {
-        guard isCurrent(), room.membership() == .joined else { throw VoiceNoteMatrixError.unavailable }
-        try Task.checkCancellation()
-        let prepared = try prepare(note)
-        let url = try await upload(prepared.ciphertext)
-        return try await send(prepared: prepared.descriptor, metadata: note.metadata, filename: note.filename,
-                              provider: provider, url: url, room: room, verifiedEncrypted: verifiedEncrypted,
-                              isCurrent: isCurrent, readEncryption: readEncryption)
-    }
-
-    @MainActor
     static func send(prepared: Descriptor, metadata: VoiceNoteMetadata, filename: String,
                      provider: VoiceNoteProvider? = nil, url: String, extra: [String: Any] = [:],
                      room: Room, verifiedEncrypted: Bool, isCurrent: @MainActor () -> Bool,
@@ -364,12 +346,11 @@ enum VoiceNoteMatrixSend {
 }
 
 extension LiveConversationStore {
-    /// REQ-VOICE-RETRY-LOST-ACK-01: sends through the account- and room-scoped
-    /// crash-safe journal with `CaptureReconcile` echo check and REL-B2 AI consent dispatch fence.
-    func sendVoiceNote(_ draft: VoiceNoteDraft, journal: VoiceNoteSendJournal, room: Room,
+    /// Routes composer voice notes through `MatrixRustSDK`'s native persistent
+    /// `SendQueue` (`Timeline.sendAttachment(.voice)`) after REL-B2, MSC4133,
+    /// assistant-room, protected-memory, and encryption consistency admission.
+    func sendVoiceNote(_ draft: VoiceNoteDraft, room: Room,
                        matrix: LiveMatrixSession,
-                       recoveryScope: VoiceNoteRecoveryScope,
-                       protectedGeneration: @escaping @MainActor () -> Int64?,
                        admit: @escaping @MainActor (@escaping @MainActor () -> Bool) async throws -> VoiceNoteDeliveryAdmission,
                        isCurrent: @escaping @MainActor () -> Bool) async throws -> VoiceNoteSendResult {
         guard allowsVoiceNoteComposer, let activeController = activeVoiceNoteController,
@@ -386,61 +367,36 @@ extension LiveConversationStore {
                 && (self.kind != .assistant || room.activeMembersCount() == 2)
                 && self.roomIsCurrent?() == true && isCurrent()
         }
-        let roomID = roomID, sender = ownUserID
-        let key = VoiceNoteSendKey(accountID: sender, roomID: roomID, draftID: draft.id)
-        let outcome = try await VoiceNoteDeliveryCoordinator(journal: journal).deliver(draft, key: key, operations: .init(
-            admit: { [weak self] in
-                let admission = try await admit(current)
-                guard current() else { throw VoiceNoteMatrixError.unavailable }
-                guard case .admitted = admission else { return admission }
-                // REL-B2: a voice note meets the same dispatch fence as text.
-                guard let self else { throw VoiceNoteMatrixError.unavailable }
-                guard await self.admitsQueuedDispatch() else {
-                    throw VoiceNoteMatrixError.unavailable
-                }
-                guard current() else { throw VoiceNoteMatrixError.unavailable }
-                return admission
-            },
-            prepare: {
-                let prepared = try VoiceNoteMatrixSend.prepare(note)
-                return .init(ciphertext: prepared.ciphertext, descriptorJSON: try JSONEncoder().encode(prepared.descriptor))
-            },
-            upload: { bytes in
-                guard current() else { throw VoiceNoteMatrixError.unavailable }
-                return try await matrix.uploadVoiceNoteMedia(bytes)
-            },
-            latestEvent: {
-                guard current() else { throw VoiceNoteMatrixError.unavailable }
-                return try await matrix.captureHistory(roomID: roomID, from: nil, limit: 1).chunk.first?.event_id
-            },
-            reconcile: { boundary, id in
-                guard current() else { throw VoiceNoteMatrixError.unavailable }
-                switch try await matrix.captureReconcile(roomID: roomID, sender: sender, match: .voiceNote(id),
-                                                         boundary: boundary, isCurrent: current) {
-                case let .found(eventID): return .found(eventID)
-                case .absent: return .absent
-                case .incomplete: return .incomplete
-                }
-            },
-            isCurrent: current, recoveryScope: recoveryScope, protectedGeneration: protectedGeneration,
-            submit: { media, provider, verifiedEncrypted, extra, observeEncryption, willSubmit in
-                let descriptor = try JSONDecoder().decode(VoiceNoteMatrixSend.Descriptor.self, from: media.descriptorJSON)
-                return try await VoiceNoteMatrixSend.send(
-                    prepared: descriptor, metadata: note.metadata, filename: note.filename, provider: provider,
-                    url: media.url, extra: extra, room: room, verifiedEncrypted: verifiedEncrypted,
-                    isCurrent: current, readEncryption: {
-                        let finalEncryption = try await matrix.voiceNoteEncryption(room)
-                        try observeEncryption(finalEncryption)
-                        return finalEncryption
-                    },
-                    willSubmit: willSubmit
-                )
-            }
-        ))
-        guard let eventID = outcome.eventID else { return outcome.sendResult }
-        guard current() else { return .sent }
-        if case .reconciled = outcome { VoiceNoteMatrixSend.onRawSendCompleted?(roomID, eventID) }
-        didCompleteRawVoiceNoteSend(eventID: eventID)
+        let provider: VoiceNoteProvider?
+        let verifiedEncrypted: Bool
+        switch try await admit(current) {
+        case .transcriptionUnavailable:
+            return .transcriptionUnavailable
+        case let .transcriptionRequired(required):
+            return .transcriptionRequired(required)
+        case let .admitted(admittedProvider, admittedEncrypted):
+            provider = admittedProvider
+            verifiedEncrypted = admittedEncrypted
+        }
+        guard current(), await admitsQueuedDispatch(), current() else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        let finalEncrypted = try await matrix.voiceNoteEncryption(room)
+        guard current(), !verifiedEncrypted || finalEncrypted,
+              SDKTimelineSource.cachedEncryption(of: room) == finalEncrypted else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        let extraContentJSON = try OutgoingChatAttachment.voiceExtraContentJSON(
+            provider: provider, encrypted: finalEncrypted, filename: note.filename
+        )
+        let attachment = try await AttachmentPreparer.shared.prepareVoiceNote(
+            note, extraContentJSON: extraContentJSON
+        )
+        guard current(), SDKTimelineSource.cachedEncryption(of: room) == finalEncrypted else {
+            await AttachmentPreparer.shared.remove(attachment)
+            throw VoiceNoteMatrixError.unavailable
+        }
+        try await enqueueVoiceAttachment(attachment, on: activeController, isCurrent: current)
         return .sent
     }
 }

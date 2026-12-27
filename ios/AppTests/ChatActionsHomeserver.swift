@@ -26,6 +26,7 @@ final class ChatActionsHomeserver: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ChatActionsHomeserver")
     private var sends = [[String: Any]]()
     private var uploaded: Data?
+    private var uploads = 0
     private var previews = 0
 
     private let dropFirstSendAcknowledgment: Bool
@@ -41,6 +42,7 @@ final class ChatActionsHomeserver: @unchecked Sendable {
     }
 
     var latestUpload: Data? { queue.sync { uploaded } }
+    var uploadCount: Int { queue.sync { uploads } }
     var latestSend: [String: Any]? { queue.sync { sends.last } }
     var sendCount: Int { queue.sync { sends.count } }
     var transactionAttempts: [String] { queue.sync { attempts } }
@@ -125,6 +127,7 @@ final class ChatActionsHomeserver: @unchecked Sendable {
         } else if path.split(separator: "?").first?.hasSuffix("/upload") == true,
                   path.contains("/media/"), method == "POST" {
             uploaded = body
+            uploads += 1
             response = ["content_uri": "mxc://example.test/voice"]
         } else if path.contains("/download/"), path.contains("/media/"), let uploaded {
             reply(connection, status: status, mimeType: "application/octet-stream", body: uploaded)

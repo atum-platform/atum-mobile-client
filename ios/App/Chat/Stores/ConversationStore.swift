@@ -114,7 +114,12 @@ final class ConversationLocalMediaDraft {
     }
 
     private func kindMatches(_ pending: OutgoingChatAttachment, row: ChatRow) -> Bool {
-        switch (pending.kind, row.item.kind) { case (.image, .image), (.file, .file): true; default: false }
+        switch (pending.kind, row.item.kind) {
+        case (.image, .image): true
+        case (.file, .file): row.item.media?.isVoice != true
+        case (.voice, .file): row.item.media?.nativeKind == .audio || row.item.media?.isVoice == true
+        default: false
+        }
     }
 
     private func factsMatch(_ pending: OutgoingChatAttachment, row: ChatRow) -> Bool {
@@ -153,12 +158,34 @@ final class LiveConversationStore: ConversationStore {
     }
     var activeVoiceNoteController: RoomTimelineController? { controller }
 
-    func didCompleteRawVoiceNoteSend(eventID: String) {
-        if !isClosed, kind == .assistant {
-            let token = sendHandoff.sentRaw(eventID: eventID, rows: snapshot.rows)
-            refreshSendInFlight(); awaitSendEcho(token)
+    func enqueueVoiceAttachment(_ attachment: OutgoingChatAttachment,
+                                on activeController: RoomTimelineController,
+                                isCurrent: @MainActor () -> Bool) async throws {
+        guard isCurrent(), !isClosed, controller === activeController else {
+            await AttachmentPreparer.shared.remove(attachment)
+            throw VoiceNoteMatrixError.unavailable
         }
-        typing?.messageSent()
+        let token = beginSendHandoff()
+        var handedOff = false
+        defer { if !handedOff { endSendHandoff(token) } }
+        localMediaDraft.append([attachment])
+        sendHandoff.dispatch(token, rows: snapshot.rows)
+        do {
+            try await activeController.send(attachment: attachment, caption: nil, replyToEventID: nil)
+            localMediaDraft.didJoin(attachment)
+            let nextLocalMedia = localMediaDraft.match(rows: snapshot.rows)
+            if nextLocalMedia != localMediaFiles { localMediaFiles = nextLocalMedia }
+            handedOff = true
+            awaitSendEcho(token)
+            typing?.messageSent()
+            onMessageSent?()
+            LiveFlowLog.send(outcome: "voice_queued", roomKind: info.context.kind.rawValue, roomID: roomID)
+        } catch {
+            localMediaDraft.removePending(ids: [attachment.id])
+            localMediaFiles = localMediaDraft.filesByDisplayID
+            await AttachmentPreparer.shared.remove(attachment)
+            throw error
+        }
     }
 
     let turnStop: AssistantTurnStopController

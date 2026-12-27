@@ -130,6 +130,36 @@ actor AttachmentPreparer {
         }.value
     }
 
+    func prepareVoiceNote(_ note: OutgoingVoiceNote,
+                          extraContentJSON: String?) async throws -> OutgoingChatAttachment {
+        let folder = self.folder
+        return try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager()
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let id = UUID().uuidString.lowercased()
+            let name = Self.safeFilename(note.filename, fallback: "Voice note.ogg", extension: "ogg")
+            let itemFolder = folder.appendingPathComponent(id, isDirectory: true)
+            try fm.createDirectory(at: itemFolder, withIntermediateDirectories: true)
+            let destination = itemFolder.appendingPathComponent(name)
+            do {
+                try note.bytes.write(to: destination, options: .atomic)
+            } catch {
+                try? fm.removeItem(at: itemFolder)
+                throw AttachmentPreparationFailure.unreadable
+            }
+            return OutgoingChatAttachment(
+                id: id,
+                kind: .voice(durationMilliseconds: note.metadata.duration,
+                             waveform: note.metadata.waveform,
+                             extraContentJSON: extraContentJSON),
+                filePath: destination.path,
+                filename: name,
+                mimetype: VoiceNoteFormat.mimeType,
+                byteSize: UInt64(note.bytes.count)
+            )
+        }.value
+    }
+
     // Keep one recent batch through the Quick Look / viewer handoff.
     // Never evict drafts, in-flight uploads or echoes awaiting a remote row.
     func retireEcho(_ attachment: OutgoingChatAttachment) {

@@ -6,6 +6,22 @@ public struct OutgoingChatAttachment: Identifiable, Equatable, Hashable, Sendabl
     public enum Kind: Equatable, Hashable, Sendable {
         case image(width: UInt64, height: UInt64, isAnimated: Bool)
         case file
+        case voice(durationMilliseconds: Int, waveform: [UInt16], extraContentJSON: String?)
+    }
+
+    /// Encodes top-level `m.audio` fields merged by `MatrixRustSDK`'s
+    /// `UploadParameters.extraContentJson` for composer voice notes.
+    public static func voiceExtraContentJSON(provider: VoiceNoteProvider?, encrypted: Bool,
+                                             filename: String) throws -> String? {
+        var extra: [String: String] = [:]
+        if let provider { extra[VoiceNoteFormat.providerKey] = provider.rawValue }
+        // Desktop's plaintext event declares filename alongside the body. The
+        // SDK uses the filename as the body for an attachment without a caption.
+        if !encrypted { extra["filename"] = filename }
+        guard !extra.isEmpty else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return String(decoding: try encoder.encode(extra), as: UTF8.self)
     }
 
     public let id: String

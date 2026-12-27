@@ -8,7 +8,6 @@
     "ios/App/AppBots/AppBotNoticeProjection.swift",
     "ios/App/Chat/Views/NoticeRow.swift",
     "ios/App/Resources/MatrixRustSDK-LICENSE.txt",
-    "ios/App/Resources/NOTICE",
     "ios/App/Resources/ThirdPartyNotices/ConcurrencyExtras-LICENSE.txt",
     "ios/App/Resources/ThirdPartyNotices/MathFonts-EmbeddedNotices.txt",
     "ios/App/Resources/ThirdPartyNotices/MathFonts-GUST-FONT-LICENSE.txt",

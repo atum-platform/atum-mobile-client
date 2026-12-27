@@ -754,8 +754,13 @@ private final class TimelinePaginationListener: PaginationStatusListener {
 extension Timeline {
     func sendPreparedAttachment(_ attachment: OutgoingChatAttachment, caption: String?,
                                 mentions: Mentions?, replyTo eventID: String?) throws -> SendAttachmentJoinHandle {
+        let extraContentJSON: String? = switch attachment.kind {
+        case let .voice(_, _, extra): extra
+        case .image, .file: nil
+        }
         let parameters = UploadParameters(source: .file(filename: attachment.filePath), caption: caption,
-                                          formattedCaption: nil, mentions: mentions, inReplyTo: eventID)
+                                          formattedCaption: nil, mentions: mentions, inReplyTo: eventID,
+                                          extraContentJson: extraContentJSON)
         let kind: AttachmentKind = switch attachment.kind {
         case let .image(width, height, isAnimated):
             .image(
@@ -772,6 +777,17 @@ extension Timeline {
             )
         case .file:
             .file(fileInfo: FileInfo(mimetype: attachment.mimetype, size: attachment.byteSize, thumbnailInfo: nil, thumbnailSource: nil))
+        case let .voice(durationMilliseconds, waveform, _):
+            // UniFFI truncates fractional seconds to nanoseconds. Half a
+            // nanosecond avoids a rounded-down Double losing a whole wire ms.
+            .voice(
+                audioInfo: AudioInfo(
+                    duration: Double(durationMilliseconds) / 1000 + 0.000_000_000_5,
+                    size: attachment.byteSize,
+                    mimetype: attachment.mimetype
+                ),
+                waveform: waveform.map { Float($0) / Float(VoiceNoteFormat.maximumPeak) }
+            )
         }
         return try sendAttachment(params: parameters, attachment: kind)
     }
