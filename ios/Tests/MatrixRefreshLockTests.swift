@@ -56,6 +56,11 @@ final class MatrixRefreshLockTests: XCTestCase {
         XCTAssertThrowsError(try MatrixRefreshLease.acquire(at: path)) {
             XCTAssertEqual($0 as? MatrixRefreshFailure, .busy)
         }
+        XCTAssertTrue(child.suspend())
+        XCTAssertThrowsError(try MatrixRefreshLease.acquire(at: path)) {
+            XCTAssertEqual($0 as? MatrixRefreshFailure, .busy)
+        }
+        XCTAssertTrue(child.resume())
         child.terminate(); child.waitUntilExit()
         XCTAssertNoThrow(try MatrixRefreshLease.acquire(at: path))
     }

@@ -207,33 +207,4 @@ final class AppleSourcesPolicyTests: XCTestCase {
         XCTAssertTrue(AppleSourcesGatePolicy.parseInternalBuildFlag(" yes "))
         XCTAssertTrue(AppleSourcesGatePolicy.parseInternalBuildFlag(true))
     }
-
-    // MARK: P0 #2 Foreground Renewal Deferral Policy
-
-    func testRenewalDeferralProtectsActiveAppleSheetsUpToHardSafetyFloor() {
-        let expiresAt = now.addingTimeInterval(45)
-        // Active prompt with 45s left -> defers in 2s steps.
-        XCTAssertEqual(AppleSessionRenewalPolicy.deferralWaitSeconds(
-            hasActiveAppleWork: true, sessionInvalid: false, expiresAt: expiresAt, now: now), 2)
-        // Near floor (11s left, floor 10s) -> tightens wait to 1s.
-        XCTAssertEqual(AppleSessionRenewalPolicy.deferralWaitSeconds(
-            hasActiveAppleWork: true, sessionInvalid: false,
-            expiresAt: now.addingTimeInterval(11), now: now), 1)
-        XCTAssertEqual(AppleSessionRenewalPolicy.deferralWaitSeconds(
-            hasActiveAppleWork: true, sessionInvalid: false,
-            expiresAt: now.addingTimeInterval(10.125), now: now), 0.125)
-        // At or below 10s hard safety floor -> must renew now so auth never expires silently.
-        XCTAssertNil(AppleSessionRenewalPolicy.deferralWaitSeconds(
-            hasActiveAppleWork: true, sessionInvalid: false,
-            expiresAt: now.addingTimeInterval(10), now: now))
-        XCTAssertNil(AppleSessionRenewalPolicy.deferralWaitSeconds(
-            hasActiveAppleWork: true, sessionInvalid: false,
-            expiresAt: now.addingTimeInterval(3), now: now))
-        // Session already invalid -> must renew immediately.
-        XCTAssertNil(AppleSessionRenewalPolicy.deferralWaitSeconds(
-            hasActiveAppleWork: true, sessionInvalid: true, expiresAt: expiresAt, now: now))
-        // No active Apple work -> no deferral.
-        XCTAssertNil(AppleSessionRenewalPolicy.deferralWaitSeconds(
-            hasActiveAppleWork: false, sessionInvalid: false, expiresAt: expiresAt, now: now))
-    }
 }

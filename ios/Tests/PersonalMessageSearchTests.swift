@@ -166,7 +166,7 @@ private final class Harness {
                               ignoredUsers: { ["@ignored:test"] },
                               ownUserID: ownUserID,
                               endpoint: {
-            CompanySearchEndpoint(url: URL(string: "https://matrix.example.org")!, bearer: "fixture",
+            CompanySearchEndpoint(url: URL(string: "https://matrix.example.org")!, authorize: { _ in "fixture" },
                                   stillCurrent: {})
         })
     }

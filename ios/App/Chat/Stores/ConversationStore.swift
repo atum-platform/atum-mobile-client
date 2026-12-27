@@ -775,6 +775,16 @@ final class LiveConversationStore: ConversationStore {
         return context == info.context ? decision : .restore
     }
 
+    // Only an existing parked transaction can use this gate. Ordinary sends
+    // and the transcript handover have separate lifetimes.
+    var parkedTokenRecovered: (@MainActor () async -> Bool)?
+
+    private func admitsParkedRetry(_ expected: UInt64) async -> Bool {
+        guard generation == expected, !isClosed, let parkedTokenRecovered,
+              await parkedTokenRecovered(), await admitsQueuedDispatch() else { return false }
+        return generation == expected && !isClosed && roomIsCurrent?() == true && !Task.isCancelled
+    }
+
     func admitsQueuedDispatch() async -> Bool { await dispatchDecision() == .admit }
 
     private func scheduleHeldRetry() {
@@ -918,7 +928,7 @@ final class LiveConversationStore: ConversationStore {
             let controller = try await RoomTimelineController.make(
                 room: room, mapperRoom: mapperRoom, generation: generation, aliases: identityAliases,
                 knownNames: info.knownNames, threadRootID: info.threadRootID,
-                parkedRetryAdmits: { [weak self] in await self?.admitsQueuedDispatch() ?? false }, clock: clock)
+                parkedRetryAdmits: { [weak self] in await self?.admitsParkedRetry(generation) ?? false }, clock: clock)
             guard generation == self.generation, !isClosed, isCurrent(), !Task.isCancelled else { controller.close(); return }
             let initialSDKState = RoomTimelineController.cachedEncryption(of: room)
             roomMembershipHandle = room.subscribeToRoomInfoUpdates(listener: ConversationRoomListener { [weak self] encrypted in

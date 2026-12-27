@@ -13,9 +13,9 @@ The app is written from scratch against matrix-rust-sdk and its Apache-2.0
 bindings. No SDK binary or source has been vendored at setup.
 
 The native target resolves Atum's distribution of the Matrix Rust SDK bindings,
-atum-platform/atum-matrix-rust-components-swift 26.12.17-atum.1 at
-0885b34b7964f7899cfc3ee2dd32d76c30eedc06. It is built from matrix-rust-sdk
-997dd25af8db25ae7464a55f9bef20052bfb8185 plus Atum's phone and OAuth custody
+atum-platform/atum-matrix-rust-components-swift 26.12.17-atum.2 at
+a315f858275b9889e1f02caf2276921fbeddd601. It is built from matrix-rust-sdk
+997dd25af8db25ae7464a55f9bef20052bfb8185 plus Atum's phone, OAuth custody and external refresh
 patches. The phone patch (SHA-256
 c5bd3ac4a67f224c669dd80478ed3dd7a90f26222f153932f32b251bb99a1ad8)
 covers Room List Service required state, read-only
@@ -25,9 +25,14 @@ entry. The custody patch adds endpoint
 verification, fallible token staging and durable exchange recovery for OAuth login.
 For combined sign-in it requires nonce-bound ID token verification, and replay
 of an interrupted combined exchange stages credentials for revocation.
+The external refresh patch lets OAuth clients pull an access token from
+the host after a homeserver rejection. Distribution input and patch digests:
+d51565fb3b513241b0157c9f21f6181e50dc1177
+88380e0c24c68f7e691118cee6f8c9468ef0b451493b0ad0f6c11072f5bc4dbb
+a8f8ba8f09da8d5421b7033d23c70545fb2b42f5c42ce155dcdb9957e04a515c
 The upstream components release is 26.12.17
 (178508a6f05dba697b008500b82788c464104955), and the XCFramework checksum is
-4bef13e8a23978146b1126d92a1987bb082b4376034ecb179004831393f66519.
+3523cfc0555de6b4dc95703937a3aa9221d3280df23ce75dcc9a7ee5e8cbeeeb.
 The exact upstream Apache-2.0 license is included in the app's Resources/
 MatrixRustSDK-LICENSE.txt. Complete binary/transitive notice inventory remains
 part of release assembly before any public-v1 RC archive.

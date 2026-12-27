@@ -145,8 +145,9 @@ final class CaptureIntakeClient {
     }
 
     convenience init(matrix: LiveMatrixSession, isCurrent: @escaping NativeDispatchGate,
-                     separateAccountBearer: (@MainActor () async throws -> String)? = nil) {
-        self.init(isCurrent: isCurrent) {
+                     separateAccountBearer: (@MainActor () async throws -> String)? = nil,
+                     transport: (@MainActor (URLRequest) async throws -> (Data, Int))? = nil) {
+        self.init(isCurrent: isCurrent, binding: {
             try matrix.runtime.requireCurrent()
             let ticket = matrix.runtime.ticket
             let accountBearer: String?
@@ -157,12 +158,10 @@ final class CaptureIntakeClient {
                 accountBearer = try await separateAccountBearer()
             }
             try matrix.runtime.requireCurrent()
-            let session = try matrix.runtime.client.session()
-            guard session.userId == ticket.session.userID, session.deviceId == ticket.session.deviceID else {
-                throw NativeDomainClientFailure.authenticationRefused
-            }
-            return Binding(accountBearer: accountBearer ?? session.accessToken, matrixBearer: session.accessToken)
-        }
+            guard isCurrent() else { throw NativeDispatchBlocked() }
+            let bearer = try await matrix.runtime.accessToken()
+            return Binding(accountBearer: accountBearer ?? bearer, matrixBearer: bearer)
+        }, transport: transport)
     }
 
     func register(roomID: String) async throws {

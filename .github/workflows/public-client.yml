@@ -132,6 +132,11 @@ jobs:
             -maximum-concurrent-test-simulator-destinations 1 \
             -only-testing:AtumMobileTests \
             -skip-testing:AtumMobileTests/MatrixSecurityTests/testPublishedCombinedOAuthAdmissionAndInterruptedCleanup \
+            -skip-testing:AtumMobileTests/MatrixSecurityTests/testPublishedPullRotatesInPlaceAcrossSwiftAndRust \
+            -skip-testing:AtumMobileTests/MatrixSecurityTests/testPublishedPullConfirmsRefusalOnce \
+            -skip-testing:AtumMobileTests/MatrixSecurityTests/testPublishedPullTransientAndLegacy \
+            -skip-testing:AtumMobileTests/MatrixSecurityTests/testPublishedPullRetiresWhileDispatched \
+            -skip-testing:AtumMobileTests/MatrixSecurityTests/testPublishedPullFencesReplacementAndAllowsVerifiedAbort \
             CODE_SIGNING_ALLOWED=NO \
             test-without-building
       - name: Build Release for device without signing

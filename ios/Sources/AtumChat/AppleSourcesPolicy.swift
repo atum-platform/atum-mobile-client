@@ -197,25 +197,3 @@ public enum AppleSourcesGatePolicy {
         return false
     }
 }
-
-/// Foreground Matrix token-renewal deferral while an Apple prompt sheet or
-/// in-flight Apple bridge request is active (P0 #2). Defers renewal up to a
-/// hard safety floor before actual token expiry so auth never expires silently.
-public enum AppleSessionRenewalPolicy {
-    /// Minimum margin before token expiry where renewal can no longer be deferred.
-    public static let hardSafetyFloorSeconds: TimeInterval = 10
-    /// Re-check cadence while deferring renewal for active Apple UI/requests.
-    public static let deferralPollSeconds: TimeInterval = 2
-
-    public static func deferralWaitSeconds(
-        hasActiveAppleWork: Bool,
-        sessionInvalid: Bool,
-        expiresAt: Date,
-        now: Date
-    ) -> TimeInterval? {
-        guard hasActiveAppleWork, !sessionInvalid else { return nil }
-        let remaining = expiresAt.timeIntervalSince(now)
-        guard remaining.isFinite, remaining > hardSafetyFloorSeconds else { return nil }
-        return min(deferralPollSeconds, remaining - hardSafetyFloorSeconds)
-    }
-}

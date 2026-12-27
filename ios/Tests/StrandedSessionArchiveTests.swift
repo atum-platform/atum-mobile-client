@@ -426,13 +426,4 @@ final class StrandedSessionArchiveTests: XCTestCase {
         XCTAssertEqual(Policy.signInAgainStep(custody: .unreadable), .retryLater)
         XCTAssertEqual(Policy.signInAgainStep(custody: nil), .archiveThenSignIn)
     }
-
-    func testInTheProductARefusalShowsSignInOnceTheWorkingTokenExpires() {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        XCTAssertNil(Policy.secondsUntilSignIn(custodyRefused: false, sessionExpiresAt: now, now: now))
-        XCTAssertEqual(Policy.secondsUntilSignIn(custodyRefused: true, sessionExpiresAt: now.addingTimeInterval(55),
-                                                 now: now), 55)
-        XCTAssertEqual(Policy.secondsUntilSignIn(custodyRefused: true, sessionExpiresAt: now.addingTimeInterval(-30),
-                                                 now: now), 0)
-    }
 }

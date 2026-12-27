@@ -11,12 +11,13 @@ import Foundation
 /// `stillCurrent` throws once the session it came from is gone.
 public struct CompanySearchEndpoint: Sendable {
     public let url: URL
-    public let bearer: String
+    public let authorize: @MainActor @Sendable (MatrixBearerRejection?) async throws -> String
     public let stillCurrent: @Sendable @MainActor () throws -> Void
 
-    public init(url: URL, bearer: String, stillCurrent: @escaping @Sendable @MainActor () throws -> Void) {
+    public init(url: URL, authorize: @escaping @MainActor @Sendable (MatrixBearerRejection?) async throws -> String,
+                stillCurrent: @escaping @Sendable @MainActor () throws -> Void) {
         self.url = url
-        self.bearer = bearer
+        self.authorize = authorize
         self.stillCurrent = stillCurrent
     }
 }

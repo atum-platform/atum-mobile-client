@@ -203,6 +203,12 @@ final class MatrixCustodyTests: XCTestCase {
         XCTAssertEqual(access, "rotated-access"); XCTAssertEqual(exchanges, 1)
 
         let current = try store.resume(marker: marker)
+        XCTAssertNoThrow(try ready.requireSameIdentity(as: current))
+        var journal = current.envelope
+        journal.refreshAttempt = UUID()
+        XCTAssertNoThrow(try ready.requireSameIdentity(as: .init(envelope: journal)))
+        journal.sdkOAuth = true
+        XCTAssertThrowsError(try ready.requireSameIdentity(as: .init(envelope: journal)))
         XCTAssertEqual(current.session.userID, original.session.userID)
         XCTAssertEqual(current.session.deviceID, original.session.deviceID)
         XCTAssertEqual(current.session.homeserver, original.session.homeserver)
@@ -238,6 +244,10 @@ final class MatrixCustodyTests: XCTestCase {
             } catch { XCTAssertEqual(error as? MatrixRefreshFailure, .busy) }
         }) { _ in
             calls += 1
+            XCTAssertNoThrow(try store.validateLocalTeardown(ready, marker: marker))
+            XCTAssertThrowsError(try store.resumeGrantForNotificationRefresh(ticket: ready)) {
+                XCTAssertEqual($0 as? MatrixRefreshFailure, .busy)
+            }
             // App launch/continuity must treat the live journal as busy.
             XCTAssertThrowsError(try store.resume(marker: marker)) {
                 XCTAssertEqual($0 as? MatrixRefreshFailure, .busy)
@@ -354,7 +364,8 @@ final class MatrixCustodyTests: XCTestCase {
         _ = try await notification.accessToken(now: Date(timeIntervalSince1970: 280), minimumValidity: 30) { _ in
             calls += 1; return .init(response: response, jwks: Data())
         }
-        let token = try await app.accessToken(now: Date(timeIntervalSince1970: 300), minimumValidity: 60) { _ in
+        let token = try await app.accessToken(now: Date(timeIntervalSince1970: 300), minimumValidity: 60,
+                                              rejecting: .init(accessToken: original.session.accessToken)) { _ in
             calls += 1; throw OIDCGrantFailure.invalidResponse
         }
         XCTAssertEqual(calls, 1); XCTAssertEqual(token, "other-process-access")

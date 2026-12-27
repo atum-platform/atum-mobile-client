@@ -1695,24 +1695,7 @@ import AtumChat
                        "candidate selection never switches on a known slug")
     }
 
-    func testMobileVerificationLeaseAndDefaultAppRosterPoliciesFailClosed() throws {
-        let now = Date(timeIntervalSince1970: 1_000)
-        XCTAssertTrue(MobileMatrixVerificationPolicy.requiresRefresh(
-            expiresAt: now.addingTimeInterval(
-                MobileMatrixVerificationPolicy.minimumSessionLifetimeSeconds
-            ),
-            now: now
-        ))
-        XCTAssertFalse(MobileMatrixVerificationPolicy.requiresRefresh(
-            expiresAt: now.addingTimeInterval(
-                MobileMatrixVerificationPolicy.minimumSessionLifetimeSeconds + 1
-            ),
-            now: now
-        ))
-        XCTAssertTrue(MobileMatrixVerificationPolicy.requiresRefresh(
-            expiresAt: now.addingTimeInterval(-1),
-            now: now
-        ))
+    func testMobileLeaseAndDefaultAppRosterPoliciesFailClosed() throws {
         XCTAssertEqual(MobileMatrixLeasePolicy.sdkLeaseMilliseconds, 500)
         XCTAssertGreaterThan(MobileMatrixLeasePolicy.reopenDelayMilliseconds,
                              MobileMatrixLeasePolicy.sdkLeaseMilliseconds)

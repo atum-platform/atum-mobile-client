@@ -1785,12 +1785,7 @@ final class CaptureHeldRecoveryTests: XCTestCase {
         XCTAssertTrue(h.sends.isEmpty, "background delivery never sends an unconfirmed hold")
     }
 
-    /// Sol R1 P1 ordering: a check starts on capture session A, its refresh
-    /// waits through a keep-alive renewal that installs session B (A's gate
-    /// closes), and the refresh then succeeds. The check no longer exits on
-    /// A: it runs again from the start on B and ends in a confirmation, and
-    /// confirming on B still requires exactly the proposal the owner saw.
-    func testHeldCheckSurvivesACaptureSessionSwapDuringItsRefresh() async throws {
+    func testHeldCheckKeepsItsSessionAndConfirmsOnceAfterRefresh() async throws {
         let root = makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let queue = CaptureQueue(root: root)
@@ -1798,45 +1793,25 @@ final class CaptureHeldRecoveryTests: XCTestCase {
         try seedLegacyHold(id, in: queue, root: root, target: (secondary.assistantUserID, secondary.roomID))
         let h = Harness(destinations: [])
         h.settled = false
-        @MainActor final class Runtime {
-            var aCurrent = true
-            var bCurrent = false
-            var live: CaptureDelivery?
-        }
-        let runtime = Runtime()
-        let a = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(h),
-                                isCurrent: { runtime.aCurrent }, now: { h.date })
-        let b = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(h),
-                                isCurrent: { runtime.bCurrent }, now: { h.date })
-        runtime.live = a
-        var swaps = 0
+        let delivery = CaptureDelivery(queue: queue, root: root, owner: owner, assistantOperations: operations(h),
+                                       isCurrent: { true }, now: { h.date })
         var refreshes = 0
-
-        let checked = try await MobileSessionSwapRetry.run(current: { runtime.live }, onRetry: { swaps += 1 }) { delivery in
-            try await delivery.checkHeldRecovery(id: id, roster: { h.roster }, syncObservedAt: { nil },
-                                                 refresh: { _ in
-                refreshes += 1
-                // The renewal lands mid-refresh: A retires, B goes live, roster settles.
-                runtime.aCurrent = false
-                runtime.bCurrent = true
-                runtime.live = b
-                h.destinations = [self.primary, self.secondary]
-                h.settled = true
-            })
-        }
+        let checked = try await delivery.checkHeldRecovery(id: id, roster: { h.roster }, syncObservedAt: { nil },
+                                                           refresh: { _ in
+            refreshes += 1
+            h.destinations = [self.primary, self.secondary]
+            h.settled = true
+        })
         guard case let .confirm(proposal) = checked else { return XCTFail("expected a proposal, got \(checked)") }
-        XCTAssertEqual(swaps, 1)
-        XCTAssertEqual(refreshes, 1, "B found fresh inputs and needed no refresh")
+        XCTAssertEqual(refreshes, 1)
         XCTAssertEqual(proposal.destination, secondary)
-        XCTAssertFalse(a.isRecoveringHeld(id))
+        XCTAssertFalse(delivery.isRecoveringHeld(id))
         XCTAssertTrue(h.sends.isEmpty)
         XCTAssertEqual(try queue.items(owner: owner).first?.lastError, "roomChanged")
 
         // Confirm on the live session releases only the shown destination.
-        let released = try await MobileSessionSwapRetry.run(current: { runtime.live }) { delivery in
-            try await delivery.confirmHeldRecovery(proposal, roster: { h.roster }, syncObservedAt: { nil },
-                                                   refresh: nil)
-        }
+        let released = try await delivery.confirmHeldRecovery(proposal, roster: { h.roster },
+                                                                syncObservedAt: { nil }, refresh: nil)
         XCTAssertEqual(released, .queued)
         let item = try XCTUnwrap(queue.items(owner: owner).first)
         XCTAssertEqual(item.targetRoomID, secondary.roomID)

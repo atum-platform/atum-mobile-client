@@ -400,7 +400,7 @@ public extension DriveWriting {
         do {
             return try await AtumHTTPTransport.sendAuthorized(
                 policy: policy,
-                singleFlight: refreshCoordinator,
+                singleFlight: usesAccountGrant ? nil : refreshCoordinator,
                 authorize: authorization,
                 onRepeatedUnauthorized: onRepeatedRejection
             ) { _ in
@@ -1323,7 +1323,7 @@ public extension DriveWriting {
             return try await AtumHTTPTransport.sendAuthorized(
                 policy: policy,
                 isCurrent: isCurrent,
-                singleFlight: refreshCoordinator,
+                singleFlight: usesAccountGrant ? nil : refreshCoordinator,
                 authorize: authorization,
                 onRepeatedUnauthorized: onRepeatedRejection
             ) { token in

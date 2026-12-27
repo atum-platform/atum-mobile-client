@@ -105,7 +105,7 @@ final class SessionLifecyclePolicyTests: XCTestCase {
                        "sync stopped: nothing wakes in the background")
     }
 
-    func testAnExpiredSessionNeverStartsSyncOrWakesQueues() {
+    func testAnRetiredSessionNeverStartsSyncOrWakesQueues() {
         var policy = Policy()
         XCTAssertEqual(policy.handle(.scenePhase(.active, sessionIsCurrent: false)), [])
         _ = policy.handle(.syncState(.offline, sessionIsCurrent: false))
@@ -116,7 +116,7 @@ final class SessionLifecyclePolicyTests: XCTestCase {
                        "domain reads still refresh; the keep-alive renews the Matrix session")
     }
 
-    func testQueuedBackgroundStopSurvivesAnExpiredForeground() {
+    func testQueuedBackgroundStopSurvivesAnRetiredForeground() {
         var policy = Policy()
         _ = policy.handle(.scenePhase(.active, sessionIsCurrent: true))
         _ = policy.handle(.syncState(.running, sessionIsCurrent: true))
@@ -179,7 +179,7 @@ final class SessionLifecyclePolicyTests: XCTestCase {
         XCTAssertEqual(policy.handle(.backgroundGraceElapsed), [.stopSync, .endBackgroundTask])
     }
 
-    func testWillEnterForegroundWithExpiredSessionWaitsForCurrentSessionBeforeStartingSync() {
+    func testWillEnterForegroundWithRetiredSessionWaitsForCurrentSessionBeforeStartingSync() {
         var policy = Policy()
         _ = policy.handle(.scenePhase(.active, sessionIsCurrent: true))
         _ = policy.handle(.syncState(.running, sessionIsCurrent: true))
@@ -187,50 +187,7 @@ final class SessionLifecyclePolicyTests: XCTestCase {
         _ = policy.handle(.backgroundGraceElapsed)
         _ = policy.handle(.syncState(.terminated, sessionIsCurrent: false))
         XCTAssertEqual(policy.handle(.willEnterForeground(sessionIsCurrent: false)), [])
-        XCTAssertTrue(policy.shouldResetRenewalBackoff)
         XCTAssertEqual(policy.handle(.scenePhase(.active, sessionIsCurrent: true)),
                        [.refreshDomainReads, .startSync, .wakeSendQueues(.foreground)])
-        XCTAssertFalse(policy.shouldResetRenewalBackoff, "current session clears pending backoff reset")
-    }
-
-    func testForegroundReturnWithExpiredSessionSignalsSingleRenewalBackoffReset() {
-        // Cold launch and Control Center (inactive -> active) are not background returns.
-        var cold = Policy()
-        _ = cold.handle(.scenePhase(.active, sessionIsCurrent: false))
-        XCTAssertFalse(cold.shouldResetRenewalBackoff)
-        _ = cold.handle(.scenePhase(.inactive, sessionIsCurrent: false))
-        _ = cold.handle(.scenePhase(.active, sessionIsCurrent: false))
-        XCTAssertFalse(cold.shouldResetRenewalBackoff)
-
-        // Background -> willEnterForeground(false) arms the reset once; follow-up .active does not duplicate.
-        var viaWillEnter = Policy()
-        _ = viaWillEnter.handle(.scenePhase(.active, sessionIsCurrent: true))
-        _ = viaWillEnter.handle(.scenePhase(.background, sessionIsCurrent: true))
-        XCTAssertFalse(viaWillEnter.shouldResetRenewalBackoff)
-        _ = viaWillEnter.handle(.willEnterForeground(sessionIsCurrent: false))
-        XCTAssertTrue(viaWillEnter.shouldResetRenewalBackoff)
-        XCTAssertTrue(viaWillEnter.consumeRenewalBackoffReset())
-        XCTAssertFalse(viaWillEnter.consumeRenewalBackoffReset())
-        _ = viaWillEnter.handle(.scenePhase(.inactive, sessionIsCurrent: false))
-        _ = viaWillEnter.handle(.scenePhase(.active, sessionIsCurrent: false))
-        XCTAssertFalse(viaWillEnter.shouldResetRenewalBackoff, "same foreground trip must not signal twice")
-
-        // Background -> .active(false) directly (without willEnterForeground) also arms the reset.
-        var viaActive = Policy()
-        _ = viaActive.handle(.scenePhase(.active, sessionIsCurrent: true))
-        _ = viaActive.handle(.scenePhase(.background, sessionIsCurrent: false))
-        _ = viaActive.handle(.scenePhase(.active, sessionIsCurrent: false))
-        XCTAssertTrue(viaActive.shouldResetRenewalBackoff)
-        XCTAssertTrue(viaActive.consumeRenewalBackoffReset())
-
-        // Interrupted return clears unconsumed signal on re-entering background and re-arms next return.
-        var interrupted = Policy()
-        _ = interrupted.handle(.scenePhase(.background, sessionIsCurrent: false))
-        _ = interrupted.handle(.willEnterForeground(sessionIsCurrent: false))
-        XCTAssertTrue(interrupted.shouldResetRenewalBackoff)
-        _ = interrupted.handle(.scenePhase(.background, sessionIsCurrent: false))
-        XCTAssertFalse(interrupted.shouldResetRenewalBackoff)
-        _ = interrupted.handle(.willEnterForeground(sessionIsCurrent: false))
-        XCTAssertTrue(interrupted.shouldResetRenewalBackoff)
     }
 }

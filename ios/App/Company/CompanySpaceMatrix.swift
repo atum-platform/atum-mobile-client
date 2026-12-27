@@ -272,18 +272,18 @@ extension LiveMatrixSession {
     /// has no `/search` binding, so this mirrors the notifications read.
     func companySearchEndpoint() throws -> CompanySearchEndpoint {
         try runtime.requireCurrent()
-        let session = try runtime.client.session()
+        let session = runtime.ticket.session
         let url: URL
         do {
             url = try MatrixHomeserverHTTP.url(
-                homeserver: session.homeserverUrl,
+                homeserver: session.homeserver,
                 percentEncodedPath: "/_matrix/client/v3/search"
             )
         } catch {
             throw CompanySpaceMatrixFailure.invalid
         }
         let runtime = runtime
-        return CompanySearchEndpoint(url: url, bearer: session.accessToken,
+        return CompanySearchEndpoint(url: url, authorize: { try await runtime.accessToken(rejecting: $0) },
                                      stillCurrent: { try runtime.requireCurrent() })
     }
 
@@ -366,14 +366,13 @@ final class LiveCompanySearchTransport: CompanySearchTransport {
             } else {
                 url = endpoint.url
             }
-            let request = try MatrixHomeserverHTTP.makeRequest(
-                url: url,
-                method: "POST",
-                accessToken: endpoint.bearer,
-                body: body,
-                contentType: "application/json"
-            )
-            let response = try await MatrixHomeserverHTTP.send(request, acceptedStatuses: [200])
+            let response = try await MatrixHomeserverHTTP.sendAuthorized(
+                acceptedStatuses: [200], replaySafe: true,
+                dispatchGate: { (try? endpoint.stillCurrent()) != nil }, authorize: endpoint.authorize
+            ) { token in
+                try MatrixHomeserverHTTP.makeRequest(url: url, method: "POST", accessToken: token,
+                                                      body: body, contentType: "application/json")
+            }
             try endpoint.stillCurrent()
             return response.body
         } catch is MatrixHomeserverHTTP.Error {

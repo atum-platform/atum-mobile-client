@@ -9,9 +9,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 URL = "https://github.com/atum-platform/atum-matrix-rust-components-swift.git"
 IDENTITY = "atum-matrix-rust-components-swift"
-TAG = "26.12.17-atum.1"
-REVISION = "0885b34b7964f7899cfc3ee2dd32d76c30eedc06"
-CHECKSUM = "4bef13e8a23978146b1126d92a1987bb082b4376034ecb179004831393f66519"
+TAG = "26.12.17-atum.2"
+REVISION = "a315f858275b9889e1f02caf2276921fbeddd601"
+CHECKSUM = "3523cfc0555de6b4dc95703937a3aa9221d3280df23ce75dcc9a7ee5e8cbeeeb"
 STOCK_URL = "matrix-org/matrix-rust-components-swift"
 STOCK_REVISION = "55650a2320cc6e3264c1d5508a5094f8dd7e51a5"
 PROJECT = ROOT / "ios/AtumMobile.xcodeproj"
@@ -68,7 +68,11 @@ class PhoneSDKSelectionTests(unittest.TestCase):
             pack["patchSHA256"],
         )
         for value in (IDENTITY, TAG, REVISION, CHECKSUM, pack["upstreamRevision"],
-                      pack["patchSHA256"], pack["swiftDistribution"]["revision"]):
+                      pack["patchSHA256"],
+                      "d51565fb3b513241b0157c9f21f6181e50dc1177",
+                      "88380e0c24c68f7e691118cee6f8c9468ef0b451493b0ad0f6c11072f5bc4dbb",
+                      "a8f8ba8f09da8d5421b7033d23c70545fb2b42f5c42ce155dcdb9957e04a515c",
+                      pack["swiftDistribution"]["revision"]):
             self.assertIn(value, text)
         self.assertNotIn(STOCK_REVISION, text)
         license_bytes = (ROOT / "ios/App/Resources/MatrixRustSDK-LICENSE.txt").read_bytes()

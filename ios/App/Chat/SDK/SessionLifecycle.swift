@@ -37,7 +37,11 @@ final class SessionLifecycle: SessionLifecycleControlling {
     @ObservationIgnored private let syncService: SyncService
     @ObservationIgnored private let scenePhases: LiveScenePhaseRelay
     @ObservationIgnored private let sessionIsCurrent: @MainActor () -> Bool
-    @ObservationIgnored private let resetRenewalBackoff: @MainActor () -> Void
+    @ObservationIgnored private let retryAt: @MainActor () -> Date
+    @ObservationIgnored private var recovery: Task<Void, Never>?
+    @ObservationIgnored private var recentRefresh = Date.distantPast
+    @ObservationIgnored private var retryAfter = Date.distantPast
+    @ObservationIgnored private var queueFailure: Date?
     @ObservationIgnored private let refreshDomainReads: @MainActor () -> Void
     @ObservationIgnored private let transportChanged: @MainActor (SessionLifecyclePolicy.SyncState) -> Void
     @ObservationIgnored private let sendQueueWakeScope: @MainActor (_ readsServer: Bool) async -> SendQueueWakeScope
@@ -63,7 +67,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
 
     init(client: Client, syncService: SyncService, scenePhases: LiveScenePhaseRelay = .shared,
          sessionIsCurrent: @escaping @MainActor () -> Bool,
-         resetRenewalBackoff: @escaping @MainActor () -> Void = {},
+         retryAt: @escaping @MainActor () -> Date = { .distantPast },
          refreshDomainReads: @escaping @MainActor () -> Void,
          transportChanged: @escaping @MainActor (SessionLifecyclePolicy.SyncState) -> Void,
          sendQueueWakeScope: @escaping @MainActor (_ readsServer: Bool) async -> SendQueueWakeScope = { _ in .all }) {
@@ -71,7 +75,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
         self.syncService = syncService
         self.scenePhases = scenePhases
         self.sessionIsCurrent = sessionIsCurrent
-        self.resetRenewalBackoff = resetRenewalBackoff
+        self.retryAt = retryAt
         self.refreshDomainReads = refreshDomainReads
         self.transportChanged = transportChanged
         self.sendQueueWakeScope = sendQueueWakeScope
@@ -85,7 +89,9 @@ final class SessionLifecycle: SessionLifecycleControlling {
         }
         stateObserver = observer
         stateHandle = syncService.state(listener: observer)
-        let logger = SessionSendQueueLogger()
+        let logger = SessionSendQueueLogger { [weak self] in
+            Task { @MainActor [weak self] in self?.queueFailed() }
+        }
         queueLogger = logger
         queueHandle = client.subscribeToSendQueueStatus(listener: logger)
         scenePhaseToken = scenePhases.observe { [weak self] in self?.scenePhaseChanged($0) }
@@ -100,6 +106,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
     func stop() async {
         guard started else { return }
         started = false
+        recovery?.cancel(); recovery = nil
         wakeGeneration &+= 1
         pendingWakeReason = nil
         lastWake = nil
@@ -176,10 +183,57 @@ final class SessionLifecycle: SessionLifecycleControlling {
         syncState = policy.syncState
         if showsConnectionGlyph != policy.showsConnectionGlyph { showsConnectionGlyph = policy.showsConnectionGlyph }
         transportChanged(value)
+        if value == .error { scheduleRecovery() }
+    }
+
+    // A recoverable send can disable just its own queue while sync remains
+    // healthy. Correlate both event orders without treating generic errors
+    // as proof of an authentication failure.
+    func refreshSettled(recovered: Bool) {
+        recentRefresh = Date()
+        if recovered {
+            retryAfter = .distantPast
+            recovery?.cancel()
+            recovery = nil
+        }
+        if let queueFailure, Date().timeIntervalSince(queueFailure) > 35 { self.queueFailure = nil }
+        if queueFailure != nil || syncState == .error { scheduleRecovery() }
+    }
+
+    private func queueFailed() {
+        guard started else { return }
+        queueFailure = Date()
+        if Date().timeIntervalSince(recentRefresh) < 35 { scheduleRecovery() }
+    }
+
+    private func scheduleRecovery() {
+        guard started, scenePhases.phase == .active, recovery == nil else { return }
+        let delay = max(1, max(retryAfter, retryAt()).timeIntervalSinceNow)
+        recovery = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled else { return }
+            self.recovery = nil
+            guard self.started, self.scenePhases.phase == .active else { return }
+            self.retryAfter = Date().addingTimeInterval(30)
+            guard self.sessionIsCurrent() else { return }
+            if self.retryAt() > Date() {
+                self.scheduleRecovery()
+                return
+            }
+            if self.syncState == .error {
+                self.enqueueWhileCurrent { [weak self] in
+                    guard let self, self.scenePhases.phase == .active, self.syncState == .error else { return }
+                    await self.syncService.start()
+                }
+            }
+            if self.queueFailure != nil {
+                self.queueFailure = nil
+                self.wakeSendQueues(reason: "auth_recovered")
+            }
+        }
     }
 
     private func run(_ actions: [SessionLifecyclePolicy.Action]) {
-        if policy.consumeRenewalBackoffReset() { resetRenewalBackoff() }
         for action in actions {
             switch action {
             case .startSync:
@@ -261,7 +315,7 @@ final class SessionLifecycle: SessionLifecycleControlling {
 
     /// Discovers rooms that currently have unsent requests in storage so
     /// consent-scoped wakes only enable queues with pending work and leave
-    /// idle rooms cold. (`MatrixRustSDK 26.12.17-atum.1` enters the Tokio
+    /// idle rooms cold. (`MatrixRustSDK 26.12.17-atum.2` enters the Tokio
     /// runtime inside `Room::enable_send_queue`, superseding the earlier
     /// `ATUM-MOBILE-IOS-4` panic workaround while preserving the `f2dbba4a`
     /// consent-fence invariant.)
@@ -349,7 +403,10 @@ private final class PendingSendQueueRoomRecorder: SendQueueRoomUpdateListener, @
 }
 
 private final class SessionSendQueueLogger: SendQueueRoomErrorListener, @unchecked Sendable {
+    private let failed: @Sendable () -> Void
+    init(failed: @escaping @Sendable () -> Void) { self.failed = failed }
     func onError(roomId: String, error: ClientError) {
+        failed()
         LiveFlowLog.sendQueue(.roomDisabled, outcome: Self.failureClass(error), roomID: roomId)
     }
 

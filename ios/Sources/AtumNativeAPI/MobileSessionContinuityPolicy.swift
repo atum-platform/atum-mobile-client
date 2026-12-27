@@ -50,101 +50,6 @@ public enum MobileSessionContinuityPolicy {
         }
     }
 
-    // MARK: Renewing the runtime
-
-    /// How a runtime replacement gets its grant.
-    public enum RenewalGrant: Equatable, Sendable {
-        /// Custody's grant already outlives what the caller needs (a spend
-        /// that completed but was never installed, or a session that only
-        /// needs rebuilding): rebuild on it and spend nothing.
-        case resumeStored
-        /// Spend the refresh token for a new grant.
-        case spend
-        /// Custody refused: stop. No automatic attempt follows (`RenewalRetry`).
-        case stop
-        /// Custody could not be read: try again later, spending nothing.
-        case retryLater
-    }
-
-    /// Decided before the working session is touched. `requiredLifetimeSeconds`
-    /// is what the caller needs from the grant: the keep-alive's lead
-    /// (`MobileMatrixSessionKeepAlivePolicy.refreshLeadSeconds`) for a renewal
-    /// or a rebuild, a verification ceremony's minimum
-    /// (`MobileMatrixVerificationPolicy.minimumSessionLifetimeSeconds`). Every
-    /// caller asks only when the runtime's own grant falls short of that, so
-    /// a stored grant that does not is the runtime's grant and is spent.
-    /// A rebuild prompted by a committed successor only needs an unexpired
-    /// grant. If none is usable, this attempt leaves custody untouched.
-    public static func renewalGrant(custody: CustodyGrant, now: Date,
-                                    requiredLifetimeSeconds: TimeInterval, rebuildStoredOnly: Bool = false) -> RenewalGrant {
-        switch custody {
-        case .refused: return .stop
-        case .unreadable: return .retryLater
-        case let .ready(expiresAt):
-            let remaining = expiresAt.timeIntervalSince(now)
-            if rebuildStoredOnly { return remaining.isFinite && remaining > 0 ? .resumeStored : .retryLater }
-            return remaining.isFinite && remaining > requiredLifetimeSeconds ? .resumeStored : .spend
-        }
-    }
-
-    /// How one renewal attempt ended.
-    public enum RenewalResult: String, Equatable, Sendable {
-        /// The replacement runtime is installed.
-        case renewed
-        /// The account server could not be reached before anything was
-        /// spent. Costs nothing; the keep-alive's own 30 s spacing applies.
-        case unreachable
-        /// A failure after the reachability check (custody unreadable, the
-        /// runtime would not open, the renewed session was not current).
-        case failed
-        /// Custody refused (`CustodyGrant.refused`), before or after the attempt.
-        case custodyRefused = "custody_refused"
-        /// The session or installation changed during the attempt.
-        case superseded
-    }
-
-    /// Automatic renewals (the foreground keep-alive and a session that
-    /// reported itself invalid) after failures: 30 s, then 2 min, then every
-    /// 10 min, never every 30 s forever. A custody refusal stops them until a
-    /// renewal succeeds; the person can still ask (pull-to-refresh), which
-    /// reads custody again and spends nothing while it refuses.
-    public struct RenewalRetry: Equatable, Sendable {
-        public static let spacingSeconds: [TimeInterval] = [30, 120, 600]
-
-        public private(set) var consecutiveFailures = 0
-        public private(set) var lastFailureAt: Date?
-        public private(set) var custodyRefused = false
-
-        public init() {}
-
-        public mutating func record(_ result: RenewalResult, at now: Date) {
-            switch result {
-            case .renewed:
-                self = RenewalRetry()
-            case .failed:
-                consecutiveFailures += 1
-                lastFailureAt = now
-            case .custodyRefused:
-                custodyRefused = true
-                lastFailureAt = now
-            case .unreachable, .superseded:
-                break
-            }
-        }
-
-        /// Seconds before the next automatic attempt may run (0: now), or
-        /// nil when custody refused and no automatic attempt runs.
-        public func automaticWait(now: Date) -> TimeInterval? {
-            if custodyRefused { return nil }
-            guard consecutiveFailures > 0, let lastFailureAt else { return 0 }
-            let spacing = Self.spacingSeconds[min(consecutiveFailures, Self.spacingSeconds.count) - 1]
-            let elapsed = now.timeIntervalSince(lastFailureAt)
-            // A clock that moved backwards never strands the retry.
-            guard elapsed.isFinite, elapsed >= 0 else { return 0 }
-            return max(0, spacing - elapsed)
-        }
-    }
-
     // MARK: Launch
 
     /// Where a launch failure happened.
@@ -214,18 +119,6 @@ public enum MobileSessionContinuityPolicy {
         case .unreadable: .retryLater
         case .refused, nil: .archiveThenSignIn
         }
-    }
-
-    /// In the product after custody refused: seconds until the sign-in
-    /// screen replaces the chats (0: now), or nil while custody has not
-    /// refused. The working session keeps running until its access token
-    /// expires (sends still go out); after that nothing can sync or send on
-    /// it, so the expired-session screen with "Đăng nhập lại" shows
-    /// (decision 11) instead of stale chats with the connection glyph.
-    public static func secondsUntilSignIn(custodyRefused: Bool, sessionExpiresAt: Date, now: Date) -> TimeInterval? {
-        guard custodyRefused else { return nil }
-        let remaining = sessionExpiresAt.timeIntervalSince(now)
-        return remaining.isFinite ? max(0, remaining) : 0
     }
 
     /// A launch that could not open a Matrix session is retried on a return
