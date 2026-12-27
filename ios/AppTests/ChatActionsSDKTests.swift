@@ -419,8 +419,12 @@ final class ChatActionsSDKTests: XCTestCase {
         let room = try await client.joinRoomById(roomId: "!fixture:example.test")
         let cached = try await room.latestEncryptionState()
         XCTAssertEqual(cached, .notEncrypted)
-        let timeline = try await room.timeline()
-        XCTAssertTrue(room.isSendQueueEnabled())
+        let mapper = ItemMapperRoom(roomID: room.id(), context: RoomContext(kind: .person, ownUserID: room.ownUserId()),
+                                    isEncrypted: false, knownNames: [:], catalogBotUserIDs: [], languageCode: "en")
+        let controller = try await RoomTimelineController.make(room: room, mapperRoom: mapper, generation: 1,
+                                                                aliases: [:], clock: { Date() })
+        defer { controller.close() }
+        room.enableSendQueue(enable: false)
 
         var bytes = Data(repeating: 0, count: 48)
         bytes.replaceSubrange(0..<4, with: "OggS".utf8)
@@ -439,7 +443,10 @@ final class ChatActionsSDKTests: XCTestCase {
         let errorHandle = client.subscribeToSendQueueStatus(listener: errors)
         defer { errorHandle.cancel() }
 
-        let handle = try timeline.sendPreparedAttachment(attachment, caption: nil, mentions: nil, replyTo: nil)
+        XCTAssertThrowsError(try controller.enqueueVoice(attachment, room: room, isCurrent: { false }))
+        XCTAssertFalse(room.isSendQueueEnabled())
+        let handle = try controller.enqueueVoice(attachment, room: room, isCurrent: { true })
+        XCTAssertTrue(room.isSendQueueEnabled())
         try await handle.join()
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
         while server.sendCount == 0, errors.count == 0, ContinuousClock.now < deadline {
@@ -495,26 +502,40 @@ final class ChatActionsSDKTests: XCTestCase {
         let attachment = try await AttachmentPreparer.shared.prepareVoiceNote(note, extraContentJSON: extra)
         defer { Task { await AttachmentPreparer.shared.remove(attachment) } }
 
-        let writer = try await ChatActionsHomeserver.client(endpoint: endpoint, directory: directory, token: "fixture-writer")
-        let room = try await writer.joinRoomById(roomId: "!fixture:example.test")
-        let timeline = try await room.timeline()
-        let handle = try timeline.sendPreparedAttachment(attachment, caption: nil, mentions: nil, replyTo: nil)
-        try await handle.join()
-        let firstDeadline = ContinuousClock.now.advanced(by: .seconds(15))
-        while server.transactionAttempts.isEmpty, ContinuousClock.now < firstDeadline {
-            try await Task.sleep(for: .milliseconds(25))
+        func enqueueAndLoseAcknowledgment() async throws {
+            let writer = try await ChatActionsHomeserver.client(endpoint: endpoint, directory: directory, token: "fixture-writer")
+            let room = try await writer.joinRoomById(roomId: "!fixture:example.test")
+            let timeline = try await room.timeline()
+            let errors = QueueErrorRecorder()
+            let subscription = writer.subscribeToSendQueueStatus(listener: errors)
+            defer { subscription.cancel() }
+            let handle = try timeline.sendPreparedAttachment(attachment, caption: nil, mentions: nil, replyTo: nil)
+            try await handle.join()
+            await AttachmentPreparer.shared.remove(attachment)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while errors.count == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertFalse(room.isSendQueueEnabled(), "the writer must park the unacknowledged PUT")
+            try await writer.pause()
         }
-        try await writer.pause()
+        try await enqueueAndLoseAcknowledgment()
+        let writerAttempts = server.transactionAttempts.count
+        XCTAssertGreaterThan(writerAttempts, 0)
         XCTAssertEqual(server.sendCount, 1)
         XCTAssertEqual(server.uploadCount, 1)
 
         // Recreate client on the same SQLite store and wake SendQueue.
         let reader = try await ChatActionsHomeserver.client(endpoint: endpoint, directory: directory, token: "fixture-restored")
-        await reader.enableAllSendQueues(enable: true)
-        let retryDeadline = ContinuousClock.now.advanced(by: .seconds(15))
-        while server.transactionAttempts.count < 2, ContinuousClock.now < retryDeadline {
-            try await Task.sleep(for: .milliseconds(25))
+        let delivered = expectation(description: "Apple bridge observes the restored voice event")
+        let transport = MatrixSDKAppleToDeviceTransport(client: reader)
+        let subscription = try await transport.subscribeToSentEvents { roomID, eventID in
+            if roomID == "!fixture:example.test", eventID == "$forwarded" { delivered.fulfill() }
         }
+        defer { subscription.cancel() }
+        await reader.enableAllSendQueues(enable: true)
+        await fulfillment(of: [delivered], timeout: 15)
+        XCTAssertGreaterThan(server.transactionAttempts.count, writerAttempts, "restored client must retry")
         XCTAssertEqual(Set(server.transactionAttempts).count, 1, "retry must reuse the original txnId")
         XCTAssertEqual(server.sendCount, 1, "Synapse dedup prevents a duplicate voice turn")
         XCTAssertEqual(server.uploadCount, 1, "already-uploaded media is reused from SQLite")

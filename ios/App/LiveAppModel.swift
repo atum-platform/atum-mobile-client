@@ -1723,6 +1723,9 @@ final class LiveAppModel {
             // failure fails this sign-out (and the next launch retries it), so
             // `.signedOut` never leaves saved titles or destinations on disk.
             try appleSources.purge()
+            if usesLiveAccountCleanup {
+                try AttachmentPreparer.purgeLegacyVoiceNotes(accountID: current.runtime.ticket.session.userID)
+            }
             let recoverySavePresent = try checkedReceipt()
             if preserveHistory {
                 _ = try strandedArchive.archive(revocations: oidcRevocations, expectedInstallation: current.installation)
@@ -1888,6 +1891,7 @@ final class LiveAppModel {
             appleSources.beginSignOut()
             appleSources.setFeatureEnabled(AppleSourcesFeatureFlag.isEnabled(betaFeatures: false))
             try appleSources.purge()
+            if usesLiveAccountCleanup { try AttachmentPreparer.purgeLegacyVoiceNotes() }
             _ = try strandedArchive.archive(revocations: oidcRevocations,
                                              expectedInstallation: installation)
             try localSignOut?.archiveJournalAfterRecovery()
@@ -10072,6 +10076,7 @@ final class LiveAppModel {
                                     code: receipt.purgePending ? "purge_pending" : "purged")
                 // REQ-APPLE-INTEGRATIONS-01 (Sol R1 P1 #4).
                 try appleSources.purge()
+                if usesLiveAccountCleanup { try AttachmentPreparer.purgeLegacyVoiceNotes() }
                 RetiredCaptureRoomStore.clearAll()
                 CaptureOwnerCache.clear(defaults: captureDefaults)
                 lockedCaptureOwner = nil

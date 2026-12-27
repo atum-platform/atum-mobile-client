@@ -360,7 +360,7 @@ extension LiveConversationStore {
         let opened = timelineGeneration, epoch = matrix.sessionEpoch
         let current: @MainActor () -> Bool = { [weak self, weak activeController] in
             guard let self, let activeController else { return false }
-            return self.allowsVoiceNoteComposer && self.activeVoiceNoteController === activeController
+            return !Task.isCancelled && self.allowsVoiceNoteComposer && self.activeVoiceNoteController === activeController
                 && self.timelineGeneration == opened
                 && matrix.sessionEpoch == epoch && matrix.runtime.ticket.session.userID == self.ownUserID
                 && room.id() == self.roomID && room.ownUserId() == self.ownUserID && room.membership() == .joined
@@ -392,11 +392,10 @@ extension LiveConversationStore {
         let attachment = try await AttachmentPreparer.shared.prepareVoiceNote(
             note, extraContentJSON: extraContentJSON
         )
-        guard current(), SDKTimelineSource.cachedEncryption(of: room) == finalEncrypted else {
-            await AttachmentPreparer.shared.remove(attachment)
-            throw VoiceNoteMatrixError.unavailable
+        try await enqueueVoiceAttachment(attachment, on: activeController, room: room) {
+            current() && SDKTimelineSource.cachedEncryption(of: room) == finalEncrypted
+                && (self.roomIsEncrypted != true || finalEncrypted)
         }
-        try await enqueueVoiceAttachment(attachment, on: activeController, isCurrent: current)
         return .sent
     }
 }

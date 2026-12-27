@@ -146,12 +146,16 @@ final class ChatActionsHomeserver: @unchecked Sendable {
                 }
                 let id = sends.count == 1 ? "$forwarded" : "$message\(sends.count)"
                 eventIDsByTransaction[transaction] = id
-                if dropFirstSendAcknowledgment && attempts.count == 1 { connection.cancel(); return }
                 response = ["event_id": id]
             } else {
                 status = "400 Bad Request"
                 response = ["errcode": "M_BAD_JSON"]
             }
+            // A writer may retry inside the SDK before the room queue parks.
+            // In the restart fixture only the restored client can receive an ACK.
+            if dropFirstSendAcknowledgment && (attempts.count == 1 || headers.contains(where: {
+                $0.lowercased() == "authorization: bearer fixture-writer"
+            })) { connection.cancel(); return }
         } else if path.contains("/event/"), let content = sends.first {
             response = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
                         "event_id": "$forwarded", "room_id": "!fixture:example.test", "origin_server_ts": 1]

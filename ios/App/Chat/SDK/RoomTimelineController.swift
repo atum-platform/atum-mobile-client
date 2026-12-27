@@ -429,6 +429,18 @@ final class RoomTimelineController {
         try await SendQueueRules.send(attachment: attachment, caption: caption, replyTo: replyToEventID, on: source, woke: logWake)
     }
 
+    // Keep the final account, consent and encryption checks, room wake and
+    // SDK handoff in one MainActor turn. The join can safely suspend afterwards.
+    func enqueueVoice(_ attachment: OutgoingChatAttachment, room: Room,
+                      isCurrent: @MainActor () -> Bool) throws -> SendAttachmentJoinHandle {
+        try Task.checkCancellation()
+        guard !isClosed, let timeline = rosterTimeline, isCurrent() else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        SendQueueRules.wakeIfDisabled(room, woke: logWake)
+        return try timeline.sendPreparedAttachment(attachment, caption: nil, mentions: nil, replyTo: nil)
+    }
+
     func edit(_ ref: ChatEventRef, text: String) async throws { try await source.edit(ref, text: text) }
     func redact(_ ref: ChatEventRef) async throws { try await source.redact(ref) }
     func toggleReaction(_ ref: ChatEventRef, key: String) async throws { try await source.toggleReaction(ref, key: key) }
@@ -501,6 +513,15 @@ final class RoomTimelineController {
 }
 
 // MARK: - MatrixRustSDK Timeline Source
+
+extension SendQueueRules {
+    /// Synchronous counterpart for a registered SDK room with a live timeline.
+    static func wakeIfDisabled(_ room: Room, woke: (Wake) -> Void) {
+        guard !room.isSendQueueEnabled() else { return }
+        room.enableSendQueue(enable: true)
+        woke(.beforeSend)
+    }
+}
 
 private enum SDKTimelineInput: Sendable {
     case diffs([TimelineDiff]), pagination(PaginationState), outputBoundary(UUID)

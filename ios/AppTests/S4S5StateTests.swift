@@ -353,6 +353,31 @@ final class S4S5StateTests: XCTestCase {
         XCTAssertTrue(draft.filesByDisplayID.isEmpty)
     }
 
+    @MainActor
+    func testVoiceAbortDropsPlaybackMappingButWaitsForSDKIngestionBeforeUnlinking() async throws {
+        var bytes = Data(repeating: 0, count: 48)
+        bytes.replaceSubrange(0..<4, with: "OggS".utf8)
+        bytes[26] = 1
+        bytes.replaceSubrange(28..<36, with: "OpusHead".utf8)
+        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: [20]))
+        let note = try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
+        let voice = try await AttachmentPreparer.shared.prepareVoiceNote(note, extraContentJSON: nil)
+        defer { Task { await AttachmentPreparer.shared.remove(voice) } }
+        let draft = ConversationLocalMediaDraft()
+        draft.append([voice])
+        let row = localEcho(id: "local.abort", attachment: voice)
+        XCTAssertEqual(draft.match(rows: [row])[row.id]?.path, voice.filePath)
+        draft.didAbortVoice(rowID: row.id)
+        XCTAssertTrue(draft.filesByDisplayID.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: voice.filePath))
+        draft.didJoin(voice)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while FileManager.default.fileExists(atPath: voice.filePath), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: voice.filePath))
+    }
+
     private func localEcho(id: String, attachment: OutgoingChatAttachment) -> ChatRow {
         let kind: ChatItem.Kind = switch attachment.kind {
         case let .image(width, height, _): .image(width: Double(width), height: Double(height))
