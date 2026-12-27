@@ -85,7 +85,10 @@ class PhoneSDKSelectionTests(unittest.TestCase):
 
     def test_founder_reconciliation_uses_the_selected_authoritative_fetch(self):
         runtime = (ROOT / "ios/App/MatrixLiveRuntime.swift").read_text()
-        model = (ROOT / "ios/App/LiveAppModel.swift").read_text()
+        model = "\n".join(
+            path.read_text()
+            for path in sorted((ROOT / "ios/App").glob("LiveAppModel*.swift"))
+        )
         self.assertIn("room.fetchGlobalAccountDataRaw(", runtime)
         self.assertIn("fetchFounderChatMarker(roomID: roomID)", model)
 
