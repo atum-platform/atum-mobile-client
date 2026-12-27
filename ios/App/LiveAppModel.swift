@@ -224,7 +224,7 @@ final class LiveAppModel {
     }
 
     @MainActor
-    private final class CompanyWorkLiveBinding {
+    final class CompanyWorkLiveBinding {
         let clientBridge = CompanyWorkScopedClient()
         let signerBridge = CompanyWorkLiveSigner()
         let store: CompanyWorkStore
@@ -472,8 +472,10 @@ final class LiveAppModel {
     @ObservationIgnored weak var domainRefreshForClient: OIDCGrantRefresh?
     /// The vendored copy pack, read once for the roster's waiting line.
     let copyCatalog: AtumCopy?
-    @ObservationIgnored private var clients: MASPublicClients?
-    @ObservationIgnored var metadata: MASMetadata?
+    // AccountDeletionSheet builds its service during view initialization.
+    // Keep both inputs observable through accountDeletionService().
+    private var clients: MASPublicClients?
+    private(set) var metadata: MASMetadata?
     var context: Context? {
         willSet {
             if context?.runtime !== newValue?.runtime { context?.runtime.retireRefresh() }
@@ -1226,14 +1228,14 @@ final class LiveAppModel {
     @ObservationIgnored var companyConfigured = false
     @ObservationIgnored var companyAccountID: String?
 
-    private enum RoomMutationKind: Hashable {
+    enum RoomMutationKind: Hashable {
         case unread
         case pinned
         case muted
         case lowPriority
     }
 
-    private struct RoomMutationKey: Hashable {
+    struct RoomMutationKey: Hashable {
         let roomID: String
         let kind: RoomMutationKind
     }

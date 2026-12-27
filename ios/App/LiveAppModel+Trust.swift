@@ -987,7 +987,7 @@ extension LiveAppModel {
         assistantProjectionBinding(roomID: roomID)?.id
     }
 
-    private typealias AssistantProjectionBinding = (
+    typealias AssistantProjectionBinding = (
         agent: AgentsResponse.Agent, client: NativeDomainClient, accountID: String,
         id: AssistantPlaceBindingID, isCurrent: NativeDispatchGate
     )
