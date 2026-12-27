@@ -867,13 +867,6 @@ final class LiveAppModel {
     /// teardown, and account switch so cross-account state can never bleed.
     @ObservationIgnored private let chatMemoryBridge = ChatMemoryDomainBridge()
     @ObservationIgnored private(set) lazy var chatMemoryStore = ChatMemoryStore(client: chatMemoryBridge)
-    /// REQ-VOICE-RETRY-LOST-ACK-01: the composer voice-send journal, keyed by
-    /// account, room and draft. Every sign-out removes the account's entries.
-    @ObservationIgnored private(set) lazy var voiceNoteSendJournal: VoiceNoteSendJournal = {
-        let journal = VoiceNoteSendJournal()
-        journal.pruneExpired(now: Date())
-        return journal
-    }()
     @ObservationIgnored private var chatMemoryControllers = [ChatMemoryRoomKey: ChatMemoryRoomController]()
 
     private func syncChatMemoryScope(clientReplaced: Bool = false) {
@@ -1731,7 +1724,7 @@ final class LiveAppModel {
             // `.signedOut` never leaves saved titles or destinations on disk.
             try appleSources.purge()
             if usesLiveAccountCleanup {
-                try voiceNoteSendJournal.removeAccount(current.runtime.ticket.session.userID)
+                try AttachmentPreparer.purgeLegacyVoiceNotes(accountID: current.runtime.ticket.session.userID)
             }
             let recoverySavePresent = try checkedReceipt()
             if preserveHistory {
@@ -1898,7 +1891,7 @@ final class LiveAppModel {
             appleSources.beginSignOut()
             appleSources.setFeatureEnabled(AppleSourcesFeatureFlag.isEnabled(betaFeatures: false))
             try appleSources.purge()
-            if usesLiveAccountCleanup { try voiceNoteSendJournal.removeAll() }
+            if usesLiveAccountCleanup { try AttachmentPreparer.purgeLegacyVoiceNotes() }
             _ = try strandedArchive.archive(revocations: oidcRevocations,
                                              expectedInstallation: installation)
             try localSignOut?.archiveJournalAfterRecovery()
@@ -5199,25 +5192,14 @@ final class LiveAppModel {
         voiceNoteDestination(for: store) != nil
     }
 
-    /// On attach, restore only an interrupted submission. Record also checks
-    /// here in case room admission was still loading when the chat opened.
-    func voiceNoteEngine(for store: LiveConversationStore, restoringOnly: Bool = false) -> VoiceNoteEngine? {
+    /// Builds or returns the composer voice-note engine for the open chat.
+    func voiceNoteEngine(for store: LiveConversationStore) -> VoiceNoteEngine? {
         guard let destination = voiceNoteDestination(for: store),
               let context, context.runtime.ticket.session.userID == store.ownUserID,
               liveMatrix?.runtime === context.runtime,
               (try? context.runtime.requireCurrent()) != nil else { return nil }
         if let engine = store.voiceNoteEngine { return engine }
-        let assistantID: String? = switch destination {
-        case .people: nil
-        case let .assistant(userID): userID
-        }
-        let scope = VoiceNoteRecoveryScope(installationID: context.installation.id, assistantID: assistantID)
-        let journal = voiceNoteSendJournal
-        let accountID = store.ownUserID, roomID = store.roomID
-        let recovered: (draft: VoiceNoteDraft, protectedGeneration: Int64?)?
-        do { recovered = try journal.recover(accountID: accountID, roomID: roomID, scope: scope) }
-        catch { return nil }
-        if restoringOnly && recovered == nil { return nil }
+        let installationID = context.installation.id
         let accountGeneration = appAccountGeneration
         // The same recording can return for transcription consent or retry.
         // An intervening GET may already have moved the room back to included.
@@ -5234,7 +5216,7 @@ final class LiveAppModel {
                 let isCurrent: @MainActor @Sendable () -> Bool = { [weak self, weak store, weak matrix] in
                     guard let self, let store, let matrix else { return false }
                     return self.appAccountGeneration == accountGeneration && self.liveMatrix === matrix
-                        && self.context?.runtime === matrix.runtime && self.context?.installation.id == scope.installationID
+                        && self.context?.runtime === matrix.runtime && self.context?.installation.id == installationID
                         && self.voiceNoteDestination(for: store) == destination
                         && (try? matrix.runtime.requireCurrent()) != nil
                 }
@@ -5243,8 +5225,6 @@ final class LiveAppModel {
                 }
                 let room = try matrix.room(id: store.roomID)
                 var memoryGate: NativeDispatchGate?
-                // REQ-VOICE-RETRY-LOST-ACK-01: every attempt, including a retry
-                // that only reconciles a lost acknowledgement, passes this first.
                 var assistantAdmitted = false
                 let admit: @MainActor (@escaping @MainActor () -> Bool) async throws -> VoiceNoteDeliveryAdmission = {
                     [weak self, weak store] current in
@@ -5314,26 +5294,13 @@ final class LiveAppModel {
                     guard current(), memoryGate?() != false else { throw VoiceNoteMatrixError.unavailable }
                     return .admitted(provider: provider, verifiedEncrypted: verifiedEncrypted)
                 }
-                let result = try await store.sendVoiceNote(draft, journal: self.voiceNoteSendJournal, room: room,
-                                                           matrix: matrix, recoveryScope: scope,
-                                                           protectedGeneration: { protectedRecording?.generation },
-                                                           admit: admit) {
+                let result = try await store.sendVoiceNote(draft, room: room, matrix: matrix, admit: admit) {
                     isCurrent() && memoryGate?() != false && (!assistantAdmitted || self.aiProviderConsent == .allowed)
                 }
                 if result == .sent { protectedRecording = nil }
                 return result
             }
         )
-        if let recovered {
-            if let intended = recovered.protectedGeneration {
-                protectedRecording = (recovered.draft.preview.url, intended)
-            }
-            engine.restore(recovered.draft)
-        }
-        engine.onDiscard = { draft in
-            VoiceNoteDeliveryCoordinator(journal: journal)
-                .discard(VoiceNoteSendKey(accountID: accountID, roomID: roomID, draftID: draft.id))
-        }
         store.voiceNoteEngine = engine
         return engine
     }
@@ -7664,7 +7631,6 @@ final class LiveAppModel {
             if conversation.initialTimelineState == .unavailable {
                 self.conversationAttachSession = nil
             } else {
-                _ = self.voiceNoteEngine(for: conversation, restoringOnly: true)
                 if self.widgetRouter.pendingDeepLinkRoomID == nil {
                     self.domainReadScheduler.endPushHydration(roomID: roomID)
                 }
@@ -10110,7 +10076,7 @@ final class LiveAppModel {
                                     code: receipt.purgePending ? "purge_pending" : "purged")
                 // REQ-APPLE-INTEGRATIONS-01 (Sol R1 P1 #4).
                 try appleSources.purge()
-                if usesLiveAccountCleanup { try voiceNoteSendJournal.removeAll() }
+                if usesLiveAccountCleanup { try AttachmentPreparer.purgeLegacyVoiceNotes() }
                 RetiredCaptureRoomStore.clearAll()
                 CaptureOwnerCache.clear(defaults: captureDefaults)
                 lockedCaptureOwner = nil

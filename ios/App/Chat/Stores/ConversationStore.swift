@@ -69,6 +69,7 @@ final class ConversationLocalMediaDraft {
     private var pending = [OutgoingChatAttachment]()
     private var matched = [String: OutgoingChatAttachment]()
     private var joining = Set<String>()
+    private var abortedWhileJoining = Set<String>()
     private(set) var filesByDisplayID = [String: URL]()
 
     func append(_ values: [OutgoingChatAttachment]) {
@@ -78,10 +79,25 @@ final class ConversationLocalMediaDraft {
 
     func didJoin(_ attachment: OutgoingChatAttachment) {
         joining.remove(attachment.id)
+        if abortedWhileJoining.remove(attachment.id) != nil {
+            Task { await AttachmentPreparer.shared.remove(attachment) }
+        }
+    }
+
+    func didAbortVoice(rowID: String) {
+        guard let attachment = matched[rowID], case .voice = attachment.kind else { return }
+        matched[rowID] = nil
+        filesByDisplayID[rowID] = nil
+        if joining.contains(attachment.id) {
+            abortedWhileJoining.insert(attachment.id)
+        } else {
+            Task { await AttachmentPreparer.shared.remove(attachment) }
+        }
     }
 
     func removePending(ids: Set<String>) {
         joining.subtract(ids)
+        abortedWhileJoining.subtract(ids)
         pending.removeAll { ids.contains($0.id) }
         for (rowID, value) in matched where ids.contains(value.id) {
             matched[rowID] = nil
@@ -114,7 +130,12 @@ final class ConversationLocalMediaDraft {
     }
 
     private func kindMatches(_ pending: OutgoingChatAttachment, row: ChatRow) -> Bool {
-        switch (pending.kind, row.item.kind) { case (.image, .image), (.file, .file): true; default: false }
+        switch (pending.kind, row.item.kind) {
+        case (.image, .image): true
+        case (.file, .file): row.item.media?.isVoice != true
+        case (.voice, .file): row.item.media?.nativeKind == .audio || row.item.media?.isVoice == true
+        default: false
+        }
     }
 
     private func factsMatch(_ pending: OutgoingChatAttachment, row: ChatRow) -> Bool {
@@ -153,12 +174,32 @@ final class LiveConversationStore: ConversationStore {
     }
     var activeVoiceNoteController: RoomTimelineController? { controller }
 
-    func didCompleteRawVoiceNoteSend(eventID: String) {
-        if !isClosed, kind == .assistant {
-            let token = sendHandoff.sentRaw(eventID: eventID, rows: snapshot.rows)
-            refreshSendInFlight(); awaitSendEcho(token)
+    func enqueueVoiceAttachment(_ attachment: OutgoingChatAttachment,
+                                on activeController: RoomTimelineController, room: Room,
+                                isCurrent: @MainActor () -> Bool) async throws {
+        let token = beginSendHandoff()
+        var handedOff = false
+        defer { if !handedOff { endSendHandoff(token) } }
+        localMediaDraft.append([attachment])
+        sendHandoff.dispatch(token, rows: snapshot.rows)
+        do {
+            let handle = try activeController.enqueueVoice(attachment, room: room, isCurrent: isCurrent)
+            try await handle.join()
+            localMediaDraft.didJoin(attachment)
+            let nextLocalMedia = localMediaDraft.match(rows: snapshot.rows)
+            if nextLocalMedia != localMediaFiles { localMediaFiles = nextLocalMedia }
+            handedOff = true
+            guard isCurrent() else { endSendHandoff(token); return }
+            awaitSendEcho(token)
+            typing?.messageSent()
+            onMessageSent?()
+            LiveFlowLog.send(outcome: "voice_queued", roomKind: info.context.kind.rawValue, roomID: roomID)
+        } catch {
+            localMediaDraft.removePending(ids: [attachment.id])
+            localMediaFiles = localMediaDraft.filesByDisplayID
+            await AttachmentPreparer.shared.remove(attachment)
+            throw error
         }
-        typing?.messageSent()
     }
 
     let turnStop: AssistantTurnStopController
@@ -709,13 +750,13 @@ final class LiveConversationStore: ConversationStore {
     func deleteSend(_ itemID: String) {
         if draftState.removeHeld(itemID) { publishLocalChange(); return }
         guard let item = row(itemID)?.item, let ref = Delivery.abortTarget(for: item) else { return }
-        performAbort(ref)
+        performAbort(ref, rowID: itemID)
     }
 
     func delete(_ itemID: String) {
         if draftState.removeHeld(itemID) { publishLocalChange(); return }
         guard let item = row(itemID)?.item else { return }
-        if let ref = Delivery.abortTarget(for: item) { performAbort(ref); return }
+        if let ref = Delivery.abortTarget(for: item) { performAbort(ref, rowID: itemID); return }
         guard ChatItemRules.canDelete(item), let ref = item.eventOrTransactionId else { return }
         act("redact") { try await $0.redact(ref) }
     }
@@ -740,10 +781,12 @@ final class LiveConversationStore: ConversationStore {
         }
     }
 
-    private func performAbort(_ ref: ChatEventRef) {
+    private func performAbort(_ ref: ChatEventRef, rowID: String) {
         act("abort") { [self] controller in
             let wakesQueue = await admitsQueuedDispatch()
             try await controller.abort(ref, wakesQueue: wakesQueue && self.controller === controller)
+            localMediaDraft.didAbortVoice(rowID: rowID)
+            localMediaFiles = localMediaDraft.filesByDisplayID
         }
     }
 

@@ -26,6 +26,7 @@ final class ChatActionsHomeserver: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ChatActionsHomeserver")
     private var sends = [[String: Any]]()
     private var uploaded: Data?
+    private var uploads = 0
     private var previews = 0
 
     private let dropFirstSendAcknowledgment: Bool
@@ -41,6 +42,7 @@ final class ChatActionsHomeserver: @unchecked Sendable {
     }
 
     var latestUpload: Data? { queue.sync { uploaded } }
+    var uploadCount: Int { queue.sync { uploads } }
     var latestSend: [String: Any]? { queue.sync { sends.last } }
     var sendCount: Int { queue.sync { sends.count } }
     var transactionAttempts: [String] { queue.sync { attempts } }
@@ -125,6 +127,7 @@ final class ChatActionsHomeserver: @unchecked Sendable {
         } else if path.split(separator: "?").first?.hasSuffix("/upload") == true,
                   path.contains("/media/"), method == "POST" {
             uploaded = body
+            uploads += 1
             response = ["content_uri": "mxc://example.test/voice"]
         } else if path.contains("/download/"), path.contains("/media/"), let uploaded {
             reply(connection, status: status, mimeType: "application/octet-stream", body: uploaded)
@@ -143,12 +146,16 @@ final class ChatActionsHomeserver: @unchecked Sendable {
                 }
                 let id = sends.count == 1 ? "$forwarded" : "$message\(sends.count)"
                 eventIDsByTransaction[transaction] = id
-                if dropFirstSendAcknowledgment && attempts.count == 1 { connection.cancel(); return }
                 response = ["event_id": id]
             } else {
                 status = "400 Bad Request"
                 response = ["errcode": "M_BAD_JSON"]
             }
+            // A writer may retry inside the SDK before the room queue parks.
+            // In the restart fixture only the restored client can receive an ACK.
+            if dropFirstSendAcknowledgment && (attempts.count == 1 || headers.contains(where: {
+                $0.lowercased() == "authorization: bearer fixture-writer"
+            })) { connection.cancel(); return }
         } else if path.contains("/event/"), let content = sends.first {
             response = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
                         "event_id": "$forwarded", "room_id": "!fixture:example.test", "origin_server_ts": 1]

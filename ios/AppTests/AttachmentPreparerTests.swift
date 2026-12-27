@@ -124,6 +124,34 @@ final class AttachmentPreparerTests: XCTestCase {
         }
     }
 
+    func testPrepareVoiceNoteStagesInOwnedUUIDFolderAndCleansUp() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attachment-preparer-voice-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let preparer = AttachmentPreparer(folder: folder)
+
+        var bytes = Data(repeating: 0, count: 48)
+        bytes.replaceSubrange(0..<4, with: "OggS".utf8)
+        bytes[26] = 1
+        bytes.replaceSubrange(28..<36, with: "OpusHead".utf8)
+        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: [20, 240, 35]))
+        let note = try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
+        let extra = try OutgoingChatAttachment.voiceExtraContentJSON(
+            provider: .groq, encrypted: true, filename: note.filename
+        )
+        let prepared = try await preparer.prepareVoiceNote(note, extraContentJSON: extra)
+
+        XCTAssertEqual(prepared.filename, "Voice note.ogg")
+        XCTAssertEqual(prepared.mimetype, "audio/ogg")
+        XCTAssertEqual(prepared.byteSize, UInt64(bytes.count))
+        XCTAssertEqual(prepared.kind, .voice(durationMilliseconds: 500, waveform: [20, 240, 35], extraContentJSON: extra))
+        XCTAssertEqual(URL(fileURLWithPath: prepared.filePath).lastPathComponent, "Voice note.ogg")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: prepared.filePath)), bytes)
+
+        await preparer.remove(prepared)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.filePath))
+    }
+
     func testPreparePhotoFromURLStreamsEXIFAndThumbnailDimensions() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("attachment-preparer-url-\(UUID().uuidString)", isDirectory: true)

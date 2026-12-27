@@ -274,14 +274,22 @@ final class ComposerAntiBlipTests: XCTestCase {
         XCTAssertFalse(handoff.isPending)
     }
 
-    func testRawVoiceNoteWaitsForItsExactEventEvenWhenSyncWinsTheRace() {
+    func testVoiceNoteLocalEchoSettlesSendHandoffLikeOtherAttachments() {
         var handoff = ComposerSendHandoff()
-        let voice = ChatRow(item: F.mine("voice"))
-        _ = handoff.sentRaw(eventID: "$voice", rows: [ChatRow(item: F.mine("elsewhere"))])
+        let token = handoff.began()
+        let existing = ChatRow(item: F.mine("elsewhere"))
+        handoff.dispatch(token, rows: [existing])
         XCTAssertTrue(handoff.isPending)
-        handoff.observe([voice])
-        XCTAssertFalse(handoff.isPending)
-        _ = handoff.sentRaw(eventID: "$voice", rows: [voice])
+        let voiceItem = ChatItem(
+            id: "local.voice-1", kind: .file(name: "Voice note.ogg"), sender: F.me,
+            isOwn: true, isLocalEcho: true, delivery: .sending(),
+            eventOrTransactionId: .transaction("txn-voice-1"),
+            media: ChatMedia(sourceHandle: "local:voice", mimetype: "audio/ogg",
+                             filename: "Voice note.ogg", byteSize: 48,
+                             nativeKind: .audio, isVoice: true,
+                             voiceDurationMilliseconds: 500, voiceWaveform: [20, 240, 35])
+        )
+        handoff.observe([existing, ChatRow(item: voiceItem)])
         XCTAssertFalse(handoff.isPending)
     }
 

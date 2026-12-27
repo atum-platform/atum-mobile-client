@@ -60,7 +60,11 @@ class PhoneSDKSelectionTests(unittest.TestCase):
 
     def test_notices_name_the_selected_pin_and_the_bundled_license_matches(self):
         root = (ROOT / "NOTICE").read_bytes()
-        self.assertEqual(root, (ROOT / "ios/App/Resources/NOTICE").read_bytes())
+        self.assertFalse((ROOT / "ios/App/Resources/NOTICE").exists(),
+                         "ios/App/Resources/NOTICE must stay deduplicated; bundle root ../NOTICE")
+        self.assertIn("path: ../NOTICE", (ROOT / "ios/project.yml").read_text())
+        pbx = (PROJECT / "project.pbxproj").read_text()
+        self.assertIn("NOTICE in Resources", pbx)
         text = root.decode()
         pack = json.loads((ROOT / "sdk/phone-26.12.17/source.json").read_text())
         self.assertEqual(

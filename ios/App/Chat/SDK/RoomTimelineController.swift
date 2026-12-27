@@ -429,6 +429,18 @@ final class RoomTimelineController {
         try await SendQueueRules.send(attachment: attachment, caption: caption, replyTo: replyToEventID, on: source, woke: logWake)
     }
 
+    // Keep the final account, consent and encryption checks, room wake and
+    // SDK handoff in one MainActor turn. The join can safely suspend afterwards.
+    func enqueueVoice(_ attachment: OutgoingChatAttachment, room: Room,
+                      isCurrent: @MainActor () -> Bool) throws -> SendAttachmentJoinHandle {
+        try Task.checkCancellation()
+        guard !isClosed, let timeline = rosterTimeline, isCurrent() else {
+            throw VoiceNoteMatrixError.unavailable
+        }
+        SendQueueRules.wakeIfDisabled(room, woke: logWake)
+        return try timeline.sendPreparedAttachment(attachment, caption: nil, mentions: nil, replyTo: nil)
+    }
+
     func edit(_ ref: ChatEventRef, text: String) async throws { try await source.edit(ref, text: text) }
     func redact(_ ref: ChatEventRef) async throws { try await source.redact(ref) }
     func toggleReaction(_ ref: ChatEventRef, key: String) async throws { try await source.toggleReaction(ref, key: key) }
@@ -501,6 +513,15 @@ final class RoomTimelineController {
 }
 
 // MARK: - MatrixRustSDK Timeline Source
+
+extension SendQueueRules {
+    /// Synchronous counterpart for a registered SDK room with a live timeline.
+    static func wakeIfDisabled(_ room: Room, woke: (Wake) -> Void) {
+        guard !room.isSendQueueEnabled() else { return }
+        room.enableSendQueue(enable: true)
+        woke(.beforeSend)
+    }
+}
 
 private enum SDKTimelineInput: Sendable {
     case diffs([TimelineDiff]), pagination(PaginationState), outputBoundary(UUID)
@@ -754,8 +775,13 @@ private final class TimelinePaginationListener: PaginationStatusListener {
 extension Timeline {
     func sendPreparedAttachment(_ attachment: OutgoingChatAttachment, caption: String?,
                                 mentions: Mentions?, replyTo eventID: String?) throws -> SendAttachmentJoinHandle {
+        let extraContentJSON: String? = switch attachment.kind {
+        case let .voice(_, _, extra): extra
+        case .image, .file: nil
+        }
         let parameters = UploadParameters(source: .file(filename: attachment.filePath), caption: caption,
-                                          formattedCaption: nil, mentions: mentions, inReplyTo: eventID)
+                                          formattedCaption: nil, mentions: mentions, inReplyTo: eventID,
+                                          extraContentJson: extraContentJSON)
         let kind: AttachmentKind = switch attachment.kind {
         case let .image(width, height, isAnimated):
             .image(
@@ -772,6 +798,17 @@ extension Timeline {
             )
         case .file:
             .file(fileInfo: FileInfo(mimetype: attachment.mimetype, size: attachment.byteSize, thumbnailInfo: nil, thumbnailSource: nil))
+        case let .voice(durationMilliseconds, waveform, _):
+            // UniFFI truncates fractional seconds to nanoseconds. Half a
+            // nanosecond avoids a rounded-down Double losing a whole wire ms.
+            .voice(
+                audioInfo: AudioInfo(
+                    duration: Double(durationMilliseconds) / 1000 + 0.000_000_000_5,
+                    size: attachment.byteSize,
+                    mimetype: attachment.mimetype
+                ),
+                waveform: waveform.map { Float($0) / Float(VoiceNoteFormat.maximumPeak) }
+            )
         }
         return try sendAttachment(params: parameters, attachment: kind)
     }

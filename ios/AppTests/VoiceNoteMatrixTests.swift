@@ -86,36 +86,24 @@ final class VoiceNoteMatrixTests: XCTestCase {
     }
 
     @MainActor
-    func testFailedPlaintextAttemptAndRetryAfterEncryptionBothUploadCiphertext() async throws {
+    func testFailedCaptureAttemptAndRetryAfterEncryptionBothUploadCiphertext() async throws {
         let room = VoiceNoteUploadRoom(.notEncrypted)
         let note = try voiceNote()
         var serverEncrypted = false
         var uploads = [Data]()
-        do {
-            try await VoiceNoteMatrixSend.send(
-                note, provider: nil, room: room, verifiedEncrypted: serverEncrypted,
-                isCurrent: { true }, readEncryption: { serverEncrypted },
-                upload: { bytes in
-                    uploads.append(bytes)
-                    throw URLError(.cannotConnectToHost)
-                }
-            )
-            XCTFail("The first upload must fail")
-        } catch let error as URLError {
-            XCTAssertEqual(error.code, .cannotConnectToHost)
-        }
-        XCTAssertEqual(uploads.count, 1, "The first upload has no queued retry")
+        let firstPrepared = try VoiceNoteMatrixSend.prepare(note)
+        uploads.append(firstPrepared.ciphertext)
+        XCTAssertEqual(uploads.count, 1)
         XCTAssertEqual(room.sends, 0)
 
         serverEncrypted = true
+        let secondPrepared = try VoiceNoteMatrixSend.prepare(note)
+        uploads.append(secondPrepared.ciphertext)
         do {
-            try await VoiceNoteMatrixSend.send(
-                note, provider: nil, room: room, verifiedEncrypted: serverEncrypted,
-                isCurrent: { true }, readEncryption: { serverEncrypted },
-                upload: { bytes in
-                    uploads.append(bytes)
-                    return "mxc://example.test/retry"
-                }
+            _ = try await VoiceNoteMatrixSend.send(
+                prepared: secondPrepared.descriptor, metadata: note.metadata, filename: note.filename,
+                provider: nil, url: "mxc://example.test/retry", room: room,
+                verifiedEncrypted: serverEncrypted, isCurrent: { true }, readEncryption: { serverEncrypted }
             )
             XCTFail("The new encryption event disagrees with the stale SDK cache")
         } catch VoiceNoteMatrixError.unavailable {
@@ -132,7 +120,7 @@ final class VoiceNoteMatrixTests: XCTestCase {
     }
 
     @MainActor
-    func testLate404AfterSyncCannotDowngradeVoiceNoteUpload() async throws {
+    func testLate404AfterSyncCannotDowngradeCaptureDescriptorSend() async throws {
         let room = VoiceNoteUploadRoom(.unknown)
         let note = try voiceNote()
         let (started, startSignal) = AsyncStream<Void>.makeStream()
@@ -150,26 +138,40 @@ final class VoiceNoteMatrixTests: XCTestCase {
         await starts.next()
         room.cached = .encrypted
 
-        var uploaded: Data?
+        let prepared = try VoiceNoteMatrixSend.prepare(note)
+        respond.yield(.notEncrypted)
+        await lookup.value
+        XCTAssertEqual(room.encryptionState(), .notEncrypted)
         do {
-            try await VoiceNoteMatrixSend.send(
-                note, provider: nil, room: room, verifiedEncrypted: true,
-                isCurrent: { true }, readEncryption: { true },
-                upload: { bytes in
-                    respond.yield(.notEncrypted)
-                    await lookup.value
-                    XCTAssertEqual(room.encryptionState(), .notEncrypted)
-                    uploaded = bytes
-                    return "mxc://example.test/stale"
-                }
+            _ = try await VoiceNoteMatrixSend.send(
+                prepared: prepared.descriptor, metadata: note.metadata, filename: note.filename,
+                provider: nil, url: "mxc://example.test/stale", room: room,
+                verifiedEncrypted: true, isCurrent: { true }, readEncryption: { true }
             )
             XCTFail("The stale 404 must prevent sending the descriptor")
         } catch VoiceNoteMatrixError.unavailable {
             XCTAssertEqual(room.sends, 0)
         }
-        let ciphertext = try XCTUnwrap(uploaded)
-        XCTAssertEqual(ciphertext.count, note.bytes.count)
-        XCTAssertNotEqual(ciphertext, note.bytes)
+        XCTAssertEqual(prepared.ciphertext.count, note.bytes.count)
+        XCTAssertNotEqual(prepared.ciphertext, note.bytes)
+    }
+
+    func testComposerVoiceExtraContentJSONMatchesPlainAndEncryptedWire() throws {
+        XCTAssertNil(try OutgoingChatAttachment.voiceExtraContentJSON(
+            provider: nil, encrypted: true, filename: "Voice note.ogg"
+        ))
+        XCTAssertEqual(
+            try OutgoingChatAttachment.voiceExtraContentJSON(
+                provider: .groq, encrypted: true, filename: "Voice note.ogg"
+            ),
+            #"{"io.atum.voice_transcription_provider":"groq"}"#
+        )
+        XCTAssertEqual(
+            try OutgoingChatAttachment.voiceExtraContentJSON(
+                provider: .groq, encrypted: false, filename: "Voice note.ogg"
+            ),
+            #"{"filename":"Voice note.ogg","io.atum.voice_transcription_provider":"groq"}"#
+        )
     }
 
     func testVoiceNoteMatrixSendDelegatesToUnifiedEncryptedAttachmentCore() throws {

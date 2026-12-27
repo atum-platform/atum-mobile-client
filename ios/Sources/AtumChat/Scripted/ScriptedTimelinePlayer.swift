@@ -170,17 +170,25 @@ public struct ScriptedTimelinePlayer: Sendable {
         let id = "\(script.name).send-\(sendCount)"
         let kind: ChatItem.Kind = switch attachment.kind {
         case let .image(width, height, _): .image(width: Double(width), height: Double(height))
-        case .file: .file(name: attachment.filename)
+        case .file, .voice: .file(name: attachment.filename)
         }
         let isAnimated: Bool = switch attachment.kind {
         case let .image(_, _, animated): animated
-        case .file: false
+        case .file, .voice: false
+        }
+        let voiceDetails: (isVoice: Bool, duration: Int?, waveform: [UInt16]) = switch attachment.kind {
+        case let .voice(durationMilliseconds, waveform, _): (true, durationMilliseconds, waveform)
+        case .image, .file: (false, nil, [])
         }
         let media = ChatMedia(sourceHandle: "scripted:local:" + id,
-                              thumbnailSourceHandle: "scripted:thumbnail:local:" + id,
+                              thumbnailSourceHandle: voiceDetails.isVoice ? nil : "scripted:thumbnail:local:" + id,
                               mimetype: attachment.mimetype, filename: attachment.filename,
                               isAnimated: isAnimated,
-                              byteSize: attachment.byteSize)
+                              byteSize: attachment.byteSize,
+                              nativeKind: voiceDetails.isVoice ? .audio : nil,
+                              isVoice: voiceDetails.isVoice,
+                              voiceDurationMilliseconds: voiceDetails.duration,
+                              voiceWaveform: voiceDetails.waveform)
         let item = ChatItem(id: id, kind: kind, sender: script.context.ownUserID,
                             isOwn: true, isLocalEcho: true, timestamp: date(now),
                             delivery: .sending(), eventOrTransactionId: .transaction("txn-" + id),

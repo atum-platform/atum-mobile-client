@@ -263,7 +263,7 @@ final class ChatMediaComposerState {
         let restored = values.filter { existing.insert($0.id).inserted }.map { value in
             let hint: StagedChatAttachment.Hint = switch value.kind {
             case .image: .photo
-            case .file: .file
+            case .file, .voice: .file
             }
             return StagedChatAttachment(id: value.id,
                                         hint: hint,

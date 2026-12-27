@@ -322,15 +322,79 @@ final class S4S5StateTests: XCTestCase {
         XCTAssertTrue(draft.filesByDisplayID.isEmpty)
     }
 
+    @MainActor
+    func testLocalVoiceMediaDraftMatchesVoiceEchoAndRetiresAfterJoin() {
+        let voice = OutgoingChatAttachment(
+            id: "voice-1",
+            kind: .voice(durationMilliseconds: 500, waveform: [20, 240, 35], extraContentJSON: nil),
+            filePath: "/tmp/voice-1/Voice note.ogg",
+            filename: "Voice note.ogg",
+            mimetype: "audio/ogg",
+            byteSize: 48
+        )
+        let pdf = OutgoingChatAttachment(
+            id: "file-1", kind: .file,
+            filePath: "/tmp/file-1/spec.pdf", filename: "spec.pdf",
+            mimetype: "application/pdf", byteSize: 48
+        )
+        let draft = ConversationLocalMediaDraft()
+        draft.append([pdf, voice])
+
+        let voiceRow = localEcho(id: "local.voice-1", attachment: voice)
+        let matched = draft.match(rows: [voiceRow])
+        XCTAssertEqual(matched[voiceRow.id]?.path, voice.filePath)
+
+        var remote = voiceRow
+        remote.item.isLocalEcho = false
+        XCTAssertEqual(draft.match(rows: [remote]), matched, "join is still pending")
+        draft.didJoin(voice)
+        XCTAssertTrue(draft.match(rows: [remote]).isEmpty, "remote voice echo retires staged file")
+        draft.removePending(ids: [pdf.id])
+        XCTAssertTrue(draft.filesByDisplayID.isEmpty)
+    }
+
+    @MainActor
+    func testVoiceAbortDropsPlaybackMappingButWaitsForSDKIngestionBeforeUnlinking() async throws {
+        var bytes = Data(repeating: 0, count: 48)
+        bytes.replaceSubrange(0..<4, with: "OggS".utf8)
+        bytes[26] = 1
+        bytes.replaceSubrange(28..<36, with: "OpusHead".utf8)
+        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: [20]))
+        let note = try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
+        let voice = try await AttachmentPreparer.shared.prepareVoiceNote(note, extraContentJSON: nil)
+        defer { Task { await AttachmentPreparer.shared.remove(voice) } }
+        let draft = ConversationLocalMediaDraft()
+        draft.append([voice])
+        let row = localEcho(id: "local.abort", attachment: voice)
+        XCTAssertEqual(draft.match(rows: [row])[row.id]?.path, voice.filePath)
+        draft.didAbortVoice(rowID: row.id)
+        XCTAssertTrue(draft.filesByDisplayID.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: voice.filePath))
+        draft.didJoin(voice)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while FileManager.default.fileExists(atPath: voice.filePath), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: voice.filePath))
+    }
+
     private func localEcho(id: String, attachment: OutgoingChatAttachment) -> ChatRow {
         let kind: ChatItem.Kind = switch attachment.kind {
         case let .image(width, height, _): .image(width: Double(width), height: Double(height))
-        case .file: .file(name: attachment.filename)
+        case .file, .voice: .file(name: attachment.filename)
+        }
+        let voiceDetails: (isVoice: Bool, duration: Int?, waveform: [UInt16]) = switch attachment.kind {
+        case let .voice(duration, waveform, _): (true, duration, waveform)
+        case .image, .file: (false, nil, [])
         }
         let media = ChatMedia(sourceHandle: "source:" + id,
                               mimetype: attachment.mimetype,
                               filename: attachment.filename,
-                              byteSize: attachment.byteSize)
+                              byteSize: attachment.byteSize,
+                              nativeKind: voiceDetails.isVoice ? .audio : nil,
+                              isVoice: voiceDetails.isVoice,
+                              voiceDurationMilliseconds: voiceDetails.duration,
+                              voiceWaveform: voiceDetails.waveform)
         return ChatRow(item: ChatItem(id: id, kind: kind, sender: "@me:atum.test",
                                      isOwn: true, isLocalEcho: true,
                                      eventOrTransactionId: .transaction("txn-" + id),

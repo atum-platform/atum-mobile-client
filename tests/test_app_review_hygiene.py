@@ -36,6 +36,7 @@ LINK_POLICY = "ios/Sources/AtumChat/LinkPolicy.swift"
 LOCALES = {"en", "vi", "ja", "zh", "zh-Hant"}
 
 RESOURCE_ROOTS = [
+    "NOTICE",
     "ios/Vendor/AtumDesign", "ios/Sources/AtumChat/Resources",
     "ios/Sources/AtumNativeAPI/Resources", "ios/Sources/AtumDrive/Resources",
     "ios/App/PushLocalizations",
@@ -50,7 +51,7 @@ RESOURCE_TERMS = [
 ]
 # Licence attribution names the upstream project; it is not a feature.
 RESOURCE_ALLOW = {
-    ("ios/App/Resources/NOTICE", "element x"),
+    ("NOTICE", "element x"),
     ("ios/App/Resources/ThirdPartyLicences.json", "element x"),
     ("ios/Vendor/Notices/ElementX-NSE.md", "element x"),
 }
@@ -345,7 +346,7 @@ class AppReviewHygieneSelfTests(unittest.TestCase):
         self.assertEqual(rule_resource_terms({"x.json": "Send a GIFT"}), ["x.json: gift"])
         self.assertEqual(rule_resource_terms({"x.json": "Quà Tặng"}), ["x.json: quà tặng"])
         self.assertEqual(rule_resource_terms({"x.json": "取得禮物"}), ["x.json: 禮物"])
-        self.assertEqual(rule_resource_terms({"ios/App/Resources/NOTICE": "Element X"}), [])
+        self.assertEqual(rule_resource_terms({"NOTICE": "Element X"}), [])
         self.assertEqual(rule_resource_terms({"ios/App/Resources/Other": "Element X"}), ["ios/App/Resources/Other: element x"])
 
     def test_swift_terms_and_comment_stripping(self):

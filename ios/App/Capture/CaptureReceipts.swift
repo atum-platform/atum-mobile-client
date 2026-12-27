@@ -1,6 +1,5 @@
 import AtumExtensionCore
 import AtumNativeAPI
-import AtumVoiceNote
 import CryptoKit
 import Foundation
 import MatrixRustSDK
@@ -138,12 +137,8 @@ enum CaptureReconcile {
     enum Match: Equatable, Sendable {
         case capture(UUID)
         case receipt(UUID, revision: Int64)
-        /// REQ-VOICE-RETRY-LOST-ACK-01: a composer voice note's
-        /// `io.atum.voice_note` marker (`VoiceNoteSendMarker`).
-        case voiceNote(UUID)
 
         func matches(_ data: Data) throws -> Bool {
-            if case let .voiceNote(id) = self { return try VoiceNoteSendMarker.matches(messageContent: data, id: id) }
             struct Message: Decodable {
                 struct Capture: Decodable { let v: Int; let id: String }
                 struct Receipt: Decodable { let v: Int; let capture_id: String; let revision: Int64 }
@@ -165,8 +160,6 @@ enum CaptureReconcile {
             case let .receipt(id, revision):
                 return message.msgtype == "m.text" && message.receipt?.v == 1
                     && message.receipt?.capture_id == id.uuidString.lowercased() && message.receipt?.revision == revision
-            case .voiceNote:
-                return false
             }
         }
 
@@ -178,8 +171,6 @@ enum CaptureReconcile {
             case let .receipt(id, revision):
                 return message.msgtype == "m.text" && message.receipt?.v == 1
                     && message.receipt?.capture_id == id.uuidString.lowercased() && message.receipt?.revision == revision
-            case let .voiceNote(id):
-                return VoiceNoteSendMarker.matches(msgtype: message.msgtype, marker: message.voiceNote, id: id)
             }
         }
     }
@@ -191,22 +182,11 @@ enum CaptureReconcile {
             let msgtype: String?
             let capture: Capture?
             let receipt: Receipt?
-            let voiceNote: VoiceNoteSendMarker.Content?
 
             enum CodingKeys: String, CodingKey {
                 case msgtype
                 case capture = "io.atum.capture"
                 case receipt = "io.atum.capture_receipt"
-                case voiceNote = "io.atum.voice_note"
-            }
-
-            init(from decoder: Decoder) throws {
-                let fields = try decoder.container(keyedBy: CodingKeys.self)
-                msgtype = try fields.decodeIfPresent(String.self, forKey: .msgtype)
-                capture = try fields.decodeIfPresent(Capture.self, forKey: .capture)
-                receipt = try fields.decodeIfPresent(Receipt.self, forKey: .receipt)
-                // Additive: a malformed composer marker never hides a capture.
-                voiceNote = try? fields.decodeIfPresent(VoiceNoteSendMarker.Content.self, forKey: .voiceNote)
             }
         }
 
@@ -254,7 +234,6 @@ enum CaptureReconcile {
             try Task.checkCancellation()
             let page = try await read(token)
             for entry in page.chunk {
-                if case .voiceNote = match, !CaptureRoom.isMatrixID(entry.event_id, sigil: 36) { return .incomplete }
                 if entry.event_id == boundary { return unresolved ? .incomplete : .absent }
                 guard entry.sender == sender,
                       entry.type == "m.room.encrypted" || entry.type == "m.room.message" else { continue }

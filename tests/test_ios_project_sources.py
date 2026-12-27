@@ -323,7 +323,10 @@ class IOSProjectSourcesTests(unittest.TestCase):
             self.assertIn(path.read_bytes().decode("utf-8"), text, str(path))
         for path in (APP / "Resources/ThirdPartyNotices").glob("*.txt"):
             self.assertIn(path.read_bytes().decode("utf-8"), text, str(path))
-        self.assertNotIn((APP / "Resources/NOTICE").read_text(), text)
+        self.assertNotIn((ROOT / "NOTICE").read_text(), text)
+        pbx = PROJECT.read_text()
+        self.assertIn("NOTICE in Resources", pbx)
+        self.assertNotIn("rich-text-notices.json in Resources", pbx)
         screen = (APP / "Account/LegalScreens.swift").read_text()
         self.assertNotIn('forResource: "NOTICE"', screen)
         self.assertNotIn('AtumDesign.data(for: "ATTRIBUTION.md")', screen)

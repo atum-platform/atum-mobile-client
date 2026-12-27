@@ -7,7 +7,6 @@ public struct ComposerSendHandoff: Sendable {
     private var pending = Set<UUID>()
     private var dispatched = [UUID]()
     private var seen = Set<String>()
-    private var rawEvents = [UUID: String]()
 
     public init() {}
 
@@ -27,18 +26,7 @@ public struct ComposerSendHandoff: Sendable {
         dispatched.append(token)
     }
 
-    /// Voice notes use sendRaw. They have an exact event ID, no local echo.
-    public mutating func sentRaw(eventID: String, rows: [ChatRow]) -> UUID {
-        let token = began()
-        rawEvents[token] = eventID
-        observe(rows)
-        return token
-    }
-
     public mutating func observe(_ rows: [ChatRow]) {
-        for (token, eventID) in rawEvents where rows.contains(where: { $0.item.eventID == eventID }) {
-            finish(token)
-        }
         guard !dispatched.isEmpty else { return }
         let fresh = Self.localIDs(rows).subtracting(seen)
         seen.formUnion(fresh)
@@ -50,7 +38,6 @@ public struct ComposerSendHandoff: Sendable {
     /// A refusal, timeout or late completion can release only its own send.
     public mutating func finish(_ token: UUID) {
         guard pending.remove(token) != nil else { return }
-        rawEvents[token] = nil
         dispatched.removeAll { $0 == token }
         if dispatched.isEmpty { seen.removeAll() }
     }

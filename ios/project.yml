@@ -79,9 +79,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
     sources:
-      - App
-      - path: App/Resources/NOTICE
-        buildPhase: resources
+      - path: App
+        excludes:
+          - Resources/ThirdPartyNotices/rich-text-notices.json
       # Shared with the notification extension so Debug simulator builds can
       # post the extension's communication content locally
       # (App/Debug/ScriptedNotificationPoster.swift).
@@ -93,6 +93,8 @@ targets:
       - path: Widgets/WidgetLocalizable.xcstrings
         buildPhase: resources
       - path: ../LICENSE
+        buildPhase: resources
+      - path: ../NOTICE
         buildPhase: resources
       - path: ../LICENSES/Hermes-Agent-MIT.txt
         buildPhase: resources

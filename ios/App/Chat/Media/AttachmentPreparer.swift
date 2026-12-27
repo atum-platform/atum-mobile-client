@@ -1,5 +1,6 @@
 import AtumChat
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -61,9 +62,33 @@ actor AttachmentPreparer {
     func cleanForLaunch() {
         retiredEchoes.removeAll()
         let fm = FileManager()
+        // Old composer recovery files may contain Ogg bytes and media keys.
+        // Keep their original seven-day expiry across an app upgrade.
+        if let files = fm.enumerator(at: Self.legacyVoiceDirectory,
+                                     includingPropertiesForKeys: [.contentModificationDateKey]) {
+            let cutoff = Date().addingTimeInterval(-7 * 24 * 60 * 60)
+            for case let file as URL in files where file.pathExtension == "json" {
+                if let updated = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                   updated < cutoff { try? fm.removeItem(at: file) }
+            }
+        }
         try? fm.removeItem(at: folder)
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
         try? fm.removeItem(at: Self.viewerShareFolder)
+    }
+
+    private static var legacyVoiceDirectory: URL {
+        URL.applicationSupportDirectory.appendingPathComponent("Atum/VoiceNoteSends", isDirectory: true)
+    }
+
+    static func purgeLegacyVoiceNotes(accountID: String? = nil) throws {
+        var directory = legacyVoiceDirectory
+        if let accountID {
+            let digest = SHA256.hash(data: Data(accountID.utf8)).map { String(format: "%02x", $0) }.joined()
+            directory.appendPathComponent(digest, isDirectory: true)
+        }
+        do { try FileManager.default.removeItem(at: directory) }
+        catch CocoaError.fileNoSuchFile {}
     }
 
     func preparePhoto(data: Data, suggestedFilename: String?, type: UTType?,
@@ -127,6 +152,36 @@ actor AttachmentPreparer {
                                           folder: folder) { destination in
                 try data.write(to: destination, options: .atomic)
             }
+        }.value
+    }
+
+    func prepareVoiceNote(_ note: OutgoingVoiceNote,
+                          extraContentJSON: String?) async throws -> OutgoingChatAttachment {
+        let folder = self.folder
+        return try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager()
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let id = UUID().uuidString.lowercased()
+            let name = Self.safeFilename(note.filename, fallback: "Voice note.ogg", extension: "ogg")
+            let itemFolder = folder.appendingPathComponent(id, isDirectory: true)
+            try fm.createDirectory(at: itemFolder, withIntermediateDirectories: true)
+            let destination = itemFolder.appendingPathComponent(name)
+            do {
+                try note.bytes.write(to: destination, options: [.atomic, .completeFileProtection])
+            } catch {
+                try? fm.removeItem(at: itemFolder)
+                throw AttachmentPreparationFailure.unreadable
+            }
+            return OutgoingChatAttachment(
+                id: id,
+                kind: .voice(durationMilliseconds: note.metadata.duration,
+                             waveform: note.metadata.waveform,
+                             extraContentJSON: extraContentJSON),
+                filePath: destination.path,
+                filename: name,
+                mimetype: VoiceNoteFormat.mimeType,
+                byteSize: UInt64(note.bytes.count)
+            )
         }.value
     }
 

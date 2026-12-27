@@ -4,15 +4,11 @@ import Observation
 import OSLog
 
 public struct VoiceNoteDraft: Sendable {
-    /// Stable across retries (and a restore), so a send whose acknowledgement
-    /// was lost is recognised instead of repeated (`VoiceNoteSendJournal`).
-    public let id: UUID
     public let preview: VoiceNoteFile
     public let metadata: VoiceNoteMetadata
     let bytes: Data
 
-    init(id: UUID = UUID(), preview: VoiceNoteFile, bytes: Data, metadata: VoiceNoteMetadata) {
-        self.id = id
+    init(preview: VoiceNoteFile, bytes: Data, metadata: VoiceNoteMetadata) {
         self.preview = preview
         self.bytes = bytes
         self.metadata = metadata
@@ -76,8 +72,6 @@ public final class VoiceNoteEngine {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var microphoneToken: MicrophoneLease.Token?
     @ObservationIgnored private var finishing: Task<Void, Never>?
-    /// Told when the user discards a draft, so its send journal goes too.
-    @ObservationIgnored public var onDiscard: (@MainActor (VoiceNoteDraft) -> Void)?
 
     init(recorder: any VoiceNoteRecording, microphone: MicrophoneLease? = nil,
          canStart: @escaping @MainActor () -> Bool = { true },
@@ -143,12 +137,7 @@ public final class VoiceNoteEngine {
 
     /// A send already in flight keeps its draft until it succeeds or fails.
     public func cancel() {
-        let discarded: VoiceNoteDraft?
-        switch state {
-        case .sending: return
-        case let .review(draft, _), let .error(_, draft?): discarded = draft
-        default: discarded = nil
-        }
+        if case .sending = state { return }
         generation += 1
         releaseMicrophone()
         finishing?.cancel()
@@ -156,14 +145,6 @@ public final class VoiceNoteEngine {
         state = .idle
         elapsedMilliseconds = 0
         livePeaks = []
-        if let discarded { onDiscard?(discarded) }
-    }
-
-    /// A draft retained across a relaunch returns as a failed send, so the
-    /// next `send()` reconciles any earlier submission before it retries.
-    public func restore(_ draft: VoiceNoteDraft) {
-        guard case .idle = state else { return }
-        state = .error(.sendFailed, draft: draft)
     }
 
     private func releaseMicrophone() {

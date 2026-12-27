@@ -411,7 +411,7 @@ final class ChatActionsSDKTests: XCTestCase {
         try await client.pause()
     }
 
-    func testPinnedSDKReadsAndDecryptsVoiceNoteWireInPlaintextRoom() async throws {
+    func testPinnedSDKVoiceNoteSendQueueWireMatchesDesktop() async throws {
         let server = try ChatActionsHomeserver()
         let endpoint = try await server.start()
         defer { server.stop() }
@@ -419,13 +419,13 @@ final class ChatActionsSDKTests: XCTestCase {
         let room = try await client.joinRoomById(roomId: "!fixture:example.test")
         let cached = try await room.latestEncryptionState()
         XCTAssertEqual(cached, .notEncrypted)
-        // Building the timeline registers the room queue inside the SDK's
-        // Tokio runtime before the synchronous room queue methods access it.
-        // The plain timeline, as in the queue test above: the fixture serves
-        // only the endpoints it needs, and it registers the same room queue.
-        _ = try await room.timeline()
-        XCTAssertTrue(room.isSendQueueEnabled())
+        let mapper = ItemMapperRoom(roomID: room.id(), context: RoomContext(kind: .person, ownUserID: room.ownUserId()),
+                                    isEncrypted: false, knownNames: [:], catalogBotUserIDs: [], languageCode: "en")
+        let controller = try await RoomTimelineController.make(room: room, mapperRoom: mapper, generation: 1,
+                                                                aliases: [:], clock: { Date() })
+        defer { controller.close() }
         room.enableSendQueue(enable: false)
+
         var bytes = Data(repeating: 0, count: 48)
         bytes.replaceSubrange(0..<4, with: "OggS".utf8)
         bytes[26] = 1
@@ -433,26 +433,33 @@ final class ChatActionsSDKTests: XCTestCase {
         let waveform: [UInt16] = [20, 240, 35]
         let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: waveform))
         let note = try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
-        try await VoiceNoteMatrixSend.send(
-            note, provider: .groq, room: room, verifiedEncrypted: false,
-            isCurrent: { true }, readEncryption: { false },
-            upload: { try await client.uploadMedia(mimeType: "application/octet-stream", data: $0, progressWatcher: nil) }
+        let extra = try OutgoingChatAttachment.voiceExtraContentJSON(
+            provider: .groq, encrypted: false, filename: note.filename
         )
+        let attachment = try await AttachmentPreparer.shared.prepareVoiceNote(note, extraContentJSON: extra)
+        defer { Task { await AttachmentPreparer.shared.remove(attachment) } }
 
-        let content = try XCTUnwrap(server.latestSend)
-        XCTAssertEqual(server.sendCount, 1)
+        let errors = QueueErrorRecorder()
+        let errorHandle = client.subscribeToSendQueueStatus(listener: errors)
+        defer { errorHandle.cancel() }
+
+        XCTAssertThrowsError(try controller.enqueueVoice(attachment, room: room, isCurrent: { false }))
         XCTAssertFalse(room.isSendQueueEnabled())
-        let uploaded = try XCTUnwrap(server.latestUpload)
-        XCTAssertEqual(uploaded.count, bytes.count)
-        XCTAssertNotEqual(uploaded, bytes)
-        XCTAssertFalse(VoiceNoteFormat.isOggOpus(uploaded))
+        let handle = try controller.enqueueVoice(attachment, room: room, isCurrent: { true })
+        XCTAssertTrue(room.isSendQueueEnabled())
+        try await handle.join()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while server.sendCount == 0, errors.count == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        let content = try XCTUnwrap(server.latestSend, "send-queue errors: \(errors.messages)")
+        XCTAssertEqual(server.sendCount, 1)
+        XCTAssertEqual(server.latestUpload, bytes)
         XCTAssertEqual(content["msgtype"] as? String, "m.audio")
         XCTAssertEqual(content["body"] as? String, note.filename)
         XCTAssertEqual(content["filename"] as? String, note.filename)
-        XCTAssertNil(content["url"])
-        let file = try XCTUnwrap(content["file"] as? [String: Any])
-        XCTAssertEqual(file["url"] as? String, "mxc://example.test/voice")
-        XCTAssertEqual(file["v"] as? String, "v2")
+        XCTAssertEqual(content["url"] as? String, "mxc://example.test/voice")
         XCTAssertEqual(content["org.matrix.msc3245.voice"] as? [String: String], [:])
         XCTAssertEqual(content["io.atum.voice_transcription_provider"] as? String, "groq")
         let audio = try XCTUnwrap(content["org.matrix.msc1767.audio"] as? [String: Any])
@@ -472,9 +479,67 @@ final class ChatActionsSDKTests: XCTestCase {
         XCTAssertEqual(voice.audio?.duration, 0.5)
         let downloaded = try await client.getMediaContent(mediaSource: voice.source, progressWatcher: nil)
         XCTAssertEqual(downloaded, bytes)
-        room.enableSendQueue(enable: true)
-        XCTAssertTrue(room.isSendQueueEnabled())
         try await client.pause()
+    }
+
+    func testPinnedSDKVoiceNoteLostAckReusesTransactionAndMediaWithoutDuplicateTurn() async throws {
+        let server = try ChatActionsHomeserver(dropFirstSendAcknowledgment: true)
+        let endpoint = try await server.start()
+        defer { server.stop() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        var bytes = Data(repeating: 0, count: 48)
+        bytes.replaceSubrange(0..<4, with: "OggS".utf8)
+        bytes[26] = 1
+        bytes.replaceSubrange(28..<36, with: "OpusHead".utf8)
+        let metadata = try XCTUnwrap(VoiceNoteMetadata(duration: 500, waveform: [20, 240, 35]))
+        let note = try XCTUnwrap(OutgoingVoiceNote(bytes: bytes, metadata: metadata, filename: "Voice note.ogg"))
+        let extra = try OutgoingChatAttachment.voiceExtraContentJSON(
+            provider: .groq, encrypted: false, filename: note.filename
+        )
+        let attachment = try await AttachmentPreparer.shared.prepareVoiceNote(note, extraContentJSON: extra)
+        defer { Task { await AttachmentPreparer.shared.remove(attachment) } }
+
+        func enqueueAndLoseAcknowledgment() async throws {
+            let writer = try await ChatActionsHomeserver.client(endpoint: endpoint, directory: directory, token: "fixture-writer")
+            let room = try await writer.joinRoomById(roomId: "!fixture:example.test")
+            let timeline = try await room.timeline()
+            let errors = QueueErrorRecorder()
+            let subscription = writer.subscribeToSendQueueStatus(listener: errors)
+            defer { subscription.cancel() }
+            let handle = try timeline.sendPreparedAttachment(attachment, caption: nil, mentions: nil, replyTo: nil)
+            try await handle.join()
+            await AttachmentPreparer.shared.remove(attachment)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while errors.count == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertFalse(room.isSendQueueEnabled(), "the writer must park the unacknowledged PUT")
+            try await writer.pause()
+        }
+        try await enqueueAndLoseAcknowledgment()
+        let writerAttempts = server.transactionAttempts.count
+        XCTAssertGreaterThan(writerAttempts, 0)
+        XCTAssertEqual(server.sendCount, 1)
+        XCTAssertEqual(server.uploadCount, 1)
+
+        // Recreate client on the same SQLite store and wake SendQueue.
+        let reader = try await ChatActionsHomeserver.client(endpoint: endpoint, directory: directory, token: "fixture-restored")
+        let delivered = expectation(description: "Apple bridge observes the restored voice event")
+        let transport = MatrixSDKAppleToDeviceTransport(client: reader)
+        let subscription = try await transport.subscribeToSentEvents { roomID, eventID in
+            if roomID == "!fixture:example.test", eventID == "$forwarded" { delivered.fulfill() }
+        }
+        defer { subscription.cancel() }
+        await reader.enableAllSendQueues(enable: true)
+        await fulfillment(of: [delivered], timeout: 15)
+        XCTAssertGreaterThan(server.transactionAttempts.count, writerAttempts, "restored client must retry")
+        XCTAssertEqual(Set(server.transactionAttempts).count, 1, "retry must reuse the original txnId")
+        XCTAssertEqual(server.sendCount, 1, "Synapse dedup prevents a duplicate voice turn")
+        XCTAssertEqual(server.uploadCount, 1, "already-uploaded media is reused from SQLite")
+        try await reader.pause()
     }
 
     func testPinnedSDKReadsBothUpgradeLinksFromSync() async throws {
