@@ -1,9 +1,9 @@
 {
   "eclipseSvgSha256": "7b96756235a705670fde843e3fa3014d1972f6ec8fd1b037402e68cb9a1c281e",
   "exportManifestSha256": "624269e59dcad679bfe60e3271716bb792b3b6e1298a0ac8de30f2d93c725f0b",
-  "manifestSha256": "8d69444574890aef6668c959516213e805bb8de35e4ed704142f0138289aff0b",
+  "manifestSha256": "3c4d3c70878aac6ce794e2bc51a524529884a694baa5fa5a2a3f318e35acc870",
   "repository": "atum-platform/atum-desktop",
   "revision": "440970551813de51baf55db87f710ce2454645ee",
   "schemaVersion": 1,
-  "shipPolicySha256": "766b9e56e81c2d9eca5cd67c956ea39c8c9e24659341d7b20d090a7438414432"
+  "shipPolicySha256": "9bcb6d64cef64c44b725d77c656a0defe5437c6324b9b2e10a7b119d5a6b0041"
 }

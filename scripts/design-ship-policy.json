@@ -1152,7 +1152,6 @@
     "src.matrix.launch-copy.copies.planSignIn",
     "src.matrix.launch-copy.copies.planSignInHelp",
     "src.matrix.launch-copy.copies.planSignInTitle",
-    "src.matrix.launch-copy.copies.reconnect",
     "src.matrix.launch-copy.copies.reconnectHelp",
     "src.matrix.launch-copy.copies.reconnectShort",
     "src.matrix.launch-copy.copies.reconnectTitle",
@@ -1298,7 +1297,6 @@
     "src.matrix.sign-in-copy.copies.returning",
     "src.matrix.sign-in-copy.copies.sessionEnded",
     "src.matrix.sign-in-copy.copies.signOutPendingHelp",
-    "src.matrix.sign-in-copy.copies.signOutPendingTitle",
     "src.matrix.sign-in-copy.copies.unavailableHelp",
     "src.matrix.sign-in-copy.copies.unavailableTitle",
     "src.matrix.sign-in-copy.copies.vaultHelp",
@@ -1484,7 +1482,10 @@
     "src.matrix.workplace-copy"
   ],
   "keepKeys": [
-    "desktop.atum.protons.checkout.buy"
+    "desktop.atum.protons.checkout.buy",
+    "src.matrix.launch-copy.copies.reconnect",
+    "src.matrix.mobile-copy.mobileChatCopy.linkHeld",
+    "src.matrix.sign-in-copy.copies.signOutPendingTitle"
   ],
   "overrides": {
     "src.matrix.mobile-device-copy.mobileDeviceCopy.storeReviewBody": {

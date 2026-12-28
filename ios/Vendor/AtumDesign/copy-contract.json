@@ -3323,6 +3323,7 @@
         "nullable": false
       }
     ],
+    "src.matrix.launch-copy.copies.reconnect": [],
     "src.matrix.launch-copy.copies.signInAgain": [],
     "src.matrix.launch-copy.copies.signedOutTitle": [],
     "src.matrix.legal-copy.copy.deleteAccount": [],
@@ -5081,6 +5082,7 @@
     "src.matrix.sign-in-copy.copies.legal": [],
     "src.matrix.sign-in-copy.copies.notConnected": [],
     "src.matrix.sign-in-copy.copies.privacy": [],
+    "src.matrix.sign-in-copy.copies.signOutPendingTitle": [],
     "src.matrix.sign-in-copy.copies.terms": [],
     "src.matrix.sign-in-copy.copies.timedOut": [],
     "src.matrix.team-space.layout-copy.copy.addChannel": [],
