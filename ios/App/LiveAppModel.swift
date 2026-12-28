@@ -281,6 +281,11 @@ final class LiveAppModel {
     private(set) var holdsRecoveryKey = false
     private(set) var recoveryKeySavedOnThisPhone = false
     private(set) var signOutInProgress = false
+    /// REQ-T3-MOBILE-LITERAL-GRAFT-01 P1-D2: the native T3 graft's host, nil
+    /// until the generated `AtumWorkMobile` runtime is linked (the Work tab
+    /// then keeps `WorkT3WebGraftView`). `syncWorkGraftAccess()` reports every
+    /// sign-in, account, entitlement and fence change to it.
+    let workGraft: WorkGraftHost? = WorkGraftNativeLink.host
     private(set) var signOutFailureToken: UInt64 = 0
     /// The owner's activity switch (`io.atum.desktop.share_activity`): public
     /// receipts and typing by default. Loaded from Matrix account data on
@@ -5867,6 +5872,7 @@ final class LiveAppModel {
     private func enterSignedOut(_ notice: LiveSignInNotice?) {
         appBotChatChips.beginAccount(appAccountGeneration, accountKey: nil)
         stage = .signedOut(notice)
+        syncWorkGraftAccess()
     }
 
     /// The open app chat's chips context: its scope, its catalog bot, its
@@ -9884,6 +9890,7 @@ final class LiveAppModel {
             context = repaired
             domainClient = makeDomainClient(refresh: domain.refresh, metadata: metadata)
             betaFeatureState.record(domain.betaFeatures)
+            if !domain.betaFeatures { syncWorkGraftAccess(confirmedDenial: true) }
             syncAppleSourcesAvailability()
             domainRecoveryState = .available
             LiveAuthDiagnostics.recordSuccess(phase: "domain_reauthorization")
@@ -10311,6 +10318,7 @@ final class LiveAppModel {
         bindWidgetPublisher(current.installation.generation)
         widgetRouter.widgetSessionReady(WidgetSnapshot.generation(for: current.installation.generation))
         stage = .signedIn(fallback)
+        if betaFeatures == false { syncWorkGraftAccess(confirmedDenial: true) }
         syncAppleSourcesAvailability()
         if clearingCaptureFence {
             accountAccessFenced = false
@@ -10524,6 +10532,72 @@ final class LiveAppModel {
         mobileWorkBoundScope = nil
         mobileWorkStore.reset()
         workMobileSyncStore.reset()
+        // Every caller is a sign-out, account switch, fence or client change:
+        // the graft invalidates its generation before the next client serves.
+        syncWorkGraftAccess()
+    }
+
+    /// What `syncWorkGraftAccess()` reads; the shell reports each change.
+    struct WorkGraftAccessKey: Equatable {
+        var owner: UUID?
+        var stageSignedIn: Bool
+        var entitled: Bool?
+        var beta: Bool
+        var signingOut: Bool
+        var fenced: Bool
+    }
+
+    var workGraftAccessKey: WorkGraftAccessKey {
+        let relay = mobileWorkStore.capabilities?.account.workRelay
+        var signedIn = false
+        if case .signedIn = stage { signedIn = true }
+        return WorkGraftAccessKey(
+            owner: context?.installation.generation, stageSignedIn: signedIn,
+            entitled: mobileWorkStore.capabilities == nil
+                ? nil : (relay?.contract == MobileWorkContract.workPhoneID && relay?.entitled == true),
+            beta: betaFeatures, signingOut: signOutInProgress, fenced: accountAccessFenced)
+    }
+
+    /// REQ-T3-MOBILE-LITERAL-GRAFT-01 P1-D2: sign-out, account switch, fence
+    /// and entitlement revocation always dispose the T3 runtime and wipe its
+    /// storage (`WorkGraftLifecycle`). The owner token is derived from the
+    /// installation generation, minted at each explicit sign-in. Unknown
+    /// capabilities (offline, rebinding) never wipe: they keep the current
+    /// decision for the same owner, and only lock out a different one.
+    func syncWorkGraftAccess(confirmedDenial: Bool = false) {
+        guard let controller = workGraft?.controller else { return }
+        let owner: UUID?
+        if case let .signedIn(account) = stage, let current = context,
+           appAccountInstallationID == current.installation.id,
+           account.matrixUserID == current.runtime.ticket.session.userID {
+            owner = WorkGraftAccess.ownerToken(installationGeneration: current.installation.generation)
+        } else if case .signedOut = stage {
+            owner = nil
+        } else if signOutInProgress || accountAccessFenced || controller.access?.ownerToken != nil {
+            // Mid-transition after an account was bound in this process: fail closed.
+            owner = nil
+        } else {
+            // Launch: nothing is mounted yet, and mounting needs a signed-in account.
+            return
+        }
+        let capabilities = mobileWorkStore.capabilities
+        if let owner, capabilities == nil, !confirmedDenial, !signOutInProgress, !accountAccessFenced {
+            guard let previous = controller.access else { return }
+            if previous.ownerToken == owner && betaFeatures {
+                controller.accessChanged(previous, platform: previous.denial == nil ? domainClient : nil)
+            } else {
+                controller.accessChanged(WorkGraftAccess(ownerToken: owner, workRelayEntitled: false,
+                                                         betaEnabled: betaFeatures, signOutInProgress: false,
+                                                         accountAccessFenced: false), platform: nil)
+            }
+            return
+        }
+        let relay = capabilities?.account.workRelay
+        controller.accessChanged(WorkGraftAccess(
+            ownerToken: owner,
+            workRelayEntitled: !confirmedDenial && relay?.contract == MobileWorkContract.workPhoneID && relay?.entitled == true,
+            betaEnabled: betaFeatures, signOutInProgress: signOutInProgress,
+            accountAccessFenced: accountAccessFenced), platform: domainClient)
     }
 
     /// The binding task owns discovery. An access change cancels the old
@@ -10534,6 +10608,7 @@ final class LiveAppModel {
         workMobileSyncStore.handleConnectivityChanged(isOffline: offline)
         if betaFeatures && !offline {
             if mobileWorkBindTask == nil { rebindMobileWorkStore() }
+            workGraft?.controller.networkRestored()
         } else {
             resetMobileWorkStore()
         }
@@ -10642,7 +10717,9 @@ final class LiveAppModel {
             }
             store.handleConnectivityChanged(isOffline: false)
             if store.capabilities == nil {
-                await store.refreshCapabilities(account: ownerAccount)
+                await store.refreshCapabilities(account: ownerAccount) {
+                    self.syncWorkGraftAccess(confirmedDenial: true)
+                }
             }
             guard !Task.isCancelled, self.mobileWorkBindGeneration == generation,
                   self.betaFeatures, self.accountConnection != .offline,
@@ -10864,6 +10941,7 @@ final class LiveAppModel {
             await self.betaFeatureState.refresh {
                 let me = try await client.me(for: account)
                 guard self.domainClient === client, !self.signOutInProgress else { throw CancellationError() }
+                if !me.betaFeatures { self.syncWorkGraftAccess(confirmedDenial: true) }
                 return me.betaFeatures
             }
             self.syncAppleSourcesAvailability()
@@ -10899,8 +10977,11 @@ final class LiveAppModel {
             guard context?.runtime === current.runtime, !signOutInProgress else { return }
             let client = makeDomainClient(refresh: refresh, metadata: metadata)
             domainClient = client
-            if let finished { betaFeatureState.record(finished.betaFeatures); syncAppleSourcesAvailability() }
-            else { readBetaFeatures(using: client, account: resume.account) }
+            if let finished {
+                betaFeatureState.record(finished.betaFeatures)
+                if !finished.betaFeatures { syncWorkGraftAccess(confirmedDenial: true) }
+                syncAppleSourcesAvailability()
+            } else { readBetaFeatures(using: client, account: resume.account) }
             domainRecoveryState = .available
             LiveFlowLog.session(.continuity, outcome: "account_service_restored_silently")
         } catch {

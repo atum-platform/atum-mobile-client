@@ -460,6 +460,29 @@ final class MobileWorkStoreAndClientTests: XCTestCase {
                                    capabilities: .init(revision: "r1", account: .init(workRelay: .init(entitled: entitled))))
     }
 
+    func testOnlyExplicitBoundDenialsTriggerGraftCleanup() async {
+        let store = MobileWorkStore()
+        let platform = ScriptedWorkPlatform()
+        store.bindForDiscovery(accountID: "acct-A", ownerPrincipal: ownerID, platform: platform)
+        let unknown = MobileWorkNativeMeResponse(issuer: "https://auth.atum.test/", subject: "sub1",
+                                                 principal: ownerID, betaFeatures: true, capabilities: nil)
+        var denials = 0
+        for response in [nil, unknown, workMe(entitled: false, principal: hostID), workMe()] {
+            platform.meResponse = response
+            await store.refreshCapabilities { denials += 1 }
+        }
+        XCTAssertEqual(denials, 0)
+        for response in [workMe(beta: false), workMe(entitled: false)] {
+            platform.meResponse = response
+            await store.refreshCapabilities { denials += 1 }
+            XCTAssertNil(store.capabilities)
+        }
+        XCTAssertEqual(denials, 2)
+        platform.beforeMeResponse = { store.reset() }
+        await store.refreshCapabilities { denials += 1 }
+        XCTAssertEqual(denials, 2, "an outgoing account cannot deny the next one")
+    }
+
     func testUnenrolledPhoneDiscoversWorkWithoutHostOrDoorAccess() async {
         let store = MobileWorkStore()
         let platform = ScriptedWorkPlatform()

@@ -18,9 +18,10 @@ final class MobileWorkPresentationTests: XCTestCase {
         XCTAssertNil(P.Text.pinned(.justNow).pendingString(locale: "en"))
     }
 
-    func testPinnedKeysAreTheFortyLockedExportKeys() {
-        XCTAssertEqual(P.PinnedKey.allCases.count, 40)
-        XCTAssertEqual(Set(P.PinnedKey.allCases.map(\.rawValue)).count, 40)
+    func testPinnedKeysAreTheFortyThreeLockedExportKeys() {
+        // 40 RD-7 keys + 3 reused by the literal graft (reconnect, signOutPendingTitle, linkHeld).
+        XCTAssertEqual(P.PinnedKey.allCases.count, 43)
+        XCTAssertEqual(Set(P.PinnedKey.allCases.map(\.rawValue)).count, 43)
         for key in P.PinnedKey.allCases {
             XCTAssertTrue(["desktop.", "src.", "shared."].contains { key.rawValue.hasPrefix($0) }, key.rawValue)
         }

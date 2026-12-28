@@ -1202,5 +1202,110 @@
     "ja": "現在 Work を読み込めませんでした。しばらくしてからもう一度お試しください。",
     "zh": "暂时无法加载 Work。请稍后再试。",
     "zh-Hant": "暫時無法載入 Work。請稍後再試一次。"
+  },
+  "graftSignedOutTitle": {
+    "en": "%1$@ signed this phone out of Work",
+    "vi": "%1$@ đã đăng xuất điện thoại này khỏi Work",
+    "ja": "%1$@ がこの iPhone を Work からサインアウトしました",
+    "zh": "%1$@ 已退出这台 iPhone 的 Work 登录",
+    "zh-Hant": "%1$@ 已將這支 iPhone 登出 Work"
+  },
+  "graftSignedOutBody": {
+    "en": "Reconnect when you’re ready to use Work on this Mac again.",
+    "vi": "Kết nối lại khi bạn sẵn sàng dùng Work trên máy Mac này.",
+    "ja": "この Mac で再び Work を使う準備ができたら、再接続してください。",
+    "zh": "准备好再次在这台 Mac 上使用 Work 时，请重新连接。",
+    "zh-Hant": "準備好再次在這台 Mac 上使用 Work 時，請重新連線。"
+  },
+  "graftVerifyFailedTitle": {
+    "en": "Couldn’t verify this iPhone with %1$@",
+    "vi": "Không thể xác minh iPhone này với %1$@",
+    "ja": "%1$@ でこの iPhone を確認できませんでした",
+    "zh": "无法向 %1$@ 验证这台 iPhone",
+    "zh-Hant": "無法向 %1$@ 驗證這支 iPhone"
+  },
+  "graftVerifyFailedBody": {
+    "en": "Try reconnecting in a moment. If this keeps happening, share the code below when asking for help.",
+    "vi": "Hãy thử kết nối lại sau giây lát. Nếu sự cố vẫn tiếp diễn, hãy gửi mã bên dưới khi cần hỗ trợ.",
+    "ja": "しばらくしてから再接続してみてください。問題が続く場合は、お問い合わせの際に下のコードをお伝えください。",
+    "zh": "请稍后尝试重新连接。如果问题持续出现，寻求帮助时请提供下方代码。",
+    "zh-Hant": "請稍後嘗試重新連線。如果問題持續發生，尋求協助時請提供下方代碼。"
+  },
+  "graftDiagnosticCode": {
+    "en": "Code: %1$@",
+    "vi": "Mã: %1$@",
+    "ja": "コード：%1$@",
+    "zh": "代码：%1$@",
+    "zh-Hant": "代碼：%1$@"
+  },
+  "graftClockSkewTitle": {
+    "en": "Check this iPhone’s date and time",
+    "vi": "Kiểm tra ngày và giờ của iPhone này",
+    "ja": "この iPhone の日付と時刻を確認してください",
+    "zh": "请检查这台 iPhone 的日期与时间",
+    "zh-Hant": "請檢查這支 iPhone 的日期與時間"
+  },
+  "graftClockSkewBody": {
+    "en": "Turn on Set Automatically in iPhone Settings, then return to Atum to reconnect.",
+    "vi": "Bật Đặt tự động trong phần Cài đặt của iPhone, rồi quay lại Atum để kết nối lại.",
+    "ja": "iPhone の「設定」で「自動設定」をオンにしてから、Atum に戻って再接続してください。",
+    "zh": "请在 iPhone 的“设置”中开启“自动设置”，然后返回 Atum 重新连接。",
+    "zh-Hant": "請在 iPhone 的「設定」中開啟「自動設定」，然後返回 Atum 重新連線。"
+  },
+  "graftSignOutFinishingTitle": {
+    "en": "Finishing sign-out…",
+    "vi": "Đang hoàn tất đăng xuất…",
+    "ja": "ログアウトを完了しています…",
+    "zh": "正在完成退出登录…",
+    "zh-Hant": "正在完成登出…"
+  },
+  "graftSignOutFinishingBody": {
+    "en": "Clearing previous Work data on this iPhone. Work will open as soon as this finishes.",
+    "vi": "Đang dọn dữ liệu Work trước đó trên iPhone này. Work sẽ mở ngay khi hoàn tất.",
+    "ja": "この iPhone 上の以前の Work データを消去しています。完了すると Work が開きます。",
+    "zh": "正在清除这台 iPhone 上先前的 Work 数据。完成后将立即打开 Work。",
+    "zh-Hant": "正在清除這支 iPhone 上先前的 Work 資料。完成後將立即開啟 Work。"
+  },
+  "graftSignOutIncompleteBody": {
+    "en": "Work stays locked until previous data is cleared from this iPhone. Keep your iPhone unlocked and try again.",
+    "vi": "Work tạm khóa cho đến khi dữ liệu trước đó được dọn khỏi iPhone này. Hãy giữ iPhone ở trạng thái mở khóa rồi thử lại.",
+    "ja": "以前のデータがこの iPhone から消去されるまで、Work はロックされたままになります。iPhone のロックを解除した状態でもう一度お試しください。",
+    "zh": "在清除这台 iPhone 上先前的数据前，Work 将保持锁定。请保持 iPhone 处于解锁状态并重试。",
+    "zh-Hant": "在清除這支 iPhone 上先前的資料前，Work 將保持鎖定。請保持 iPhone 處於解鎖狀態並再試一次。"
+  },
+  "graftRelaunchRequiredTitle": {
+    "en": "Reopen Atum to use Work",
+    "vi": "Mở lại Atum để dùng Work",
+    "ja": "Work を使うには Atum を開き直してください",
+    "zh": "重新打开 Atum 以使用 Work",
+    "zh-Hant": "重新開啟 Atum 以使用 Work"
+  },
+  "graftRelaunchRequiredBody": {
+    "en": "Close and reopen Atum to finish switching accounts before opening Work. Your other tabs keep working normally.",
+    "vi": "Đóng rồi mở lại Atum để hoàn tất việc chuyển tài khoản trước khi mở Work. Các thẻ khác vẫn hoạt động bình thường.",
+    "ja": "Work を開く前に、Atum を一度閉じて開き直し、アカウントの切り替えを完了してください。ほかのタブはそのまま使えます。",
+    "zh": "打开 Work 前，请关闭并重新打开 Atum 以完成账号切换。其他标签页仍可正常使用。",
+    "zh-Hant": "開啟 Work 前，請關閉並重新開啟 Atum 以完成帳號切換。其他分頁仍可正常使用。"
+  },
+  "graftPreviewOnMacTitle": {
+    "en": "Previews open on your Mac",
+    "vi": "Bản xem trước mở trên máy Mac của bạn",
+    "ja": "プレビューは Mac で開きます",
+    "zh": "预览将在你的 Mac 上打开",
+    "zh-Hant": "預覽將在你的 Mac 上開啟"
+  },
+  "graftPreviewOnMacBody": {
+    "en": "Open this preview in Atum on your Mac.",
+    "vi": "Hãy mở bản xem trước này trong Atum trên máy Mac của bạn.",
+    "ja": "このプレビューは Mac の Atum で開いてください。",
+    "zh": "请在 Mac 版 Atum 中打开此预览。",
+    "zh-Hant": "請在 Mac 版 Atum 中開啟此預覽。"
+  },
+  "graftOpenOnMac": {
+    "en": "Open on your Mac",
+    "vi": "Mở trên máy Mac của bạn",
+    "ja": "Mac で開く",
+    "zh": "在 Mac 上打开",
+    "zh-Hant": "在 Mac 上開啟"
   }
 }

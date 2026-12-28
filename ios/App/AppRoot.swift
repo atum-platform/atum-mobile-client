@@ -1847,10 +1847,13 @@ private struct SignedInShell: View {
             // RD-7 / REQ-SPACE-WORK-SPLIT-01: personal Work tab stays strictly
             // dark until `RedesignGate` enables `.work`, and never appears in a
             // company space or alongside the legacy Team Space tab.
+            // REQ-T3-MOBILE-LITERAL-GRAFT-01 P1-D2: entitlement, beta and sign-in
+            // changes reach the native graft even while Work is hidden.
+            .onChange(of: model.workGraftAccessKey, initial: true) { _, _ in model.syncWorkGraftAccess() }
             .onChange(of: workTabGeneration, initial: true) { _, generation in
                 let on = generation != nil
                 router.setWorkTabEnabled(on)
-                model.syncWorkWebAccess(enabled: on)
+                model.syncWorkWebAccess(enabled: on && model.workGraft == nil)
                 if !on { model.mobileWorkStore.closeThread() }
             }
             // Catch an access change between publishSignedIn and mounting the
@@ -2010,7 +2013,8 @@ private struct RootTabsHost: View {
             },
             showsWorkTab: showsWorkTab,
             companyPages: companyBar.pages,
-            companyTheme: companyBar.theme
+            companyTheme: companyBar.theme,
+            workHidesTabBar: model.workGraft?.controller.hidesTabBar(workSelected: router.selectedTab == .work) ?? false
         ) {
             HomeTabHost(shell: shell, account: account)
         } drive: {
@@ -2107,9 +2111,17 @@ private struct WorkTabHost: View {
     let shell: RootShell
 
     var body: some View {
-        let store = shell.model.workMobileSyncStore
-        WorkT3WebGraftView(design: shell.design, store: store)
-            .id(store.accountGeneration)
+        // REQ-T3-MOBILE-LITERAL-GRAFT-01 P1-D2: T3's native runtime when the
+        // generated `AtumWorkMobile` framework is linked, else the web graft.
+        if let host = shell.model.workGraft {
+            WorkT3NativeGraftView(design: shell.design, host: host,
+                                  workSelected: shell.router.selectedTab == .work,
+                                  openDevicesSettings: { shell.router.presentSettings(.section(.devices)) })
+        } else {
+            let store = shell.model.workMobileSyncStore
+            WorkT3WebGraftView(design: shell.design, store: store)
+                .id(store.accountGeneration)
+        }
     }
 }
 
