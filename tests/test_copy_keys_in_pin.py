@@ -278,9 +278,24 @@ class CopyKeysInPinTests(unittest.TestCase):
         self.assertEqual(pin["revision"], "440970551813de51baf55db87f710ce2454645ee")
         # The pristine export, then the vendored folder: that export minus scripts/design-ship-policy.json.
         self.assertEqual(pin["exportManifestSha256"], "624269e59dcad679bfe60e3271716bb792b3b6e1298a0ac8de30f2d93c725f0b")
-        self.assertEqual(pin["manifestSha256"], "8d69444574890aef6668c959516213e805bb8de35e4ed704142f0138289aff0b")
-        # 4,690 exported - 74 (T1) - 642 (T2: 40 namespaces) - 1,398 (Wave 2A: 94 dead namespaces + unused keys) = 2,576.
-        self.assertEqual(len(strings), 2576)
+        self.assertEqual(pin["manifestSha256"], "3c4d3c70878aac6ce794e2bc51a524529884a694baa5fa5a2a3f318e35acc870")
+        # 4,690 exported - 74 (T1) - 642 (T2: 40 namespaces) - 1,396 (Wave 2A: 94 dead namespaces + unused keys, keeping Work graft pinned keys) = 2,578.
+        self.assertEqual(len(strings), 2578)
+
+    def test_work_graft_pinned_copy_keys_survive_ship_policy(self):
+        """Brownfield Work graft (`WorkT3NativeGraftView`) lives off-main until G1; keep its pinned keys."""
+        graft_keys = (
+            "src.matrix.launch-copy.copies.reconnect",
+            "src.matrix.sign-in-copy.copies.signOutPendingTitle",
+            "src.matrix.mobile-copy.mobileChatCopy.linkHeld",
+        )
+        pinned = pinned_keys()
+        policy = json.loads((ROOT / "scripts/design-ship-policy.json").read_text())
+        for key in graft_keys:
+            with self.subTest(key=key):
+                self.assertIn(key, pinned)
+                self.assertIn(key, policy["keepKeys"])
+                self.assertNotIn(key, policy["dropKeys"])
 
     def test_no_phone_source_test_or_fixture_names_a_dropped_namespace(self):
         """T2 is safe only while nothing on the phone names those namespaces."""

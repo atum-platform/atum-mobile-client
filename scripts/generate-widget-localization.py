@@ -12,6 +12,7 @@ VENDOR = ROOT / "ios/Vendor/AtumDesign"
 OUTPUT = ROOT / "ios/Widgets/WidgetLocalizable.xcstrings"
 LOCALES = {"en": "en", "vi": "vi", "ja": "ja", "zh": "zh-Hans", "zh-Hant": "zh-Hant"}
 PRE_WAVE5A_MANIFESTS = {
+    "3c4d3c70878aac6ce794e2bc51a524529884a694baa5fa5a2a3f318e35acc870",  # 44097055 pin (Wave 2A trimmed + Work graft keepKeys; lacks wave5a capture/widget copy)
     "8d69444574890aef6668c959516213e805bb8de35e4ed704142f0138289aff0b",  # 44097055 pin (Wave 2A trimmed; lacks wave5a capture/widget copy)
     "a4f343cf4bd5e76ddafafc715982008cb23ad1d54dd5866ed82da1bd44e86fdf",  # 44097055 pin (lacks wave5a capture/widget copy)
     "990c3095e5830b11eb2a35e896122d3fce611e8d59b281d118a719f7dd5940da",  # prior pin lacks capture copy
