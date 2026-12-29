@@ -53,6 +53,9 @@ public struct CompanyOwnerDmSetupHints: Decodable, Equatable, Sendable {
     public let baseMacReady: Bool
     public let funded: Bool
 
+    /// Setup guidance only. Room admission and send readiness are independent.
+    public var needsReplySetup: Bool { !baseMacReady && !funded }
+
     public init(memberCount: Double, needsInvites: Bool, baseMacReady: Bool, funded: Bool) {
         self.memberCount = memberCount
         self.needsInvites = needsInvites

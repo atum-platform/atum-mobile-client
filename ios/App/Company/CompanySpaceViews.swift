@@ -700,7 +700,7 @@ struct CompanyOwnerDmOnboardingCard: View {
                 }
             }
 
-            if destination.setupHints?.funded == false {
+            if destination.setupHints?.needsReplySetup == true {
                 Text(verbatim: onboardingCopy.unfundedHint)
                     .font(.footnote)
                     .foregroundStyle(atum.color(.soft, scheme: scheme))

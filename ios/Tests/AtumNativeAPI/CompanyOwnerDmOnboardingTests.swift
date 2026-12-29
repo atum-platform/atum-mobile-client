@@ -3,6 +3,20 @@ import XCTest
 @testable import AtumNativeAPI
 
 final class CompanyOwnerDmOnboardingTests: XCTestCase {
+    func testOnlyShowSetupHintWhenNeitherReplyRouteIsReady() {
+        for (baseMacReady, funded, needsSetup) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+            (true, true, false),
+        ] {
+            let hints = CompanyOwnerDmSetupHints(
+                memberCount: 1, needsInvites: true, baseMacReady: baseMacReady, funded: funded
+            )
+            XCTAssertEqual(hints.needsReplySetup, needsSetup)
+        }
+    }
+
     private static let companyID = "d6e07954-be2e-42d0-bcda-7b9efe7e02ce"
     private static let otherCompanyID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
     private static let requestID1 = "11111111-1111-4111-8111-111111111111"
