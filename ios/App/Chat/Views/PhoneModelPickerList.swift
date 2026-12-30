@@ -106,8 +106,10 @@ struct PhoneModelPickerList: View {
     /// T3 `pendingModel`: the staged model's key, saved by the bar's check.
     @State private var pending: String?
     @State private var stagedEffort: ManagedModelEffort?
-    /// The staged model is being saved; the sheet closes once it lands.
-    @State private var committing = false
+    /// Work reports the saved choice directly. SwiftUI can coalesce a fast
+    /// write and its acknowledgment into a single render with no busy frame.
+    private var committing: Bool { committingCloud || work?.saving != nil }
+    @State private var committingCloud = false
     /// The container began that save (its saving state turned on).
     @State private var commitStarted = false
     @State private var preferences: ModelPickerPreferences
@@ -259,7 +261,7 @@ struct PhoneModelPickerList: View {
                                                destinationID: destinationID)
         }
         .onChange(of: busy) { _, saving in
-            if saving { commitStarted = committing } else { settleCommit() }
+            if saving { commitStarted = committingCloud } else { settleCloudCommit() }
         }
         .onChange(of: failedStatuses, initial: true) { _, next in announceFailures(next) }
         .atumSheet(item: $connecting) { request in
@@ -619,25 +621,28 @@ struct PhoneModelPickerList: View {
         guard !busy, let commit = PhoneModelPickerCatalog.commit(pending, stagedEffort: stagedEffort,
                                                                  in: entries) else { return }
         pressCount += 1
-        committing = true
-        commitStarted = false
         switch commit {
-        case let .cloud(row, effort): select(row, effort)
-        case let .work(choice): work?.select(choice)
+        case let .work(choice):
+            work?.select(choice)
+            return
+        case let .cloud(row, effort):
+            committingCloud = true
+            commitStarted = false
+            select(row, effort)
         }
         // A pick the container refused starts no save, so nothing will land:
         // the staged model stays and the check comes back.
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(400))
-            if committing, !commitStarted { committing = false }
+            if committingCloud, !commitStarted { committingCloud = false }
         }
     }
 
     /// The staged save has ended: it landed and the sheet closes, as T3's
     /// Save does; or it failed, and the staged model stays for another try.
-    private func settleCommit() {
-        guard committing, commitStarted else { return }
-        committing = false
+    private func settleCloudCommit() {
+        guard committingCloud, commitStarted else { return }
+        committingCloud = false
         commitStarted = false
         guard let pending else { return }
         if entries.first(where: { $0.key == pending })?.isApplied == true, !saveFailed {

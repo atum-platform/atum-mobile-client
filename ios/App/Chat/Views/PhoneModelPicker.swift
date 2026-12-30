@@ -816,13 +816,14 @@ struct PhoneConversationModelPicker: View {
               !row.selected else { return }
         let scopeCurrent = destinations?.isCurrent
         shared.startWorkSave(choice, scopeCurrent: { scopeCurrent?() ?? true }) { work in
-            guard let saved = work.value?.readySnapshot, saved.selection == choice else {
+            guard !work.hasSaveFailure, let saved = work.value?.readySnapshot, saved.selection == choice else {
                 await loadWork()
                 return
             }
             ModelNameMemory.rememberWorkChoice(work.value, account: account, for: modelFaceKey)
             pickedAtum = nil
             onWorkSelection(saved)
+            dismiss()
         }
     }
 
@@ -1288,9 +1289,9 @@ struct PhoneModelDestinationsPicker: View {
               let row = work.rows.first(where: { $0.id == choice }), row.selectable,
               !row.selected else { return }
         shared.startWorkSave(choice, scopeCurrent: actions.isCurrent) { work in
-            if work.value?.readySnapshot?.selection == choice {
-                ModelNameMemory.rememberWorkChoice(work.value, account: account, for: actions.faceKey)
-            }
+            guard !work.hasSaveFailure, work.value?.readySnapshot?.selection == choice else { return }
+            ModelNameMemory.rememberWorkChoice(work.value, account: account, for: actions.faceKey)
+            dismiss()
         }
     }
 

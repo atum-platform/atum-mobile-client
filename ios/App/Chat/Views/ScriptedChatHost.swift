@@ -1088,22 +1088,7 @@ struct ScriptedChatHost: View {
                         snapshotRevision: revision
                     ))
                 },
-                writeWorkSelection: { [weak self] _, selection, revision, isCurrent in
-                    guard isCurrent(), ScriptedChatHost.workDemo != nil else { throw ScriptedReadFailure() }
-                    guard revision == ScriptedChatHost.scriptedWork.revision else { return .conflict }
-                    var saved: [String: Any] = ["provider": "atum-work", "plan": selection.plan.rawValue,
-                                                "model": selection.model]
-                    if let effort = selection.effort { saved["effort"] = effort.rawValue }
-                    ScriptedChatHost.scriptedWork = ScriptedChatHost.workSnapshot(revision: Int(revision) + 1,
-                                                                                  selection: saved)
-                    UITestProbe.append("work \(selection.plan.rawValue) \(selection.model) \(ScriptedChatHost.scriptedWork.revision)"
-                                       + (selection.effort.map { " effort \($0.rawValue)" } ?? ""),
-                                       to: "model-choice.txt")
-                    if let self {
-                        self.store.recordWorkSelection(ScriptedChatHost.scriptedWork, for: self.models.agentPrincipal)
-                    }
-                    return .saved(ScriptedChatHost.scriptedWork)
-                }
+                writeWorkSelection: ScriptedChatHost.writeScriptedWork
             )
             store.bind(accountID: accountID, transport: transport, allowsWorkReads: { allowsWorkReads }, isCurrent: { true })
         }
@@ -1119,6 +1104,23 @@ struct ScriptedChatHost: View {
                                      from: JSONSerialization.data(withJSONObject: value))
     }
 
+    // Like the live transport, return a receipt and let the shared picker publish it once.
+    // Recording a second selection inside the write invalidates the save that is still in flight.
+    @MainActor private static let writeScriptedWork: ModelBootstrapTransport.WriteWorkSelection = {
+        _, selection, revision, isCurrent in
+        guard isCurrent(), ScriptedChatHost.workDemo != nil else { throw ScriptedReadFailure() }
+        guard revision == ScriptedChatHost.scriptedWork.revision else { return .conflict }
+        var saved: [String: Any] = ["provider": "atum-work", "plan": selection.plan.rawValue,
+                                    "model": selection.model]
+        if let effort = selection.effort { saved["effort"] = effort.rawValue }
+        ScriptedChatHost.scriptedWork = ScriptedChatHost.workSnapshot(revision: Int(revision) + 1,
+                                                                      selection: saved)
+        UITestProbe.append("work \(selection.plan.rawValue) \(selection.model) \(ScriptedChatHost.scriptedWork.revision)"
+                           + (selection.effort.map { " effort \($0.rawValue)" } ?? ""),
+                           to: "model-choice.txt")
+        return .saved(ScriptedChatHost.scriptedWork)
+    }
+
     @MainActor private var scriptedWorkCalls: WorkSelectionCalls {
         WorkSelectionCalls(
             read: { _, isCurrent in
@@ -1132,19 +1134,7 @@ struct ScriptedChatHost: View {
                 }
                 return Self.scriptedWorkEligibility
             },
-            write: { _, selection, revision, isCurrent in
-                guard isCurrent(), Self.workDemo != nil else { throw ScriptedReadFailure() }
-                guard revision == ScriptedChatHost.scriptedWork.revision else { return .conflict }
-                var saved: [String: Any] = ["provider": "atum-work", "plan": selection.plan.rawValue,
-                                            "model": selection.model]
-                if let effort = selection.effort { saved["effort"] = effort.rawValue }
-                ScriptedChatHost.scriptedWork = ScriptedChatHost.workSnapshot(revision: Int(revision) + 1,
-                                                                              selection: saved)
-                UITestProbe.append("work \(selection.plan.rawValue) \(selection.model) \(ScriptedChatHost.scriptedWork.revision)"
-                                   + (selection.effort.map { " effort \($0.rawValue)" } ?? ""),
-                                   to: "model-choice.txt")
-                return .saved(ScriptedChatHost.scriptedWork)
-            },
+            write: Self.writeScriptedWork,
             readMachines: { plan, isCurrent in
                 guard isCurrent() else { throw ScriptedReadFailure() }
                 return Self.scriptedWorkMachines(plan)
