@@ -527,7 +527,7 @@ public final class GoogleConnectionStore {
             isLoading = false
             let failure = Self.classify(error)
             // A refused read ends any claim about the connection loaded before it.
-            if failure == .accessDenied { status = nil }
+            if failure == .accessDenied || failure == .unauthenticated { status = nil }
             lastError = failure
             return nil
         }
@@ -555,6 +555,10 @@ public final class GoogleConnectionStore {
             guard accountGeneration == generation else { throw GoogleConnectionFailure.cancelled }
             isConnecting = false
             let failure = Self.classify(error)
+            // A conflict invalidates the offered action even if the next read fails.
+            if failure == .revisionConflict || failure == .accessDenied || failure == .unauthenticated {
+                status = nil
+            }
             lastError = failure
             throw failure
         }
@@ -607,6 +611,7 @@ public final class GoogleConnectionStore {
             guard accountGeneration == generation else { throw GoogleConnectionFailure.cancelled }
             isDisconnecting = false
             let failure = Self.classify(error)
+            if failure == .unauthenticated { status = nil }
             lastError = failure
             throw failure
         }

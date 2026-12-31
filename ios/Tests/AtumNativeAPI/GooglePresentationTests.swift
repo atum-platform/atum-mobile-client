@@ -275,6 +275,52 @@ final class GooglePresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testRefusedReconnectCannotReuseAnOldOfferWhenStatusIsUnavailable() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        for failure in [GoogleConnectionFailure.revisionConflict, .accessDenied, .unauthenticated] {
+            let api = PresentationConnectionAPI()
+            let store = GoogleConnectionStore(client: api)
+            store.bindAccount("@me:atum")
+            api.status = try attention(5, reason: "provider_unavailable")
+            await store.refresh()
+            XCTAssertEqual(row(store).actions, [.reconnect, .disconnect])
+            api.nextConnect = .failure(failure)
+            api.nextStatus = .failure(GoogleConnectionFailure.unavailable)
+            do {
+                _ = try await store.beginConnect()
+                XCTFail("expected a refused reconnect")
+            } catch {
+                XCTAssertEqual(error as? GoogleConnectionFailure, failure)
+            }
+            if failure == .revisionConflict { await store.settle(failure, sentAt: 5) }
+            XCTAssertEqual(api.statusCalls, failure == .revisionConflict ? 2 : 1)
+            XCTAssertNil(store.pendingAuthorization)
+            XCTAssertNil(store.status)
+            XCTAssertEqual(row(store, attempt: .connect).actions, [.retry])
+        }
+    }
+
+    @MainActor
+    func testTerminalAuthenticationRefusalDropsCachedDisconnect() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        let api = PresentationConnectionAPI()
+        let store = GoogleConnectionStore(client: api)
+        store.bindAccount("@me:atum")
+        api.status = try attention(5, reason: "revocation_unknown")
+        await store.refresh()
+        api.nextDisconnect = .failure(GoogleConnectionFailure.unauthenticated)
+        await store.disconnectAndSettle(expectedRevision: 5)
+        XCTAssertEqual(api.statusCalls, 1)
+        XCTAssertEqual(api.disconnectExpectedRevisions, [5])
+        XCTAssertEqual(row(store).actions, [.retry])
+        await store.refresh()
+        api.nextStatus = .failure(GoogleConnectionFailure.unauthenticated)
+        await store.refresh()
+        XCTAssertNil(store.status)
+        XCTAssertEqual(row(store, attempt: .read).actions, [.retry])
+    }
+
+    @MainActor
     func testRefusedConnectShowsTheUnfinishedDisconnect() async throws {
         guard #available(macOS 14.0, *) else { return }
         let api = PresentationConnectionAPI()
