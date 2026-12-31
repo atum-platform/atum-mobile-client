@@ -76,6 +76,15 @@ English and Vietnamese light and dark cases runs the desk, export recovery
 and both notification states. Giving each case its own XCTest keeps all
 sixteen launches while applying the per-test time limit to each case.
 
+The two-device app-start test gives both devices the same initial empty
+room lookup. They still submit independent rooms and compete for the
+canonical room. This makes the real arbitration and losing-room cleanup
+assertions run even when one task finishes before the other is scheduled.
+Run `swift test --package-path ios -j 2 --filter AppStartTests` for this
+path. A focused Swift 6.4.4 build of the three dependencies and this
+test file passed all 42 app-start tests. Twenty more runs of the
+competing-device case passed with ten rounds each.
+
 ## What stays on the build Mac
 
 - TestFlight archive and upload. These need the signing certificate and the
