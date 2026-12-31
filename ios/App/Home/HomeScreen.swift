@@ -3365,9 +3365,9 @@ struct HomeRowView: View, Equatable {
         return TypingCopyText.text(typing.names.isEmpty ? .many : TypingNames.line(typing.names), design: design)
     }
 
-    /// Times are ink-3 whatever the row's state (FlowPhone); the badge and
-    /// the name's weight carry unread.
-    private var timeColor: Color { atum.color(.muted, scheme: scheme) }
+    /// Times are ink-2 whatever the row's state: ink-3's thin footnote digits
+    /// failed the contrast audit. The badge and the name's weight carry unread.
+    private var timeColor: Color { atum.color(.soft, scheme: scheme) }
 
     /// Semibold while the row has unread activity, regular once read.
     private var nameFont: Font {

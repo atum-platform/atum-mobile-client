@@ -524,3 +524,56 @@ public enum MediaAttachmentIntakePolicy {
         type.conforms(to: .data) || type.conforms(to: .content) || type.conforms(to: .item)
     }
 }
+
+/// Single-owner open fence for file Quick Look presentation.
+///
+/// Each file row owns an independent asynchronous download task while the chat
+/// owns one Quick Look slot. A slower download from an earlier tap must not
+/// replace a newer file, a local preview, a photo viewer, or a dismissed cover.
+public struct MediaFileOpenGate: Equatable, Sendable {
+    public struct Request: Equatable, Hashable, Sendable {
+        public let rowID: String
+        public let media: ChatMedia
+        public let token: UUID
+
+        public init(rowID: String, media: ChatMedia, token: UUID = UUID()) {
+            self.rowID = rowID
+            self.media = media
+            self.token = token
+        }
+    }
+
+    public private(set) var pending: Request?
+
+    public init() {}
+
+    /// Begins an asynchronous file open for `rowID` and `media`, superseding
+    /// any earlier pending request. Refuses when another cover is active.
+    public mutating func begin(rowID: String, media: ChatMedia, isCovered: Bool,
+                               token: UUID = UUID()) -> Request? {
+        guard !isCovered else { return nil }
+        let request = Request(rowID: rowID, media: media, token: token)
+        pending = request
+        return request
+    }
+
+    /// Admits presenting the downloaded file only when `request` is still the
+    /// latest pending request and no cover has opened in the meantime.
+    public mutating func complete(_ request: Request, isCovered: Bool) -> Bool {
+        guard pending == request, !isCovered else { return false }
+        pending = nil
+        return true
+    }
+
+    /// Clears `request` only if it is still active; cancelling a superseded
+    /// row never cancels a newer row's open.
+    public mutating func cancel(_ request: Request) {
+        if pending == request { pending = nil }
+    }
+
+    /// Invalidates any in-flight file open when another presentation starts
+    /// or presentations are dismissed.
+    public mutating func invalidate() {
+        pending = nil
+    }
+}

@@ -76,8 +76,12 @@ struct MediaViewerRequest: Identifiable, Equatable {
 @MainActor
 @Observable
 final class ChatMediaPresenter {
-    var viewer: MediaViewerRequest?
-    var quickLookFile: LiveMediaFile?
+    var viewer: MediaViewerRequest? {
+        didSet { if viewer != nil { quickLookGate.invalidate() } }
+    }
+    var quickLookFile: LiveMediaFile? {
+        didSet { quickLookGate.invalidate() }
+    }
     enum Picker { case photos, files }
     struct PickerRequest: Equatable {
         let kind: Picker
@@ -89,6 +93,7 @@ final class ChatMediaPresenter {
     // its identity until the next request or a chat teardown.
     private(set) var pickerRequest: PickerRequest?
     private var pickerPresented = false
+    @ObservationIgnored private var quickLookGate = MediaFileOpenGate()
     /// The composer's voice-note ledge is up (recording, review or send):
     /// the chat takes no dropped media then (REQ-2026-12-06-04 Slice 2).
     /// The composer writes it; the chat screen's drop target reads it.
@@ -97,11 +102,39 @@ final class ChatMediaPresenter {
     /// so the composer takes the keyboard back (`ChatMediaPickers`).
     private(set) var composerFocusRequest: UInt64 = 0
 
+    func beginQuickLook(rowID: String, media: ChatMedia) -> MediaFileOpenGate.Request? {
+        quickLookGate.begin(rowID: rowID, media: media, isCovered: covers)
+    }
+
+    @discardableResult
+    func finishQuickLook(_ file: LiveMediaFile, for request: MediaFileOpenGate.Request) -> Bool {
+        guard quickLookGate.complete(request, isCovered: covers) else { return false }
+        quickLookFile = file
+        return true
+    }
+
+    func cancelQuickLook(_ request: MediaFileOpenGate.Request) {
+        quickLookGate.cancel(request)
+    }
+
+    func cancelPendingQuickLook() {
+        quickLookGate.invalidate()
+    }
+
+    @discardableResult
+    func presentQuickLook(_ file: LiveMediaFile) -> Bool {
+        quickLookGate.invalidate()
+        guard !covers else { return false }
+        quickLookFile = file
+        return true
+    }
+
     /// REQ-COMPOSER-ATTACH-PASTE-FIX-01: the `+` menu's Photos and Files.
     /// Leave the menu action before presenting. A later tap or teardown
     /// invalidates a queued action, and only one picker can be up.
     func openPicker(_ kind: Picker, for owner: ChatMediaComposerState) {
         guard !covers else { return }
+        quickLookGate.invalidate()
         let request = PickerRequest(kind: kind, owner: ObjectIdentifier(owner))
         pickerRequest = request
         DispatchQueue.main.async { [weak self] in
@@ -132,6 +165,7 @@ final class ChatMediaPresenter {
     }
 
     func dismissAll() {
+        quickLookGate.invalidate()
         viewer = nil
         quickLookFile = nil
         dismissPicker()

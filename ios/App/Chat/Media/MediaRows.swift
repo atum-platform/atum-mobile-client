@@ -362,6 +362,7 @@ struct MediaFileContent: View {
     @State private var state = FileDownloadState.idle
     @State private var activeFileID: FileLoadID?
     @State private var activeDownloadID: UUID?
+    @State private var activeQuickLookRequest: MediaFileOpenGate.Request?
     @State private var downloadTask: Task<Void, Never>?
 
     private var theme: ChatTheme? { chat.theme }
@@ -454,7 +455,7 @@ struct MediaFileContent: View {
     private func open() {
         guard presentationState != .loading, row.item.media != nil else { return }
         if let local = localMediaFiles[row.id], FileManager.default.fileExists(atPath: local.path) {
-            presenter?.quickLookFile = LiveMediaFile(scriptedURL: local)
+            _ = presenter?.presentQuickLook(LiveMediaFile(scriptedURL: local))
             return
         }
         download(openWhenReady: true)
@@ -462,27 +463,40 @@ struct MediaFileContent: View {
 
     private func download(openWhenReady: Bool) {
         guard presentationState != .loading, let media = row.item.media else { return }
+        if openWhenReady, presenter?.covers == true { return }
         cancelDownload()
+        let quickLookRequest = openWhenReady ? presenter?.beginQuickLook(rowID: row.id, media: media) : nil
+        if openWhenReady, presenter != nil, quickLookRequest == nil { return }
         let identity = fileLoadID
         let downloadID = UUID()
         activeFileID = identity
         activeDownloadID = downloadID
+        activeQuickLookRequest = quickLookRequest
         state = .loading
         downloadTask = Task { @MainActor in
             let file = await access.file(media)
-            guard isActiveDownload(downloadID, for: identity) else { return }
+            guard isActiveDownload(downloadID, for: identity) else {
+                if let quickLookRequest { presenter?.cancelQuickLook(quickLookRequest) }
+                return
+            }
+            activeQuickLookRequest = nil
             guard let file else {
+                if let quickLookRequest { presenter?.cancelQuickLook(quickLookRequest) }
                 state = .failed
                 downloadTask = nil
                 return
             }
             state = .idle
             downloadTask = nil
-            if openWhenReady { presenter?.quickLookFile = file }
+            if let quickLookRequest { _ = presenter?.finishQuickLook(file, for: quickLookRequest) }
         }
     }
 
     private func cancelDownload() {
+        if let request = activeQuickLookRequest {
+            presenter?.cancelQuickLook(request)
+            activeQuickLookRequest = nil
+        }
         downloadTask?.cancel()
         downloadTask = nil
         activeDownloadID = nil
@@ -490,7 +504,7 @@ struct MediaFileContent: View {
     }
 
     private func isActiveDownload(_ downloadID: UUID, for identity: FileLoadID) -> Bool {
-        !Task.isCancelled && activeDownloadID == downloadID && activeFileID == identity
+        !Task.isCancelled && activeDownloadID == downloadID && activeFileID == identity && fileLoadID == identity
     }
 
     private var displayName: String {
