@@ -22,6 +22,9 @@ events (`file` encrypted attachment v2, `body` carrying the filename, and
 - `MediaFileOpenGate` and `ChatMediaPresenter` fence asynchronous Quick Look
   opens to the single latest request so a slower earlier download cannot replace
   a newer file, a local preview, a photo viewer, or a dismissed cover.
+  Chat sheets can leave file rows mounted. When a sheet covers the chat or
+  the chat disappears, the screen cancels the pending open without releasing
+  an already presented document. A fresh tap gets a new request.
 
 ## Verification boundaries
 
@@ -30,5 +33,7 @@ events (`file` encrypted attachment v2, `body` carrying the filename, and
 - `AppTests` (`S4S5StateTests`, `ChatActionsSDKTests`) exercise the app
   presenter, local-draft isolation, and pinned Matrix Rust SDK v2 encrypted
   attachment decryption against a loopback homeserver in macOS Xcode test lanes.
+  The SDK fixture initially withholds one file while its sibling is available,
+  then serves the requested ciphertext on retry and checks the exact plaintext.
 - Live Megolm room decryption, end-to-end homeserver sync, and `QLPreviewController`
   rendering on iOS require real Apple-device (or simulator) runtime validation.

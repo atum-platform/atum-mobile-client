@@ -94,7 +94,6 @@ final class ChatMediaPresenter {
     private(set) var pickerRequest: PickerRequest?
     private var pickerPresented = false
     @ObservationIgnored private var quickLookGate = MediaFileOpenGate()
-    var quickLookRequest: MediaFileOpenGate.Request? { quickLookGate.pending }
     /// The composer's voice-note ledge is up (recording, review or send):
     /// the chat takes no dropped media then (REQ-2026-12-06-04 Slice 2).
     /// The composer writes it; the chat screen's drop target reads it.
@@ -116,6 +115,10 @@ final class ChatMediaPresenter {
 
     func cancelQuickLook(_ request: MediaFileOpenGate.Request) {
         quickLookGate.cancel(request)
+    }
+
+    func cancelPendingQuickLook() {
+        quickLookGate.invalidate()
     }
 
     @discardableResult

@@ -585,7 +585,6 @@ final class ChatActionsSDKTests: XCTestCase {
         let betaEncrypted = try Self.encryptAttachmentV2(betaPlaintext, mxc: "mxc://example.test/doc-beta")
         XCTAssertNotEqual(alphaEncrypted.ciphertext, alphaPlaintext)
         XCTAssertNotEqual(betaEncrypted.ciphertext, betaPlaintext)
-        server.registerMedia(alphaEncrypted.ciphertext, id: "doc-alpha")
         server.registerMedia(betaEncrypted.ciphertext, id: "doc-beta")
 
         server.registerEvent([
@@ -666,24 +665,32 @@ final class ChatActionsSDKTests: XCTestCase {
         XCTAssertEqual(alphaMedia.presentationKind(), .document)
         XCTAssertEqual(betaMedia.presentationKind(), .document)
 
-        let alphaHandle = try await client.getMediaFile(
-            mediaSource: try MediaSource.fromJson(json: alphaMedia.sourceHandle),
-            filename: alphaMedia.filename,
-            mimeType: alphaMedia.mimetype ?? "application/octet-stream",
-            useCache: true,
-            tempDir: nil,
-            progressWatcher: nil
-        )
-        let alphaLive = try LiveMediaFile(handle: alphaHandle)
-        let betaHandle = try await client.getMediaFile(
-            mediaSource: try MediaSource.fromJson(json: betaMedia.sourceHandle),
-            filename: betaMedia.filename,
-            mimeType: betaMedia.mimetype ?? "application/octet-stream",
-            useCache: true,
-            tempDir: nil,
-            progressWatcher: nil
-        )
-        let betaLive = try LiveMediaFile(handle: betaHandle)
+        func download(_ media: ChatMedia) async throws -> LiveMediaFile {
+            let handle = try await client.getMediaFile(
+                mediaSource: try MediaSource.fromJson(json: media.sourceHandle),
+                filename: media.filename, mimeType: media.mimetype ?? "application/octet-stream",
+                useCache: true, tempDir: nil, progressWatcher: nil)
+            return try LiveMediaFile(handle: handle)
+        }
+
+        // Only beta is available. A failed alpha open must never substitute beta.
+        let presenter = ChatMediaPresenter()
+        let unavailable = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-alpha", media: alphaMedia))
+        do {
+            _ = try await download(alphaMedia)
+            XCTFail("Missing attachment unexpectedly opened")
+        } catch {
+            presenter.cancelQuickLook(unavailable)
+        }
+        XCTAssertNil(presenter.quickLookFile)
+        server.registerMedia(alphaEncrypted.ciphertext, id: "doc-alpha")
+        let retry = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-alpha", media: alphaMedia))
+        let alphaLive = try await download(alphaMedia)
+        XCTAssertTrue(presenter.finishQuickLook(alphaLive, for: retry))
+        XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(presenter.quickLookFile?.url)), alphaPlaintext)
+        presenter.quickLookFile = nil
+        XCTAssertFalse(presenter.finishQuickLook(alphaLive, for: retry))
+        let betaLive = try await download(betaMedia)
 
         XCTAssertEqual(alphaLive.url.lastPathComponent, alphaName)
         XCTAssertEqual(betaLive.url.lastPathComponent, betaName)
@@ -691,7 +698,6 @@ final class ChatActionsSDKTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: alphaLive.url), alphaPlaintext)
         XCTAssertEqual(try Data(contentsOf: betaLive.url), betaPlaintext)
 
-        let presenter = ChatMediaPresenter()
         let reqAlpha = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-alpha", media: alphaMedia))
         let reqBeta = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-beta", media: betaMedia))
         XCTAssertTrue(presenter.finishQuickLook(betaLive, for: reqBeta))

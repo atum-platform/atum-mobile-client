@@ -758,6 +758,19 @@ final class S4S5StateTests: XCTestCase {
         XCTAssertFalse(presenter.finishQuickLook(alphaFile, for: reqBeforeLocal))
         XCTAssertEqual(presenter.quickLookFile?.url, betaFile.url)
         presenter.dismissAll()
+
+        // Chat info can open and close without the file row disappearing.
+        let beforeSheet = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-alpha", media: alphaMedia))
+        presenter.cancelPendingQuickLook()
+        XCTAssertFalse(presenter.finishQuickLook(alphaFile, for: beforeSheet))
+        XCTAssertNil(presenter.quickLookFile)
+        let retry = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-alpha", media: alphaMedia))
+        presenter.cancelQuickLook(beforeSheet)
+        XCTAssertTrue(presenter.finishQuickLook(alphaFile, for: retry))
+        presenter.cancelPendingQuickLook()
+        XCTAssertEqual(presenter.quickLookFile?.url, alphaFile.url)
+        presenter.quickLookFile = nil
+        XCTAssertFalse(presenter.finishQuickLook(alphaFile, for: retry))
     }
 
     @MainActor

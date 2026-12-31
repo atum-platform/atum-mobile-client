@@ -463,6 +463,7 @@ struct ChatScreen: View {
                 }
             }
             .onDisappear {
+                mediaPresenter.cancelPendingQuickLook()
                 dependencies.onPresentationChanged(false)
                 store.setTurnStopAnnouncement(nil)
             }
@@ -470,6 +471,10 @@ struct ChatScreen: View {
             .onChange(of: presentation.info?.company != nil || presentation.conversationChat != nil) { _, _ in updateThreadAction() }
             .onChange(of: scenePhase) { _, phase in if phase == .active { refreshToday() } }
             .onChange(of: covered, initial: true) { _, isCovered in dependencies.onPresentationChanged(isCovered) }
+            .onChange(of: covered || addPeoplePresented) { _, covered in
+                // A sheet can leave its underlying file row mounted throughout a download.
+                if covered { mediaPresenter.cancelPendingQuickLook() }
+            }
             .onChange(of: presentation.dismissPresentationRequest) { _, _ in dismissPresentations() }
             .modifier(ChatLookSync(context: lookContext, model: lookModel,
                                    scope: store.ownUserID + "\u{1F}" + store.roomID))
