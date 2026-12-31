@@ -134,12 +134,14 @@ final class StubChatMemoryClient: ChatMemoryClientProtocol {
 final class StubGoogleConnectionAPI: GoogleConnectionAPI {
     var statusCalls = 0
     var lastConnectRequestID: NativeID?
-    var lastDisconnectExpectedRevision: Int?
+    var disconnectExpectedRevisions: [Int] = []
+    var lastDisconnectExpectedRevision: Int? { disconnectExpectedRevisions.last }
     var nextStatus: Result<GoogleConnectionStatus, any Error> = .success(GoogleConnectionStatus(revision: 0, state: .disconnected))
     var nextConnect: Result<GoogleConnectAuthorization, any Error>?
     var nextDisconnect: Result<GoogleDisconnectResponse, any Error>?
     var delayedStatus: DelayedOutcome<GoogleConnectionStatus>?
     var delayedConnect: DelayedOutcome<GoogleConnectAuthorization>?
+    var delayedDisconnect: DelayedOutcome<GoogleDisconnectResponse>?
 
     var status: GoogleConnectionStatus {
         get { (try? nextStatus.get()) ?? GoogleConnectionStatus(revision: 0, state: .disconnected) }
@@ -167,7 +169,8 @@ final class StubGoogleConnectionAPI: GoogleConnectionAPI {
     func disconnectGoogleConnection(requestID: NativeID,
                                     expectedRevision: Int,
                                     isCurrent: @escaping NativeDispatchGate) async throws -> GoogleDisconnectResponse {
-        lastDisconnectExpectedRevision = expectedRevision
+        disconnectExpectedRevisions.append(expectedRevision)
+        if let delayed = delayedDisconnect { delayedDisconnect = nil; return try await delayed.waitForResult() }
         if let nextDisconnect { return try nextDisconnect.get() }
         return GoogleDisconnectResponse(state: .revoking, operationId: requestID.rawValue, revision: expectedRevision + 1)
     }

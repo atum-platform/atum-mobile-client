@@ -254,6 +254,23 @@ final class GoogleConnectionsAndProposalsTests: XCTestCase {
         XCTAssertEqual(disconnectBody["expectedRevision"] as? Int, 7)
     }
 
+    @MainActor
+    func testGoogleConnectionTellsRefusalFromConflictAndOutage() async throws {
+        let client = NativeDomainClient(testAuthorization: { _ in "fixture-bearer" },
+                                        protocolClasses: [StubURLProtocol.self])
+        for (code, expected) in [(403, GoogleConnectionFailure.accessDenied), (409, .revisionConflict),
+                                 (400, .invalidRequest), (503, .unavailable)] {
+            GoogleCoreTestURLProtocol.reset()
+            GoogleCoreTestURLProtocol.enqueue(status: code, body: Data("{}".utf8))
+            do {
+                _ = try await client.disconnectGoogleConnection(requestID: NativeID(UUID().uuidString.lowercased()),
+                                                                expectedRevision: 7)
+                XCTFail("expected \(expected)")
+            } catch { XCTAssertEqual(error as? GoogleConnectionFailure, expected) }
+            XCTAssertEqual(GoogleCoreTestURLProtocol.recorded.count, 1, "a mutation is never replayed")
+        }
+    }
+
     func testDisconnectRejectsWrongState() {
         let data = Data("""
         {"profile":"atum.google-connection/1","state":"ready",
