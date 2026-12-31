@@ -33,18 +33,36 @@ final class AgentDeskBellUITests: TranscriptUITestCase {
     }
 
     @MainActor
-    func testDeskAndBellInEnglishAndVietnameseLightAndDark() throws {
+    func testDeskAndBellInEnglishLight() throws {
+        try checkDeskAndBell(language: "en", appearance: .light)
+    }
+
+    @MainActor
+    func testDeskAndBellInEnglishDark() throws {
+        try checkDeskAndBell(language: "en", appearance: .dark)
+    }
+
+    @MainActor
+    func testDeskAndBellInVietnameseLight() throws {
+        try checkDeskAndBell(language: "vi", appearance: .light)
+    }
+
+    @MainActor
+    func testDeskAndBellInVietnameseDark() throws {
+        try checkDeskAndBell(language: "vi", appearance: .dark)
+    }
+
+    /// One test per language and appearance: each launches the app four times,
+    /// and all sixteen launches in one test outran XCTest's per-test limit.
+    @MainActor
+    private func checkDeskAndBell(language: String, appearance: XCUIDevice.Appearance) throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPhone sheet")
         addTeardownBlock { XCUIDevice.shared.appearance = .light }
-        for language in ["en", "vi"] {
-            for appearance in [XCUIDevice.Appearance.light, .dark] {
-                XCUIDevice.shared.appearance = appearance
-                let tag = "\(language)-\(appearance == .dark ? "dark" : "light")"
-                try checkDesk(language: language, tag: tag)
-                try checkSave(tag: tag)
-                try checkBell(language: language, tag: tag)
-            }
-        }
+        XCUIDevice.shared.appearance = appearance
+        let tag = "\(language)-\(appearance == .dark ? "dark" : "light")"
+        try checkDesk(language: language, tag: tag)
+        try checkSave(tag: tag)
+        try checkBell(language: language, tag: tag)
     }
 
     @MainActor

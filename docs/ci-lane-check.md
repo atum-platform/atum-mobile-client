@@ -71,6 +71,11 @@ precision, deferred voice cleanup and backup exclusion after cache removal.
 Device memory pressure and actual simulator test counts require runtime
 checks.
 
+Keep `AgentDeskBellUITests` in the iPhone UI shard. Each of the four
+English and Vietnamese light and dark cases runs the desk, export recovery
+and both notification states. Giving each case its own XCTest keeps all
+sixteen launches while applying the per-test time limit to each case.
+
 ## What stays on the build Mac
 
 - TestFlight archive and upload. These need the signing certificate and the
