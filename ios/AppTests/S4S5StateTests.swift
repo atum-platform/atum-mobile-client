@@ -703,4 +703,97 @@ final class S4S5StateTests: XCTestCase {
                        "subsequent items in the same paste/drop batch must not erase earlier refusals")
         state.discardAll()
     }
+
+    @MainActor
+    func testQuickLookFencePreventsStaleFileDownloadFromReplacingAnotherMedia() throws {
+        let presenter = ChatMediaPresenter()
+        let alphaMedia = ChatMedia(
+            sourceHandle: #"{"Encrypted":{"url":"mxc://example.test/doc-alpha"}}"#,
+            mimetype: "application/octet-stream",
+            filename: "11111111-1111-4111-8111-111111111111.txt",
+            byteSize: 32
+        )
+        let betaMedia = ChatMedia(
+            sourceHandle: #"{"Encrypted":{"url":"mxc://example.test/doc-beta"}}"#,
+            mimetype: "application/octet-stream",
+            filename: "22222222-2222-4222-8222-222222222222.txt",
+            byteSize: 48
+        )
+        let alphaFile = LiveMediaFile(scriptedURL: URL(fileURLWithPath: "/tmp/11111111-1111-4111-8111-111111111111.txt"))
+        let betaFile = LiveMediaFile(scriptedURL: URL(fileURLWithPath: "/tmp/22222222-2222-4222-8222-222222222222.txt"))
+
+        // Tap A (slow decrypt/download), then tap B before A returns.
+        let reqA = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-alpha", media: alphaMedia))
+        let reqB = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-beta", media: betaMedia))
+        XCTAssertTrue(presenter.finishQuickLook(betaFile, for: reqB))
+        XCTAssertEqual(presenter.quickLookFile?.url.lastPathComponent, betaMedia.filename)
+        XCTAssertFalse(presenter.finishQuickLook(alphaFile, for: reqA),
+                       "a slower earlier download must not replace the opened file")
+        XCTAssertEqual(presenter.quickLookFile?.url, betaFile.url)
+
+        // Closing Quick Look still blocks the superseded earlier download from popping up.
+        presenter.quickLookFile = nil
+        XCTAssertFalse(presenter.finishQuickLook(alphaFile, for: reqA))
+        XCTAssertNil(presenter.quickLookFile)
+
+        // Opening a photo viewer invalidates an in-flight file open.
+        let reqAfterPhoto = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-alpha", media: alphaMedia))
+        presenter.viewer = MediaViewerRequest(
+            rowID: "$photo",
+            media: ChatMedia(sourceHandle: #"{"Encrypted":{"url":"mxc://example.test/photo"}}"#,
+                             mimetype: "image/jpeg", filename: "photo.jpg"),
+            sender: "Assistant",
+            timestamp: Date(timeIntervalSince1970: 1),
+            caption: "",
+            localFileURL: nil,
+            initialImageData: nil
+        )
+        XCTAssertFalse(presenter.finishQuickLook(alphaFile, for: reqAfterPhoto))
+        XCTAssertNil(presenter.quickLookFile)
+        presenter.dismissAll()
+
+        // Synchronous local/tray preview invalidates an earlier async request.
+        let reqBeforeLocal = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-alpha", media: alphaMedia))
+        XCTAssertTrue(presenter.presentQuickLook(betaFile))
+        XCTAssertFalse(presenter.finishQuickLook(alphaFile, for: reqBeforeLocal))
+        XCTAssertEqual(presenter.quickLookFile?.url, betaFile.url)
+        presenter.dismissAll()
+    }
+
+    @MainActor
+    func testLocalMediaDraftNeverReplacesRemoteEncryptedAgentFileWithSameName() {
+        let filename = "11111111-1111-4111-8111-111111111111.txt"
+        let outgoing = OutgoingChatAttachment(
+            id: "local-draft",
+            kind: .file,
+            filePath: "/tmp/local-draft/\(filename)",
+            filename: filename,
+            mimetype: "application/octet-stream",
+            byteSize: 32
+        )
+        let draft = ConversationLocalMediaDraft()
+        draft.append([outgoing])
+
+        let remoteMedia = ChatMedia(
+            sourceHandle: #"{"Encrypted":{"url":"mxc://example.test/doc-alpha"}}"#,
+            mimetype: "application/octet-stream",
+            filename: filename,
+            byteSize: 32
+        )
+        let remoteRow = ChatRow(item: ChatItem(
+            id: "$doc-alpha",
+            kind: .file(name: filename),
+            sender: "@assistant:example.test",
+            isOwn: false,
+            isLocalEcho: false,
+            delivery: .remote,
+            eventOrTransactionId: .event("$doc-alpha"),
+            media: remoteMedia
+        ))
+
+        let matched = draft.match(rows: [remoteRow])
+        XCTAssertNil(matched[remoteRow.id],
+                     "a pending local upload draft must never bind to a remote agent m.file row")
+        draft.removePending(ids: [outgoing.id])
+    }
 }

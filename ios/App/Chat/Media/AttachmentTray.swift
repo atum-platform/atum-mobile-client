@@ -46,7 +46,7 @@ struct AttachmentTray: View {
 
     private func preview(_ item: StagedChatAttachment) {
         guard let outgoing = item.outgoing else { return }
-        presenter?.quickLookFile = LiveMediaFile(scriptedURL: URL(fileURLWithPath: outgoing.filePath))
+        _ = presenter?.presentQuickLook(LiveMediaFile(scriptedURL: URL(fileURLWithPath: outgoing.filePath)))
     }
 
     private func copy(_ key: ChatCopyKey, _ arguments: [AtumCopy.Argument] = []) -> String {

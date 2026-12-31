@@ -1,6 +1,9 @@
 import AtumChat
+import CommonCrypto
+import CryptoKit
 import Foundation
 import MatrixRustSDK
+import Security
 import XCTest
 @testable import AtumMobile
 
@@ -564,6 +567,189 @@ final class ChatActionsSDKTests: XCTestCase {
         XCTAssertEqual(old?.successorRoom()?.roomId, newID)
         XCTAssertEqual(new?.predecessorRoom()?.roomId, oldID)
         try await client.pause()
+    }
+
+    func testPinnedSDKReceivesEncryptedOwnerDocumentAndReplyOpensExactFileWithoutReplacement() async throws {
+        let server = try ChatActionsHomeserver()
+        let endpoint = try await server.start()
+        defer { server.stop() }
+
+        let roomID = "!fixture:example.test"
+        let agentID = "@assistant:example.test"
+        let alphaName = "\(UUID().uuidString.lowercased()).txt"
+        let betaName = "\(UUID().uuidString.lowercased()).txt"
+        let alphaPlaintext = Data("Synthetic owner document alpha.\n".utf8)
+        let betaPlaintext = Data("Synthetic owner document beta.\n".utf8)
+
+        let alphaEncrypted = try Self.encryptAttachmentV2(alphaPlaintext, mxc: "mxc://example.test/doc-alpha")
+        let betaEncrypted = try Self.encryptAttachmentV2(betaPlaintext, mxc: "mxc://example.test/doc-beta")
+        XCTAssertNotEqual(alphaEncrypted.ciphertext, alphaPlaintext)
+        XCTAssertNotEqual(betaEncrypted.ciphertext, betaPlaintext)
+        server.registerMedia(alphaEncrypted.ciphertext, id: "doc-alpha")
+        server.registerMedia(betaEncrypted.ciphertext, id: "doc-beta")
+
+        server.registerEvent([
+            "type": "m.room.message",
+            "event_id": "$agent-reply",
+            "room_id": roomID,
+            "sender": agentID,
+            "origin_server_ts": 2,
+            "content": [
+                "msgtype": "m.text",
+                "body": "Attached the requested document.",
+                "m.relates_to": ["m.in_reply_to": ["event_id": "$owner-turn"]],
+            ],
+        ], id: "$agent-reply")
+        server.registerEvent([
+            "type": "m.room.message",
+            "event_id": "$doc-alpha",
+            "room_id": roomID,
+            "sender": agentID,
+            "origin_server_ts": 3,
+            "content": [
+                "msgtype": "m.file",
+                "body": alphaName,
+                "info": ["mimetype": "application/octet-stream", "size": alphaPlaintext.count],
+                "file": alphaEncrypted.fileObject,
+            ],
+        ], id: "$doc-alpha")
+        server.registerEvent([
+            "type": "m.room.message",
+            "event_id": "$doc-beta",
+            "room_id": roomID,
+            "sender": agentID,
+            "origin_server_ts": 4,
+            "content": [
+                "msgtype": "m.file",
+                "body": betaName,
+                "info": ["mimetype": "application/octet-stream", "size": betaPlaintext.count],
+                "file": betaEncrypted.fileObject,
+            ],
+        ], id: "$doc-beta")
+
+        let client = try await ChatActionsHomeserver.client(endpoint: endpoint)
+        let room = try await client.joinRoomById(roomId: roomID)
+
+        let replyEvent = try await room.loadOrFetchEvent(eventId: "$agent-reply")
+        guard case let .messageLike(.roomMessage(.text(replyText), _)) = try replyEvent.content() else {
+            return XCTFail("Expected owner reply event to parse as m.text")
+        }
+        XCTAssertEqual(replyText.body, "Attached the requested document.")
+
+        let alphaEvent = try await room.loadOrFetchEvent(eventId: "$doc-alpha")
+        guard case let .messageLike(.roomMessage(.file(alphaContent), _)) = try alphaEvent.content() else {
+            return XCTFail("Expected encrypted m.file event to parse as a file message")
+        }
+        XCTAssertEqual(alphaContent.filename, alphaName)
+        XCTAssertNil(alphaContent.caption)
+        XCTAssertEqual(alphaContent.info?.mimetype, "application/octet-stream")
+        XCTAssertEqual(alphaContent.info?.size, UInt64(alphaPlaintext.count))
+
+        let betaEvent = try await room.loadOrFetchEvent(eventId: "$doc-beta")
+        guard case let .messageLike(.roomMessage(.file(betaContent), _)) = try betaEvent.content() else {
+            return XCTFail("Expected sibling encrypted m.file event to parse as a file message")
+        }
+        XCTAssertEqual(betaContent.filename, betaName)
+
+        let alphaMedia = ChatMedia(
+            sourceHandle: alphaContent.source.toJson(),
+            mimetype: alphaContent.info?.mimetype,
+            filename: alphaContent.filename,
+            byteSize: alphaContent.info?.size
+        )
+        let betaMedia = ChatMedia(
+            sourceHandle: betaContent.source.toJson(),
+            mimetype: betaContent.info?.mimetype,
+            filename: betaContent.filename,
+            byteSize: betaContent.info?.size
+        )
+        XCTAssertEqual(alphaMedia.presentationKind(), .document)
+        XCTAssertEqual(betaMedia.presentationKind(), .document)
+
+        let alphaHandle = try await client.getMediaFile(
+            mediaSource: try MediaSource.fromJson(json: alphaMedia.sourceHandle),
+            filename: alphaMedia.filename,
+            mimeType: alphaMedia.mimetype ?? "application/octet-stream",
+            useCache: true,
+            tempDir: nil,
+            progressWatcher: nil
+        )
+        let alphaLive = try LiveMediaFile(handle: alphaHandle)
+        let betaHandle = try await client.getMediaFile(
+            mediaSource: try MediaSource.fromJson(json: betaMedia.sourceHandle),
+            filename: betaMedia.filename,
+            mimeType: betaMedia.mimetype ?? "application/octet-stream",
+            useCache: true,
+            tempDir: nil,
+            progressWatcher: nil
+        )
+        let betaLive = try LiveMediaFile(handle: betaHandle)
+
+        XCTAssertEqual(alphaLive.url.lastPathComponent, alphaName)
+        XCTAssertEqual(betaLive.url.lastPathComponent, betaName)
+        XCTAssertNotEqual(alphaLive.url, betaLive.url)
+        XCTAssertEqual(try Data(contentsOf: alphaLive.url), alphaPlaintext)
+        XCTAssertEqual(try Data(contentsOf: betaLive.url), betaPlaintext)
+
+        let presenter = ChatMediaPresenter()
+        let reqAlpha = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-alpha", media: alphaMedia))
+        let reqBeta = try XCTUnwrap(presenter.beginQuickLook(rowID: "$doc-beta", media: betaMedia))
+        XCTAssertTrue(presenter.finishQuickLook(betaLive, for: reqBeta))
+        XCTAssertFalse(presenter.finishQuickLook(alphaLive, for: reqAlpha))
+        XCTAssertEqual(presenter.quickLookFile?.url, betaLive.url)
+        XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(presenter.quickLookFile?.url)), betaPlaintext)
+        presenter.dismissAll()
+        try await client.pause()
+    }
+
+    private static func encryptAttachmentV2(_ plaintext: Data, mxc: String) throws -> (ciphertext: Data, fileObject: [String: Any]) {
+        var random = [UInt8](repeating: 0, count: 40)
+        guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else {
+            throw NSError(domain: "OwnerDocumentFixture", code: 1)
+        }
+        let key = Data(random.prefix(32))
+        let iv = Data(random.suffix(8)) + Data(repeating: 0, count: 8)
+        var cryptor: CCCryptorRef?
+        let created = key.withUnsafeBytes { keyBytes in
+            iv.withUnsafeBytes { ivBytes in
+                CCCryptorCreateWithMode(
+                    CCOperation(kCCEncrypt), CCMode(kCCModeCTR), CCAlgorithm(kCCAlgorithmAES),
+                    CCPadding(ccNoPadding), ivBytes.baseAddress, keyBytes.baseAddress, keyBytes.count,
+                    nil, 0, 0, CCModeOptions(kCCModeOptionCTR_BE), &cryptor
+                )
+            }
+        }
+        guard created == kCCSuccess, let cryptor else { throw NSError(domain: "OwnerDocumentFixture", code: 2) }
+        defer { CCCryptorRelease(cryptor) }
+        var ciphertext = Data(count: plaintext.count)
+        var written = 0
+        let status = ciphertext.withUnsafeMutableBytes { output in
+            plaintext.withUnsafeBytes { input in
+                CCCryptorUpdate(cryptor, input.baseAddress, input.count, output.baseAddress, output.count, &written)
+            }
+        }
+        guard status == kCCSuccess, written == plaintext.count else {
+            throw NSError(domain: "OwnerDocumentFixture", code: 3)
+        }
+        let unpadded: (Data) -> String = { $0.base64EncodedString().replacingOccurrences(of: "=", with: "") }
+        let encodedKey = unpadded(key)
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+        let sha256 = unpadded(Data(SHA256.hash(data: ciphertext)))
+        let fileObject: [String: Any] = [
+            "v": "v2",
+            "url": mxc,
+            "iv": unpadded(iv),
+            "hashes": ["sha256": sha256],
+            "key": [
+                "kty": "oct",
+                "alg": "A256CTR",
+                "k": encodedKey,
+                "key_ops": ["encrypt", "decrypt"],
+                "ext": true,
+            ],
+        ]
+        return (ciphertext, fileObject)
     }
 }
 

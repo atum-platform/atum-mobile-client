@@ -28,6 +28,8 @@ final class ChatActionsHomeserver: @unchecked Sendable {
     private var uploaded: Data?
     private var uploads = 0
     private var previews = 0
+    private var registeredEvents = [String: [String: Any]]()
+    private var registeredMedia = [String: Data]()
 
     private let dropFirstSendAcknowledgment: Bool
     private var eventIDsByTransaction = [String: String]()
@@ -49,6 +51,14 @@ final class ChatActionsHomeserver: @unchecked Sendable {
     var acceptedBodies: [String] { queue.sync { sends.compactMap { $0["body"] as? String } } }
     var acceptedByRestoredClient: Int { queue.sync { restoredAcceptances } }
     var authenticatedPreviews: Int { queue.sync { previews } }
+
+    func registerEvent(_ event: [String: Any], id: String) {
+        queue.sync { registeredEvents[id] = event }
+    }
+
+    func registerMedia(_ bytes: Data, id: String) {
+        queue.sync { registeredMedia[id] = bytes }
+    }
     var mentionFlags: [String: String] {
         queue.sync {
             sends.reduce(into: [:]) { result, content in
@@ -129,9 +139,20 @@ final class ChatActionsHomeserver: @unchecked Sendable {
             uploaded = body
             uploads += 1
             response = ["content_uri": "mxc://example.test/voice"]
-        } else if path.contains("/download/"), path.contains("/media/"), let uploaded {
-            reply(connection, status: status, mimeType: "application/octet-stream", body: uploaded)
-            return
+        } else if path.contains("/download/"), path.contains("/media/") {
+            let cleanPath = path.components(separatedBy: "?")[0]
+            let mediaID = cleanPath.split(separator: "/").last.map(String.init)
+                .flatMap(\.removingPercentEncoding)
+            if let mediaID, let data = registeredMedia[mediaID] {
+                reply(connection, status: status, mimeType: "application/octet-stream", body: data)
+                return
+            }
+            if let uploaded {
+                reply(connection, status: status, mimeType: "application/octet-stream", body: uploaded)
+                return
+            }
+            status = "404 Not Found"
+            response = ["errcode": "M_NOT_FOUND", "error": "Fixture media unavailable"]
         } else if path.contains("/send/m.room.message/"), method == "PUT" {
             // Matrix PUT transactions are idempotent. Commit the first event, then
             // optionally drop its response so the real SDK has to resolve the ambiguity.
@@ -156,16 +177,33 @@ final class ChatActionsHomeserver: @unchecked Sendable {
             if dropFirstSendAcknowledgment && (attempts.count == 1 || headers.contains(where: {
                 $0.lowercased() == "authorization: bearer fixture-writer"
             })) { connection.cancel(); return }
-        } else if path.contains("/event/"), let content = sends.first {
-            response = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
-                        "event_id": "$forwarded", "room_id": "!fixture:example.test", "origin_server_ts": 1]
-        } else if path.contains("/context/"), let content = sends.first {
-            // Newer SDK pins read a single event back through /context.
-            let event: [String: Any] = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
-                                        "event_id": "$forwarded", "room_id": "!fixture:example.test",
-                                        "origin_server_ts": 1]
-            response = ["event": event, "events_before": [], "events_after": [], "state": [],
-                        "start": "fixture-start", "end": "fixture-end"]
+        } else if path.contains("/event/") {
+            let eventID = Self.eventID(in: path, after: "/event/")
+            if let eventID, let event = registeredEvents[eventID] {
+                response = event
+            } else if let content = sends.first {
+                response = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
+                            "event_id": "$forwarded", "room_id": "!fixture:example.test", "origin_server_ts": 1]
+            } else {
+                status = "404 Not Found"
+                response = ["errcode": "M_NOT_FOUND", "error": "Fixture event unavailable"]
+            }
+        } else if path.contains("/context/") {
+            let eventID = Self.eventID(in: path, after: "/context/")
+            if let eventID, let event = registeredEvents[eventID] {
+                response = ["event": event, "events_before": [], "events_after": [], "state": [],
+                            "start": "fixture-start", "end": "fixture-end"]
+            } else if let content = sends.first {
+                // Newer SDK pins read a single event back through /context.
+                let event: [String: Any] = ["type": "m.room.message", "content": content, "sender": "@me:example.test",
+                                            "event_id": "$forwarded", "room_id": "!fixture:example.test",
+                                            "origin_server_ts": 1]
+                response = ["event": event, "events_before": [], "events_after": [], "state": [],
+                            "start": "fixture-start", "end": "fixture-end"]
+            } else {
+                status = "404 Not Found"
+                response = ["errcode": "M_NOT_FOUND", "error": "Fixture event unavailable"]
+            }
         } else if path.contains("/preview_url?"),
                   headers.contains(where: { $0.lowercased() == "authorization: bearer fixture" }) {
             previews += 1
@@ -187,6 +225,13 @@ final class ChatActionsHomeserver: @unchecked Sendable {
     private func reply(_ connection: NWConnection, status: String, mimeType: String, body: Data) {
         let head = "HTTP/1.1 \(status)\r\nContent-Type: \(mimeType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+    }
+
+    private static func eventID(in path: String, after marker: String) -> String? {
+        let clean = path.components(separatedBy: "?")[0]
+        guard let range = clean.range(of: marker) else { return nil }
+        let segment = clean[range.upperBound...].split(separator: "/").first.map(String.init)
+        return segment?.removingPercentEncoding
     }
 
     private static var upgradeSync: [String: Any] {
