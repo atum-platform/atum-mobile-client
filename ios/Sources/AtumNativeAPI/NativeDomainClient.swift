@@ -2660,25 +2660,6 @@ public struct AgentsRead: Sendable {
         return result
     }
 
-    /// Fixed-origin, no-redirect, single-flight-401-refresh transport for RD-7
-    /// P-1 phone routes (`/api/matrix/v1/work/phone/*`), enforcing `dispatchGate`
-    /// before both initial dispatch and 401 replay.
-    func workPhoneResponse(
-        url: URL, method: String, body: Data?,
-        maximumRequestBodyBytes: Int = 65_536,
-        maximumResponseBodyBytes: Int = 262_144,
-        dispatchGate: @escaping NativeDispatchGate = { true }
-    ) async throws -> (status: Int, headers: [String: String], body: Data) {
-        let result = try await authorizedExchange(
-            url: url, method: method, body: body,
-            maximumRequestBodyBytes: maximumRequestBodyBytes,
-            maximumResponseBodyBytes: maximumResponseBodyBytes,
-            extraHeaders: [MobileWorkContract.workPhoneHeader: MobileWorkContract.workPhoneHeaderValue],
-            dispatchGate: dispatchGate, precheckBlockedGate: dispatchGate, isCurrent: dispatchGate
-        )
-        return (result.status, result.headers, result.body)
-    }
-
     /// Fixed-origin, no-redirect, single-flight-401-refresh transport for
     /// `/api/matrix/v1/work/mobile-sync/hosts` and `/api/matrix/v1/work/mobile-sync/assertion`.
     /// Uses standard MAS Bearer custody (no phone enrollment, no custom contract header, no cookies).
@@ -2898,9 +2879,6 @@ public struct AgentsRead: Sendable {
                   if name == MobileWorkContract.capabilitiesHeader {
                       return method == "GET" && url.path == MASHTTP.domainMeURL.path
                           && value == MobileWorkContract.capabilitiesHeaderValue
-                  }
-                  if name == MobileWorkContract.workPhoneHeader {
-                      return isWorkPhonePath(url.path) && value == MobileWorkContract.workPhoneHeaderValue
                   }
                   if name == CompanyWorkContract.capabilityHeaderName {
                       return value == CompanyWorkContract.capabilityHeaderValue && method == "GET"
@@ -3420,9 +3398,8 @@ public struct AgentsRead: Sendable {
         let dynamicAgentPath = isAgentPath(url.path)
         let dynamicCompanyPath = isCompanyPath(url.path)
         let dynamicAppPath = isAppPath(url.path)
-        let dynamicWorkPhonePath = isWorkPhonePath(url.path)
         let dynamicPersonalContactPath = isPersonalContactItemPath(url.path)
-        guard allowedPaths.contains(url.path) || Self.applePaths.contains(url.path) || dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicPersonalContactPath || nativeStorePath || dynamicWorkPhonePath
+        guard allowedPaths.contains(url.path) || Self.applePaths.contains(url.path) || dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicPersonalContactPath || nativeStorePath
         else { return false }
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let query = components.queryItems ?? []
@@ -3442,7 +3419,7 @@ public struct AgentsRead: Sendable {
         if dynamicCompanyPath, url.path.hasSuffix("/board"), isCompanyBoardPath(url.path) {
             return Self.isCompanyBoardPageQuery(query, raw: url.query)
         }
-        if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicPersonalContactPath || dynamicWorkPhonePath { return url.query == nil }
+        if dynamicAgentPath || dynamicCompanyPath || dynamicAppPath || dynamicPersonalContactPath { return url.query == nil }
         // `/agents` takes exactly one fixed query: the open catalog (0535).
         if url.path == Self.agentsURL.path, url.query != nil { return url.query == "catalog=open" }
         if url.path == Self.agentModelBootstrapURL.path {
@@ -3511,19 +3488,6 @@ public struct AgentsRead: Sendable {
             }
         }
         return true
-    }
-
-    private func isWorkPhonePath(_ path: String) -> Bool {
-        let prefix = Self.baseURL.path + "/work/phone/"
-        guard path.hasPrefix(prefix) else { return false }
-        let parts = path.dropFirst(prefix.count)
-            .split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        if parts == ["registration"] { return true }
-        if parts.count == 2, parts[0] == "registration", (try? NativeID(parts[1])) != nil { return true }
-        if parts.count == 2, (try? NativeID(parts[0])) != nil, ["hosts", "assertion"].contains(parts[1]) {
-            return true
-        }
-        return false
     }
 
     private func isPersonalContactItemPath(_ path: String) -> Bool {

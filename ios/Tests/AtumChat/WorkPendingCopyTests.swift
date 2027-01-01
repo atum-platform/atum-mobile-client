@@ -11,7 +11,7 @@ final class WorkPendingCopyTests: XCTestCase {
     ]
 
     func testExactKeyCountAndFiveLocalesComplete() {
-        XCTAssertEqual(WorkPendingCopy.Key.allCases.count, 162)
+        XCTAssertEqual(WorkPendingCopy.Key.allCases.count, 39)
         XCTAssertEqual(WorkPendingCopy.locales, ["en", "vi", "ja", "zh", "zh-Hant"])
 
         var totalStrings = 0
@@ -20,11 +20,11 @@ final class WorkPendingCopyTests: XCTestCase {
             XCTAssertTrue(key.exportKey.hasPrefix("src.matrix.mobile-work.copy.copies."), key.rawValue)
             if !key.placeholders.isEmpty { parameterizedKeys += 1 }
         }
-        XCTAssertEqual(parameterizedKeys, 20)
+        XCTAssertEqual(parameterizedKeys, 8)
 
         for locale in WorkPendingCopy.locales {
             let table = WorkPendingCopy.tables[locale] ?? [:]
-            XCTAssertEqual(table.count, 162, "Locale \(locale) must define all 162 keys")
+            XCTAssertEqual(table.count, 39, "Locale \(locale) must define all 39 keys")
             for key in WorkPendingCopy.Key.allCases {
                 let value = table[key] ?? ""
                 XCTAssertFalse(value.isEmpty, "\(locale).\(key.rawValue) is empty")
@@ -60,43 +60,82 @@ final class WorkPendingCopyTests: XCTestCase {
                 totalStrings += 1
             }
         }
-        XCTAssertEqual(totalStrings, 810)
+        XCTAssertEqual(totalStrings, 195)
     }
 
-    func testAllTwentyParameterizedAccessorsAndLocaleResolution() {
-        XCTAssertEqual(WorkPendingCopy.headerSubtitleHost(host: "Studio Mac", locale: "en"), "On Studio Mac")
+    func testAllEightParameterizedAccessorsAndLocaleResolution() {
         XCTAssertEqual(WorkPendingCopy.hostLastSeen(time: "5m ago", locale: "vi"), "Hoạt động lần cuối 5m ago")
-        XCTAssertEqual(WorkPendingCopy.tabBadgeApprovalsCount(count: 3, locale: "ja"), "承認待ち 3 件")
-        XCTAssertEqual(WorkPendingCopy.pendingCountMany(count: 4, locale: "zh"), "4 项待你处理")
-        XCTAssertEqual(WorkPendingCopy.updatedRelative(time: "2m ago", locale: "zh-Hant"), "更新於 2m ago")
-        XCTAssertEqual(WorkPendingCopy.stepsCount(count: 12, locale: "en"), "12 steps")
-        XCTAssertEqual(WorkPendingCopy.diffFilesCount(count: 3, locale: "en"), "3 files")
-        XCTAssertEqual(WorkPendingCopy.diffSummary(files: "3 files", additions: 40, deletions: 9, locale: "en"),
-                       "3 files · +40 −9")
-        XCTAssertEqual(WorkPendingCopy.executionBadgeOnMac(host: "MacBook Pro", locale: "en"), "Mac · MacBook Pro")
         XCTAssertEqual(WorkPendingCopy.emptyMacOfflineTitle(host: "Studio Mac", locale: "en"), "Studio Mac is offline")
         XCTAssertEqual(WorkPendingCopy.emptyMacAsleepTitle(host: "Studio Mac", locale: "en"), "Studio Mac is asleep")
-        XCTAssertEqual(WorkPendingCopy.detailLastUpdated(time: "10:15", locale: "en"), "Last updated 10:15")
-        XCTAssertEqual(WorkPendingCopy.detailMacDisconnectedNotice(host: "Studio Mac", locale: "en"),
-                       "Lost connection to Studio Mac. Thread content was cleared for privacy.")
-        XCTAssertEqual(WorkPendingCopy.approvalTimeoutValue(seconds: 120, locale: "en"), "120 s")
-        XCTAssertEqual(WorkPendingCopy.pairingSheetTitle(host: "Studio Mac", locale: "en"), "Connect to Studio Mac")
-        XCTAssertEqual(WorkPendingCopy.pairingCodeAccessibilityLabel(code: "0 4 2 8 1 9", locale: "en"),
-                       "Pairing code 0 4 2 8 1 9")
-        XCTAssertEqual(WorkPendingCopy.hostWorkNotEnabledTitle(host: "Studio Mac", locale: "en"),
-                       "Work isn’t turned on on Studio Mac")
-        XCTAssertEqual(WorkPendingCopy.hostUpdateRequiredTitle(host: "Studio Mac", locale: "en"),
-                       "Update Atum on Studio Mac")
         XCTAssertEqual(WorkPendingCopy.hostRestrictedTitle(host: "Corp Mac", locale: "en"),
                        "Unavailable on Corp Mac")
         XCTAssertEqual(WorkPendingCopy.errorMacUnreachableTitle(host: "Studio Mac", locale: "en"),
                        "Couldn’t reach Studio Mac")
+        XCTAssertEqual(WorkPendingCopy.graftSignedOutTitle(host: "Studio Mac", locale: "en"),
+                       "Studio Mac signed this phone out of Work")
+        XCTAssertEqual(WorkPendingCopy.graftVerifyFailedTitle(host: "Studio Mac", locale: "en"),
+                       "Couldn’t verify this iPhone with Studio Mac")
+        XCTAssertEqual(WorkPendingCopy.graftDiagnosticCode(code: "key_mismatch", locale: "en"), "Code: key_mismatch")
+
+        // Every parameterized key substitutes cleanly in every locale.
+        let parameterized = WorkPendingCopy.Key.allCases.filter { !$0.placeholders.isEmpty }
+        XCTAssertEqual(parameterized.count, 8)
+        for key in parameterized {
+            for locale in WorkPendingCopy.locales {
+                let filled = WorkPendingCopy.text(key, locale: locale, string: "Studio")
+                XCTAssertTrue(filled.contains("Studio"), "\(locale).\(key.rawValue)")
+                XCTAssertFalse(filled.contains("%"), "\(locale).\(key.rawValue)")
+            }
+        }
 
         // Locale normalization & English fallback
         XCTAssertEqual(WorkPendingCopy.text(.groupNeedsYou, locale: "zh_TW"), "需要你處理")
         XCTAssertEqual(WorkPendingCopy.text(.groupNeedsYou, locale: "zh-HK"), "需要你處理")
         XCTAssertEqual(WorkPendingCopy.text(.groupNeedsYou, locale: "zh-Hans"), "需要你处理")
         XCTAssertEqual(WorkPendingCopy.text(.groupNeedsYou, locale: "fr"), "Needs you")
+        XCTAssertEqual(WorkPendingCopy.text(.executionBadgeMac, locale: "en"), "Mac")
+    }
+
+    /// REQ-T3-MOBILE-LITERAL-GRAFT-01 P1-E: the 15 locked graft keys, verbatim in all five locales.
+    func testLockedGraftCopyIsVerbatimAndHygienic() {
+        let graft = WorkPendingCopy.Key.allCases.filter { $0.rawValue.hasPrefix("graft") }
+        XCTAssertEqual(graft.count, 15)
+        XCTAssertEqual(graft.filter { !$0.placeholders.isEmpty },
+                       [.graftSignedOutTitle, .graftVerifyFailedTitle, .graftDiagnosticCode])
+        XCTAssertEqual(WorkPendingCopy.graftSignedOutTitle(host: "Studio Mac", locale: "en"),
+                       "Studio Mac signed this phone out of Work")
+        XCTAssertEqual(WorkPendingCopy.graftSignedOutTitle(host: "Studio Mac", locale: "zh-Hant"),
+                       "Studio Mac 已將這支 iPhone 登出 Work")
+        XCTAssertEqual(WorkPendingCopy.graftVerifyFailedTitle(host: "Studio Mac", locale: "en"),
+                       "Couldn’t verify this iPhone with Studio Mac")
+        XCTAssertEqual(WorkPendingCopy.graftVerifyFailedTitle(host: "Studio Mac", locale: "ja"),
+                       "Studio Mac でこの iPhone を確認できませんでした")
+        XCTAssertEqual(WorkPendingCopy.graftDiagnosticCode(code: "key_mismatch", locale: "en"), "Code: key_mismatch")
+        XCTAssertEqual(WorkPendingCopy.graftDiagnosticCode(code: "key_mismatch", locale: "zh"), "代码：key_mismatch")
+        XCTAssertEqual(WorkPendingCopy.text(.graftClockSkewTitle, locale: "en"), "Check this iPhone’s date and time")
+        XCTAssertEqual(WorkPendingCopy.text(.graftSignOutFinishingTitle, locale: "en"), "Finishing sign-out…")
+        XCTAssertEqual(WorkPendingCopy.text(.graftSignOutFinishingTitle, locale: "vi"), "Đang hoàn tất đăng xuất…")
+        XCTAssertEqual(WorkPendingCopy.text(.graftRelaunchRequiredTitle, locale: "en"), "Reopen Atum to use Work")
+        XCTAssertEqual(WorkPendingCopy.text(.graftPreviewOnMacTitle, locale: "en"), "Previews open on your Mac")
+        XCTAssertEqual(WorkPendingCopy.text(.graftOpenOnMac, locale: "zh-Hant"), "在 Mac 上開啟")
+        let banned = ["gift", "quà tặng", "ギフト", "礼物", "禮物", "payout", "checkout", "wallet", "reward",
+                      "withdraw", "seller", "coin", "recipient", "dpop", "assertion", "tunnel", "websocket",
+                      "keychain", "hermes", "react native", "expo", "metro", "socks", "loopback", "localhost",
+                      "t3 code", "t3 connect", "clerk", "bearer", "oauth", "jwt"]
+        for locale in WorkPendingCopy.locales {
+            for key in graft {
+                let value = WorkPendingCopy.template(key, locale: locale)
+                XCTAssertNotEqual(value, key.rawValue, "\(locale).\(key.rawValue) missing")
+                XCTAssertFalse(value.hasSuffix(" ") || value.hasPrefix(" "), "\(locale).\(key.rawValue)")
+                if locale == "en" {
+                    XCTAssertFalse(value.contains("'"), "en.\(key.rawValue) uses a straight apostrophe")
+                    XCTAssertFalse(value.contains("..."), "en.\(key.rawValue) uses three dots")
+                }
+                for term in banned {
+                    XCTAssertFalse(value.lowercased().contains(term), "\(locale).\(key.rawValue) contains \(term)")
+                }
+            }
+        }
     }
 
     private func extractPositionalPlaceholders(from text: String) -> [String] {

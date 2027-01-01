@@ -460,6 +460,7 @@
 		C4223CCACDE62C631FBF3AB9 /* ReadMarkerRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A684F45254C2720AB08B5FEB /* ReadMarkerRow.swift */; };
 		C475E35DE3168E0E18519B28 /* LiveStoreCommerce.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAAD038C5408C865A1BFF776 /* LiveStoreCommerce.swift */; };
 		C49DDFABCDDEAEB776334969 /* ShareItemLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAC648513E88CA8908DA83BC /* ShareItemLoader.swift */; };
+		C5544F88F8CE76D1E5C8B1B3 /* WorkT3NativeGraftView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C40454E7B7E023E7FA7496E6 /* WorkT3NativeGraftView.swift */; };
 		C57E539DD7A2E5E8B897E55C /* VoiceCaptureAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6097A8A63CE5848D1907A0F /* VoiceCaptureAttributes.swift */; };
 		C59B2B077ECF4F2716150E91 /* ProviderMarks-NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 07EC06E748A415CB40DBEF79 /* ProviderMarks-NOTICE.txt */; };
 		C624A555C15919EC6D743448 /* TeamSpaceRevampUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2EB46030896B302B6EA7076 /* TeamSpaceRevampUITests.swift */; };
@@ -515,6 +516,7 @@
 		DA3C988AF4C3086DEAADD3C7 /* VoiceCaptureLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3E55D8536B0CE077D3D2B3 /* VoiceCaptureLiveActivity.swift */; };
 		DACA1E46B5BF39C40EC46B12 /* ShareSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB821F4EFDE27F918F36BAD3 /* ShareSuggestions.swift */; };
 		DB34700CC01083C679DFB45E /* DeviceVerificationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BD082021FA80C52EBB07FD2 /* DeviceVerificationView.swift */; };
+		DC11B654FE41B66015E67891 /* AtumWorkHostBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C23CF6B299F71C232F88BFAC /* AtumWorkHostBridge.swift */; };
 		DC16172A5CF2A96B274C7064 /* TranscriptView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A959224C834A607E693ECD47 /* TranscriptView.swift */; };
 		DC2A1406B5512A2805608224 /* NativeRichText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55FD517430985EDE52675D60 /* NativeRichText.swift */; };
 		DD072BF4D46A295A0DF7590B /* AssistantsWave3UITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6028943595228B4448671AF /* AssistantsWave3UITests.swift */; };
@@ -1058,7 +1060,9 @@
 		C1A0C0F10D4B0C71919E63FF /* AppStartRosterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStartRosterTests.swift; sourceTree = "<group>"; };
 		C1F8F7B7C5CB4FF672CB631D /* AccountConnectionsStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountConnectionsStateTests.swift; sourceTree = "<group>"; };
 		C2131E49C2FD8CDB4F106446 /* CompanyWorkspaceThemeSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyWorkspaceThemeSettingsSection.swift; sourceTree = "<group>"; };
+		C23CF6B299F71C232F88BFAC /* AtumWorkHostBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AtumWorkHostBridge.swift; sourceTree = "<group>"; };
 		C336DA088A3F436B02C52A2C /* PersonalChatRestore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalChatRestore.swift; sourceTree = "<group>"; };
+		C40454E7B7E023E7FA7496E6 /* WorkT3NativeGraftView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkT3NativeGraftView.swift; sourceTree = "<group>"; };
 		C44AC41C7BF14DF35AFB05A7 /* ShareIntake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareIntake.swift; sourceTree = "<group>"; };
 		C480F6BF5F3FD3F7C99CABC4 /* RoomMutationQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomMutationQueue.swift; sourceTree = "<group>"; };
 		C4F353E21BA4C76AD4CE07DD /* DriveUploadQueueViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveUploadQueueViews.swift; sourceTree = "<group>"; };
@@ -2071,8 +2075,10 @@
 		B49ECB0A9148321C98EA96B7 /* Work */ = {
 			isa = PBXGroup;
 			children = (
+				C23CF6B299F71C232F88BFAC /* AtumWorkHostBridge.swift */,
 				CBD40D8AEE59C533BE715E75 /* WorkCopyResolver.swift */,
 				CCCCA36478A72AFBD5007B50 /* WorkMacPriorityView.swift */,
+				C40454E7B7E023E7FA7496E6 /* WorkT3NativeGraftView.swift */,
 				14AAEC52729D6F9018BF0E54 /* WorkT3WebGraftView.swift */,
 			);
 			path = Work;
@@ -3038,6 +3044,7 @@
 				04AED8B26FF5878412870333 /* AtumSharedControls.swift in Sources */,
 				2F08C2E9AB8ED449C146B953 /* AtumVisualSystem.swift in Sources */,
 				7BF61F10721E87D61A36B94A /* AtumWidgetIntents.swift in Sources */,
+				DC11B654FE41B66015E67891 /* AtumWorkHostBridge.swift in Sources */,
 				B52341DA70AE7CB6DCD49EA6 /* BotAPIRichViews.swift in Sources */,
 				13335A87D695BEF7F3995A1E /* BubbleMeta.swift in Sources */,
 				6C54984E6CB96F5E65141795 /* CaptureActivityDriver.swift in Sources */,
@@ -3284,6 +3291,7 @@
 				CECA8B9613BA86D9E968FA99 /* WidgetSnapshotPublisher.swift in Sources */,
 				91052A7D8202D6A3B0D9A0D6 /* WorkCopyResolver.swift in Sources */,
 				98D370B5A81EDBC0646F12A1 /* WorkMacPriorityView.swift in Sources */,
+				C5544F88F8CE76D1E5C8B1B3 /* WorkT3NativeGraftView.swift in Sources */,
 				0DC3AA079244C3A382281DA8 /* WorkT3WebGraftView.swift in Sources */,
 				65A715CD0B9DDC7F9585B768 /* WorkingLineRow.swift in Sources */,
 			);

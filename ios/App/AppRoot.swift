@@ -1870,11 +1870,13 @@ private struct SignedInShell: View {
             // RD-7 / REQ-SPACE-WORK-SPLIT-01: personal Work tab stays strictly
             // dark until `RedesignGate` enables `.work`, and never appears in a
             // company space or alongside the legacy Team Space tab.
+            // REQ-T3-MOBILE-LITERAL-GRAFT-01 P1-D2: entitlement, beta and sign-in
+            // changes reach the native graft even while Work is hidden.
+            .onChange(of: model.workGraftAccessKey, initial: true) { _, _ in model.syncWorkGraftAccess() }
             .onChange(of: workTabGeneration, initial: true) { _, generation in
                 let on = generation != nil
                 router.setWorkTabEnabled(on)
-                model.syncWorkWebAccess(enabled: on)
-                if !on { model.mobileWorkStore.closeThread() }
+                model.syncWorkWebAccess(enabled: on && model.workGraft == nil)
             }
             // Catch an access change between publishSignedIn and mounting the
             // shell, without dispatching a second initial /me request.
@@ -1883,7 +1885,7 @@ private struct SignedInShell: View {
                     model.syncMobileWorkAccess()
                 }
             }
-            // A Work route carries the old phone's host and thread identifiers.
+            // Clear navigation belonging to the previous Work account.
             .onChange(of: model.mobileWorkStore.accountGeneration) { _, _ in
                 if !router.workPath.isEmpty { router.workPath = NavigationPath() }
             }
@@ -2048,7 +2050,8 @@ private struct RootTabsHost: View {
             },
             showsWorkTab: showsWorkTab,
             companyPages: companyPages,
-            companyTheme: companyTheme
+            companyTheme: companyTheme,
+            workHidesTabBar: model.workGraft?.controller.hidesTabBar(workSelected: router.selectedTab == .work) ?? false
         ) {
             HomeTabHost(shell: shell, account: account)
         } drive: {
@@ -2141,14 +2144,22 @@ private struct RootTabsHost: View {
 
 /// RD-7 / REQ-MOBILE-WORK-GRAFT-NAV-01: the personal Work tab's root view,
 /// mounted only when `RedesignGate.drawsWorkTab` is enabled in personal space.
-/// Mounts the real T3 Code mobile web graft directly without any phone-approval gate.
+/// Both Work hosts negotiate account access without requesting a phone approval key.
 private struct WorkTabHost: View {
     let shell: RootShell
 
     var body: some View {
-        let store = shell.model.workMobileSyncStore
-        WorkT3WebGraftView(design: shell.design, store: store, priority: shell.model.workRelayPriorityStore)
-            .id(store.accountGeneration)
+        // REQ-T3-MOBILE-LITERAL-GRAFT-01 P1-D2: T3's native runtime when the
+        // generated `AtumWorkMobile` framework is linked, else the web graft.
+        if let host = shell.model.workGraft {
+            WorkT3NativeGraftView(design: shell.design, host: host,
+                                  workSelected: shell.router.selectedTab == .work,
+                                  openDevicesSettings: { shell.router.presentSettings(.section(.devices)) })
+        } else {
+            let store = shell.model.workMobileSyncStore
+            WorkT3WebGraftView(design: shell.design, store: store, priority: shell.model.workRelayPriorityStore)
+                .id(store.accountGeneration)
+        }
     }
 }
 

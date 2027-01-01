@@ -1,34 +1,12 @@
 import AtumChat
 import Foundation
 
-/// Frozen contract constants and capability evaluation for RD-7 Mobile Work v1
-/// (`atum.work-phone/1`, `atum.mobile-native-api/1.6`, `atum.work-route/1.7`).
+/// The personal relay is negotiated through the native /me response.
+/// The three frozen fixture packs remain pinned for regression checks.
 public enum MobileWorkContract {
     public static let workPhoneID = "atum.work-phone/1"
-    public static let workPhoneHeader = "x-atum-work-phone-contract"
-    public static let workPhoneHeaderValue = "1"
     public static let capabilitiesHeader = "x-atum-capabilities"
     public static let capabilitiesHeaderValue = "1"
-    public static let authScheme = "AtumWorkPhone"
-    public static let assertionType = "atum-work-phone+jwt"
-    public static let doorPrefix = "/atum/phone/v1"
-
-    public static let maxActivePhonesPerOwner = 8
-    public static let doorRequestMaxBytes = 65_536
-    public static let doorResponseMaxBytes = 262_144
-    public static let replyTextMaxUTF8Bytes = 16_384
-    public static let listPageSize = 30
-    public static let eventsWaitMaxSeconds = 25
-    public static let eventsReplayMaxEvents = 128
-    public static let eventsReplayMaxBytes = 1_048_576
-    public static let assertionLifetimeMaxSeconds: Int64 = 60
-    public static let clockSkewToleranceSeconds: Int64 = 30
-    public static let challengeTTLSeconds: Int64 = 120
-    public static let hostStatementMinTTLMs: Int64 = 1
-    public static let hostStatementMaxTTLMs: Int64 = 900_000
-    public static let phoneViewMaxAgeSeconds: TimeInterval = 90
-    public static let pairingCodeDigits = 6
-    public static let pairingCodeModulus: UInt32 = 1_000_000
 
     /// Exact frozen SHA-256 digests pinned against `atum-platform@a8c17e4e6c0ee32bcd8ee4a6dd539803846487d2`.
     public static let workPhonePackSHA256 =
@@ -37,13 +15,6 @@ public enum MobileWorkContract {
         "6bf637bf63763509eccbd5decc713bdfdf4ede5523e7c517c172dbaf8b297e59"
     public static let workRouteV17PackSHA256 =
         "ce5866d6ba8145e6a477fc775cfb07bac7a67a75f1256c1c063e30aaefc6e849"
-
-    /// Default allowlisted suffixes for Platform-returned managed tunnel endpoints (Plan §14.3, D-7).
-    public static let defaultAllowedEndpointSuffixes: [String] = [
-        ".work-tunnel.atum.test",
-        ".work-tunnel.atumplatform.com",
-        ".atumplatform.com",
-    ]
 }
 
 // MARK: - mobile-native-api/1.6 `/me` Capabilities & B-3 Gate
@@ -192,8 +163,7 @@ public enum MobileWorkCapabilityGate {
 
     /// Evaluates whether Work may turn ON for the current session.
     ///
-    /// Defaults to `RedesignGate.releaseFeatures`, which keeps `.work` OFF in
-    /// `7a` builds until `7b` UI + staging/production gates are flipped.
+    /// A server response can only narrow the features compiled into the app.
     public static func evaluate(
         me: MobileWorkNativeMeResponse?,
         accountSignedIn: Bool,
