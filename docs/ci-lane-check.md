@@ -117,6 +117,26 @@ repository tests and 27 public boundary tests with
 `python3 -B -m unittest discover -s tests` and
 `python3 -B -m unittest scripts/test_public_guard.py`.
 
+A name enables Create in the new assistant sheet. Show the Cloud terms
+below the name helper, before the optional fields. In the failed Vietnamese
+recording a row below the keyboard could report itself hittable, and all
+six return gestures moved the sheet while leaving its content in place.
+Remove the special drag path. The UI test now enters a unique name and
+checks the order and bounds of the field, terms and Create between the
+navigation bar and keyboard. It still checks the disabled name, retry
+and original setup. Inspect `new-assistant-terms-at-create-vi` in the
+hosted run of
+`HomeShellUITests/testNewAssistantShowsCloudDisclosureAndKeepsTheSameSetupRunning`.
+Check the shelf and large text separately.
+
+`swiftc -parse` passed on the sheet and both changed test files.
+With the iOS Simulator XCTest framework, Swift 6 type checking passed
+for HomeShellUITests, AtumUITestCase, SettingsUITestSupport and
+TranscriptUITestSupport using the app launch arguments and the scenario
+and identifier declarations they reference. The project file passed
+`plutil -lint`, the design lint baseline held, and both Python commands
+above passed again (111 and 27 tests). Hosted UI execution is separate.
+
 ## What stays on the build Mac
 
 - TestFlight archive and upload. These need the signing certificate and the
