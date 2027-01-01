@@ -63,6 +63,15 @@ test needs Apple's `plutil`, so the macOS app job runs it before building
 app. The RC3 test runs separately with its loopback fixture. UI shards use
 the `AtumMobile` scheme's single archived Products directory.
 
+The portable copy check reads each source and fixture once and checks all
+134 retired namespaces for dotted references and quoted names.
+
+Keep the two `MessageMenuUITests` horizontal swipe cases together. With a
+replyable message visible, drag once from two points inside the window edge
+across 80 percent of the screen. The chat must close without starting a
+reply. The same speed and short end hold on the message itself must start a
+reply and leave the chat open.
+
 For lifecycle changes, include `ChatActionsSDKTests` and the notification
 extension tests. Check that a foreground trip resets only transient retry
 delays, a cancelled push cannot pause its successor, and queue cleanup

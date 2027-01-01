@@ -792,11 +792,20 @@ final class MessageMenuUITests: WS3UITestCase {
         XCTAssertTrue(row.waitForExistence(timeout: Self.waitSeconds))
         let target = labelContains(row, "Dự án Góc Phố")
         XCTAssertTrue(target.waitForExistence(timeout: Self.waitSeconds))
-        let origin = app.coordinate(withNormalizedOffset: .zero)
-        let edge = origin.withOffset(CGVector(dx: 2, dy: target.frame.midY))
-        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 320, dy: 0)),
-                   withVelocity: XCUIGestureVelocity(800), thenHoldForDuration: 0)
-        XCTAssertTrue(element(app, AccessibilityID.transcript).waitForNonExistence(timeout: Self.waitSeconds),
+        let transcript = element(app, AccessibilityID.transcript)
+        XCTAssertTrue(target.isHittable, "the replyable message is visible")
+        let window = app.windows.firstMatch
+        let bounds = window.frame
+        let y = target.frame.midY
+        XCTAssertTrue(transcript.frame.contains(CGPoint(x: bounds.midX, y: y)),
+                      "the swipe is level with a visible message")
+        // Use the same single, settled drag as the reply test, starting at
+        // the window edge and finishing past the midpoint on every phone.
+        let edge = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 2, dy: y - bounds.minY))
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: bounds.width * 0.8, dy: 0)),
+                   withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
+        XCTAssertTrue(transcript.waitForNonExistence(timeout: Self.waitSeconds),
                       "the edge swipe went back")
         XCTAssertFalse(element(app, "composer.reply").exists, "the edge swipe set no reply")
     }

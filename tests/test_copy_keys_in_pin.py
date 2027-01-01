@@ -305,9 +305,12 @@ class CopyKeysInPinTests(unittest.TestCase):
                  ROOT / "ios/UITests", ROOT / "ios/Share", ROOT / "ios/Widgets", ROOT / "ios/Shared"]
         paths = [p for root in roots for p in root.rglob("*") if p.suffix in {".swift", ".json"}]
         paths += [p for p in (VENDOR / "phone-copy-map.json", VENDOR / "fixtures/phone.json") if p.is_file()]
-        found = [f"{path.relative_to(ROOT)}: {namespace}" for path in paths
-                 for namespace in policy["dropNamespaces"] if namespace + "." in path.read_text(errors="replace")
-                 or f'"{namespace}"' in path.read_text(errors="replace")]
+        found = []
+        for path in paths:
+            text = path.read_text(errors="replace")
+            for namespace in policy["dropNamespaces"]:
+                if namespace + "." in text or f'"{namespace}"' in text:
+                    found.append(f"{path.relative_to(ROOT)}: {namespace}")
         self.assertEqual(found, [])
 
     def test_every_copy_key_in_the_app_is_in_the_pinned_export(self):
