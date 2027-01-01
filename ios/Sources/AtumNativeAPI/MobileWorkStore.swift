@@ -664,7 +664,8 @@ public final class MobileWorkStore {
         ).code
     }
 
-    public func refreshCapabilities(account: OIDCRestoredAccount? = nil) async {
+    public func refreshCapabilities(account: OIDCRestoredAccount? = nil,
+                                    onAccessDenied: @MainActor () -> Void = {}) async {
         guard let platform, !isOffline, !Task.isCancelled else { return }
         let gen = accountGeneration
         let gate = makeAccountGate(generation: gen, allowWhileWipePending: true)
@@ -672,9 +673,18 @@ public final class MobileWorkStore {
         guard accountGeneration == gen, !Task.isCancelled else { return }
         // The shell's beta flag can come from a previous session. Require the
         // live answer for the bound principal to agree before exposing Work.
-        guard let me, me.principal == ownerPrincipal, me.betaFeatures,
+        guard let me, me.principal == ownerPrincipal else {
+            capabilities = nil
+            return
+        }
+        guard me.betaFeatures,
               MobileWorkCapabilityGate.evaluate(me: me, accountSignedIn: true, space: .personal).isEnabled else {
             capabilities = nil
+            // Missing capabilities can mean negotiation is still unavailable.
+            // Only an explicit negative answer authorizes destructive cleanup.
+            if !me.betaFeatures || (me.capabilities != nil && me.capabilities?.account.workRelay?.entitled != true) {
+                onAccessDenied()
+            }
             return
         }
         capabilities = me.capabilities

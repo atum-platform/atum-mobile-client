@@ -54,6 +54,10 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
     /// Slice T: the open company's theme; its accent marks the bar's
     /// selection in a company space only. Nil keeps the app's ink.
     let companyTheme: CompanyWorkspaceThemeTokens?
+    /// REQ-T3-MOBILE-LITERAL-GRAFT-01 P1-D2: the native T3 graft has pushed a
+    /// screen or raised the keyboard (`WorkGraftController.hidesTabBar`). Feeds
+    /// the iOS 26.2 fallback as the chat stacks' paths do.
+    let workHidesTabBar: Bool
     private let home: () -> HomeContent
     private let drive: () -> DriveContent
     private let store: () -> StoreContent
@@ -82,6 +86,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
          showsWorkTab: Bool = false,
          companyPages: [CompanySpaceTab] = CompanySpaceTabs.ids(marketplaceAvailable: false),
          companyTheme: CompanyWorkspaceThemeTokens? = nil,
+         workHidesTabBar: Bool = false,
          @ViewBuilder home: @escaping () -> HomeContent,
          @ViewBuilder drive: @escaping () -> DriveContent,
          @ViewBuilder store: @escaping () -> StoreContent,
@@ -103,6 +108,7 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         self.showsWorkTab = showsWorkTab
         self.companyPages = companyPages
         self.companyTheme = companyTheme
+        self.workHidesTabBar = workHidesTabBar
         self.home = home
         self.drive = drive
         self.store = store
@@ -361,7 +367,8 @@ struct RootTabs<HomeContent: View, DriveContent: View, StoreContent: View, TeamS
         switch router.selectedTab {
         case .home: (router.spaceSwitchEnabled && router.spaceScope.isCompany) ? !router.teamSpacePath.isEmpty : !router.homePath.isEmpty
         case .teamSpace: !router.teamSpacePath.isEmpty
-        case .drive, .store, .work: false
+        case .work: workHidesTabBar
+        case .drive, .store: false
         // Company rooms open on Chats; these stacks push no chat.
         case .companyBoard, .companyWork, .companyMarketplace: false
         }
@@ -1365,6 +1372,9 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     /// an outer multi-row sticky header (Team Space's row + page tabs) applies
     /// one shared veil around the whole `safeAreaBar`.
     var surface = true
+    /// Told whenever searching starts or ends (focus, text or Cancel), for a
+    /// root whose results are drawn outside SwiftUI (Work's T3 screen).
+    var searchingChanged: ((Bool) -> Void)?
     /// Before the field, like Home's account face (Team Space's company
     /// switcher); hidden while searching, as Home hides the face.
     @ViewBuilder let leading: () -> Leading
@@ -1389,7 +1399,7 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
     private var searching: Bool { focused || editing || !query.isEmpty }
 
     init(design: LiveDesign, query: Binding<String>, prompt: String, label: String, identifier: String,
-         submit: (() -> Void)? = nil, surface: Bool = true,
+         submit: (() -> Void)? = nil, surface: Bool = true, searchingChanged: ((Bool) -> Void)? = nil,
          @ViewBuilder leading: @escaping () -> Leading, @ViewBuilder trailing: @escaping () -> Trailing) {
         self.design = design
         _query = query
@@ -1398,6 +1408,7 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
         self.identifier = identifier
         self.submit = submit
         self.surface = surface
+        self.searchingChanged = searchingChanged
         self.leading = leading
         self.trailing = trailing
     }
@@ -1437,6 +1448,7 @@ struct PhoneRootHeader<Leading: View, Trailing: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("phone.rootHeader")
         .motion(.quick, value: searching)
+        .onChange(of: searching, initial: true) { _, value in searchingChanged?(value) }
         .onReceive(TextInputEditing.changes) { change in
             guard ownsField(change.input) else { return }
             editing = change.began

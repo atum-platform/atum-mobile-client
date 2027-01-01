@@ -4,7 +4,7 @@ import AtumNativeAPI
 import SwiftUI
 
 /// RD-7 Work words for `ios/App/Work/*`: the pinned export's value once it carries a
-/// key, else `WorkPendingCopy` (Neon's locked five-locale copy, 174 keys). The 40
+/// key, else `WorkPendingCopy` (Neon's locked five-locale copy, 189 keys). The 43
 /// reused pinned keys go straight to `LiveDesign`; the NF-4b bridge and phone-approval
 /// keys go through their own pending tables (`CompanionBridgeText`, `PhoneApprovalCopy`).
 @MainActor

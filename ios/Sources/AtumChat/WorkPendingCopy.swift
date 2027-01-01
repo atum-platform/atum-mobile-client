@@ -2,7 +2,9 @@ import Foundation
 
 /// Locked 5-locale pending copy for RD-7 Mobile Work v1 (`Work 0.1.42`).
 ///
-/// Source: `copy-ios-redesign-rd7-work-20261213.md` (174 net-new keys × 5 locales = 870 NFC strings).
+/// Source: `copy-ios-redesign-rd7-work-20261213.md` (174 net-new keys × 5 locales = 870 NFC strings),
+/// plus the 15 `graft*` keys of `locked-copy-work-mobile-graft-20261221.md` (REQ-T3-MOBILE-LITERAL-GRAFT-01
+/// P1-E, 75 NFC strings) for the native host states of the literal T3 mobile graft.
 /// Export key prefix: `src.matrix.mobile-work.copy.copies.*`.
 /// Positional placeholders use `%1$@`, `%1$lld`, `%2$lld`, `%3$lld` for 1:1 iOS export parity.
 public enum WorkPendingCopy {
@@ -189,6 +191,25 @@ public enum WorkPendingCopy {
         case errorSessionExpiredBody
         case errorGenericTitle
         case errorGenericBody
+        // REQ-T3-MOBILE-LITERAL-GRAFT-01 (P1-E): native host states of the literal graft.
+        /// Placeholders: {host} (%1$@)
+        case graftSignedOutTitle
+        case graftSignedOutBody
+        /// Placeholders: {host} (%1$@)
+        case graftVerifyFailedTitle
+        case graftVerifyFailedBody
+        /// Placeholders: {code} (%1$@)
+        case graftDiagnosticCode
+        case graftClockSkewTitle
+        case graftClockSkewBody
+        case graftSignOutFinishingTitle
+        case graftSignOutFinishingBody
+        case graftSignOutIncompleteBody
+        case graftRelaunchRequiredTitle
+        case graftRelaunchRequiredBody
+        case graftPreviewOnMacTitle
+        case graftPreviewOnMacBody
+        case graftOpenOnMac
 
         public var exportKey: String {
             "src.matrix.mobile-work.copy.copies." + rawValue
@@ -217,6 +238,9 @@ public enum WorkPendingCopy {
             case .hostUpdateRequiredTitle: return ["%1$@"]
             case .hostRestrictedTitle: return ["%1$@"]
             case .errorMacUnreachableTitle: return ["%1$@"]
+            case .graftSignedOutTitle: return ["%1$@"]
+            case .graftVerifyFailedTitle: return ["%1$@"]
+            case .graftDiagnosticCode: return ["%1$@"]
             default: return []
             }
         }
@@ -251,7 +275,7 @@ public enum WorkPendingCopy {
         template(key, locale: locale).replacingOccurrences(of: "%1$lld", with: String(count))
     }
 
-    // MARK: - Typed Accessors for All 20 Parameterized Keys
+    // MARK: - Typed Accessors for All 23 Parameterized Keys
 
     public static func headerSubtitleHost(host: String, locale: String) -> String {
         text(.headerSubtitleHost, locale: locale, string: host)
@@ -315,6 +339,16 @@ public enum WorkPendingCopy {
     }
     public static func errorMacUnreachableTitle(host: String, locale: String) -> String {
         text(.errorMacUnreachableTitle, locale: locale, string: host)
+    }
+    public static func graftSignedOutTitle(host: String, locale: String) -> String {
+        text(.graftSignedOutTitle, locale: locale, string: host)
+    }
+    public static func graftVerifyFailedTitle(host: String, locale: String) -> String {
+        text(.graftVerifyFailedTitle, locale: locale, string: host)
+    }
+    /// `code` must be a closed, non-secret diagnostic enum value (never a raw error).
+    public static func graftDiagnosticCode(code: String, locale: String) -> String {
+        text(.graftDiagnosticCode, locale: locale, string: code)
     }
 
     static let tables: [String: [Key: String]] = AtumCopyTable.load(

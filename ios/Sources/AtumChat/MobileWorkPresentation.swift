@@ -56,6 +56,10 @@ public enum MobileWorkPresentation {
         case signInAgain = "src.matrix.drive-copy.matrixDriveCopy.signInAgain"
         case sessionExpiredTitle = "desktop.atum.auth.expiredTitle"
         case rateLimited = "desktop.atum.appView.rateLimited"
+        // REQ-T3-MOBILE-LITERAL-GRAFT-01 (P1-E): reused pinned exports for the graft's native states.
+        case reconnect = "src.matrix.launch-copy.copies.reconnect"
+        case signOutPendingTitle = "src.matrix.sign-in-copy.copies.signOutPendingTitle"
+        case linkHeld = "src.matrix.mobile-copy.mobileChatCopy.linkHeld"
     }
 
     /// One argument of a copy token.
