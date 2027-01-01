@@ -3,10 +3,10 @@ import AtumDesign
 import AtumNativeAPI
 import SwiftUI
 
-/// RD-7 Work words for `ios/App/Work/*`: the pinned export's value once it carries a
-/// key, else `WorkPendingCopy` (Neon's locked five-locale copy, 189 keys). The 43
-/// reused pinned keys go straight to `LiveDesign`; the NF-4b bridge and phone-approval
-/// keys go through their own pending tables (`CompanionBridgeText`, `PhoneApprovalCopy`).
+/// Personal Work words for `ios/App/Work/*`: the pinned export's value once it carries
+/// a key, else `WorkPendingCopy` (locked five-locale copy, 39 keys). The 12 reused
+/// pinned keys go straight to `LiveDesign`; the NF-4b bridge and phone-approval keys
+/// go through their own pending tables (`CompanionBridgeText`, `PhoneApprovalCopy`).
 @MainActor
 struct WorkCopyResolver {
     typealias P = MobileWorkPresentation
@@ -34,14 +34,6 @@ struct WorkCopyResolver {
             return pending(key, argument)
         case let .pinned(key, argument):
             return pinned(key, argument)
-        case let .diffSummary(files, additions, deletions):
-            let filesText = callAsFunction(P.diffFiles(files))
-            if design.copy.contains(WorkPendingCopy.Key.diffSummary.exportKey) {
-                return design.text(WorkPendingCopy.Key.diffSummary.exportKey,
-                                   arguments: [.text(filesText), .number(Int64(additions)), .number(Int64(deletions))])
-            }
-            return WorkPendingCopy.diffSummary(files: filesText, additions: additions, deletions: deletions,
-                                               locale: language)
         }
     }
 
@@ -52,7 +44,6 @@ struct WorkCopyResolver {
     private static func exportArgument(_ argument: P.Argument) -> AtumCopy.Argument {
         switch argument {
         case let .text(value): return .text(value)
-        case let .count(value): return .number(Int64(value))
         }
     }
 }
