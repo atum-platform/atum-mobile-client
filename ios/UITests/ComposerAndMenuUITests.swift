@@ -30,9 +30,11 @@ class WS3UITestCase: AtumUITestCase {
     static let failedID = "send.failed"
 
     @MainActor
-    func launchChat(_ scenario: ScriptedScenario, extra: [String] = []) -> XCUIApplication {
+    func launchChat(_ scenario: ScriptedScenario, extra: [String] = [],
+                    disablesAnimations: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = AtumLaunchArguments.arguments(scenario: scenario) + Self.vietnamese + extra
+        app.launchArguments = AtumLaunchArguments.arguments(scenario: scenario, disablesAnimations: disablesAnimations)
+            + Self.vietnamese + extra
         app.launch()
         XCTAssertTrue(element(app, AccessibilityID.transcript).waitForExistence(timeout: 15), "no transcript")
         return app
@@ -787,7 +789,9 @@ final class MessageMenuUITests: WS3UITestCase {
     /// closes and no reply is set.
     @MainActor
     func testASwipeFromTheLeftEdgeStillGoesBack() {
-        let app = launchChat(.chatActions)
+        // Keep normal interactive UIKit/SwiftUI transitions enabled so the
+        // system edge-pop gesture can finish instead of snapping back.
+        let app = launchChat(.chatActions, disablesAnimations: false)
         let row = element(app, answer)
         XCTAssertTrue(row.waitForExistence(timeout: Self.waitSeconds))
         let target = labelContains(row, "Dự án Góc Phố")
@@ -797,14 +801,20 @@ final class MessageMenuUITests: WS3UITestCase {
         let window = app.windows.firstMatch
         let bounds = window.frame
         let y = target.frame.midY
+        XCTAssertGreaterThan(bounds.width, 0, "the window has a valid width")
+        XCTAssertTrue(transcript.frame.contains(CGPoint(x: target.frame.midX, y: y)),
+                      "the target message is inside the visible transcript")
         XCTAssertTrue(transcript.frame.contains(CGPoint(x: bounds.midX, y: y)),
                       "the swipe is level with a visible message")
-        // Use the same single, settled drag as the reply test, starting at
-        // the window edge and finishing past the midpoint on every phone.
-        let edge = window.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: 2, dy: y - bounds.minY))
-        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: bounds.width * 0.8, dy: 0)),
-                   withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
+        let edgeX = bounds.width * 0.02
+        let farX = bounds.width * 0.95
+        XCTAssertTrue(SwipeToReply.startsInBackSwipeEdge(x: Double(edgeX)),
+                      "the swipe starts inside the back-swipe edge strip")
+        let offsetY = y - bounds.minY
+        let origin = window.coordinate(withNormalizedOffset: .zero)
+        let edge = origin.withOffset(CGVector(dx: edgeX, dy: offsetY))
+        let far = origin.withOffset(CGVector(dx: farX, dy: offsetY))
+        edge.press(forDuration: 0.05, thenDragTo: far, withVelocity: .fast, thenHoldForDuration: 0)
         XCTAssertTrue(transcript.waitForNonExistence(timeout: Self.waitSeconds),
                       "the edge swipe went back")
         XCTAssertFalse(element(app, "composer.reply").exists, "the edge swipe set no reply")
