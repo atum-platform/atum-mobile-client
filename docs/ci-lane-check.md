@@ -76,6 +76,14 @@ English and Vietnamese light and dark cases runs the desk, export recovery
 and both notification states. Giving each case its own XCTest keeps all
 sixteen launches while applying the per-test time limit to each case.
 
+In the English light case on 87b53c03 the quiet account face dimmed on
+the tap, but the test never found Settings. Keep the single tap and the
+eight-second wait. On failure, compare the first four recorded ring
+changes with the screen recording and accessibility hierarchy. A true
+value means the face registered as open. A following false means it
+closed. An empty list is inconclusive, including when the probe file
+was unavailable. The test still requires the Settings screen itself.
+
 The two-device app-start test gives both devices the same initial empty
 room lookup. They still submit independent rooms and compete for the
 canonical room. This makes the real arbitration and losing-room cleanup

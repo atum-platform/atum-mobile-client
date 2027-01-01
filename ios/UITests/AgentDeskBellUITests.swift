@@ -226,8 +226,19 @@ final class AgentDeskBellUITests: TranscriptUITestCase {
         XCTAssertEqual(quiet.label, settings)
         XCTAssertFalse(element(app, "home.account.badge").exists)
         keepScreenshot("w4-e3-bell-empty-\(tag)", of: app)
+        let before = probeLines("home-actions.txt").count
         quiet.tap()
-        XCTAssertTrue(element(app, "account.screen").waitForExistence(timeout: 8), boundedHierarchy(app))
+        if !element(app, "account.screen").waitForExistence(timeout: 8) {
+            // Only the open/close signals from this tap belong in the failure.
+            let rings = probeLines("home-actions.txt").dropFirst(before).compactMap { line -> Bool? in
+                switch line.text {
+                case "account.face ring=true": return true
+                case "account.face ring=false": return false
+                default: return nil
+                }
+            }
+            XCTFail("Settings missing after one tap. Face ring changes \(rings.prefix(4)). \(boundedHierarchy(app))")
+        }
         app.terminate()
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
     }
