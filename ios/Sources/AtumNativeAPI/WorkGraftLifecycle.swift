@@ -375,6 +375,10 @@ public final class WorkGraftLifecycle {
     private let manifestData: @MainActor () throws -> Data
     private let requiresRelaunchAfterDisposal: Bool
     private var cleanup: Task<Void, Never>?
+    /// A recovery check can interrupt sign-out. Keep the fence and the
+    /// owner's drafts until sign-out commits or access is withdrawn.
+    private var retainingOwner: UUID?
+    private var wipeRecorded = false
     private var mountedGeneration: UInt64?
     private var verifiedEmpty = false
     private var cachedManifest: WorkGraftStorageManifest?
@@ -408,6 +412,7 @@ public final class WorkGraftLifecycle {
     @discardableResult
     public func accessChanged(_ access: WorkGraftAccess) -> Task<Void, Never>? {
         if let denial = access.denial { return teardown(reason: denial) }
+        if let retainingOwner, access.ownerToken == retainingOwner { return nil }
         if case .ready(_, let token) = state, token == access.ownerToken?.uuidString { return nil }
         if state == .absent, let token = access.ownerToken {
             do {
@@ -536,6 +541,17 @@ public final class WorkGraftLifecycle {
     /// of the calling view or sign-out task's lifetime.
     @discardableResult
     public func teardown(reason: WorkGraftTeardownReason) -> Task<Void, Never> {
+        retire(retaining: nil)
+    }
+
+    /// Stop a running session without committing a deletion. A foreign
+    /// session, account change, or actual denial always takes the wipe path.
+    func beginSignOutPreflight(owner: UUID) -> Task<Void, Never>? {
+        guard case .ready(_, let token) = state else { return nil }
+        return retire(retaining: token == owner.uuidString ? owner : nil)
+    }
+
+    private func retire(retaining owner: UUID?) -> Task<Void, Never> {
         let outgoing = generation
         generation += 1
         cachedFence = nil
@@ -543,31 +559,33 @@ public final class WorkGraftLifecycle {
         let relaunch = state == .locked(.relaunchRequired)
         if !relaunch { state = .tearingDown(generation: generation) }
         bridge.invalidateGeneration(outgoing)
+        if let cleanup, retainingOwner == nil { return cleanup }
+        if relaunch, retainingOwner == nil { return Task {} }
+
+        // A real sign-out may arrive while the runtime is still stopping.
+        // Record the deletion now and let that same operation finish it.
+        retainingOwner = owner
+        wipeRecorded = owner == nil && ((try? mark(.stopJS)) != nil || (try? mark(.stopJS)) != nil)
         if let cleanup { return cleanup }
         if relaunch { return Task {} }
-
-        // No wipe without a durable marker (retry the write once). Runtime
-        // disposal is in-memory only and the owner fence still guards the
-        // data, so the outgoing account's runtime is released regardless.
-        let durable = (try? mark(.stopJS)) != nil || (try? mark(.stopJS)) != nil
         let operation = Task {
             defer { cleanup = nil; cachedManifest = nil }
             do {
-                try await finishCleanup(durable: durable)
+                try await finishCleanup()
             } catch {
-                state = .locked(.cleanupPending)
+                state = .locked(retainingOwner == nil ? .cleanupPending : .relaunchRequired)
             }
         }
         cleanup = operation
         return operation
     }
 
-    private func finishCleanup(durable: Bool) async throws {
+    private func finishCleanup() async throws {
         if let mountedGeneration {
             await stopJS(generation: mountedGeneration)
             // Marker presence already means pending; a failed step update
             // must not keep the outgoing account's runtime alive.
-            if durable { try? mark(.disposeRuntime) }
+            if wipeRecorded { try? mark(.disposeRuntime) }
             try runtime.detachViewController()
             try runtime.cleanupPreviousInstance()
             self.mountedGeneration = nil
@@ -576,7 +594,12 @@ public final class WorkGraftLifecycle {
                 return
             }
         }
-        guard durable else {
+        if retainingOwner != nil {
+            retainingOwner = nil
+            state = .absent
+            return
+        }
+        guard wipeRecorded else {
             state = .locked(.cleanupPending)
             return
         }

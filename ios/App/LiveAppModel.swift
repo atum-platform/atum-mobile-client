@@ -197,10 +197,8 @@ final class LiveAppModel {
     /// Settings › Connections and an open assistant chat read them.
     private(set) var googleConnectionStore: GoogleConnectionStore?
     private(set) var googleProposalsStore: GoogleProposalsStore?
-    /// RD-7 Mobile Work v1: memory-only, account-scoped store bound to the
-    /// active `NativeDomainClient` (`MobileWorkPlatformAPI`), direct Mac door
-    /// client (`MobileWorkDoorClient`), and hardware-backed Secure Enclave
-    /// P-256 approval keys (`SecureEnclavePhoneKeyStore`).
+    /// Account eligibility is shared by web and native Work. It does not
+    /// require enrolling an iPhone as an approval device.
     let mobileWorkStore = MobileWorkStore()
     /// REQ-MOBILE-WORK-GRAFT-NAV-01: Real T3 Code mobile web graft store,
     /// account-generation fenced and backed by MAS Bearer mobile-sync routes
@@ -209,19 +207,6 @@ final class LiveAppModel {
     /// REQ-MULTIMAC-T3-FAILOVER-01: the owner's Mac priority and Mac names,
     /// memory only and bound to the signed-in account's client.
     let workRelayPriorityStore = WorkRelayPriorityStore()
-    @ObservationIgnored private let mobileWorkDoor = MobileWorkDoorClient()
-    @ObservationIgnored private var mobileWorkBindTask: Task<Void, Never>?
-    @ObservationIgnored private var mobileWorkBindGeneration: UInt64 = 0
-    @ObservationIgnored private var mobileWorkBoundScope: MobileWorkBoundScope?
-
-    private struct MobileWorkBoundScope: Equatable {
-        let clientID: ObjectIdentifier
-        let accountID: String
-        let ownerPrincipal: NativeID
-        let phoneID: NativeID?
-        let phoneEpoch: Int64?
-        let keyNamespace: String?
-    }
 
     @MainActor
     final class CompanyWorkLiveBinding {
@@ -284,6 +269,7 @@ final class LiveAppModel {
     private(set) var holdsRecoveryKey = false
     private(set) var recoveryKeySavedOnThisPhone = false
     private(set) var signOutInProgress = false
+    @ObservationIgnored private var workSignOutPreflight: UUID?
     /// REQ-T3-MOBILE-LITERAL-GRAFT-01 P1-D2: the native T3 graft's host, nil
     /// until the generated `AtumWorkMobile` runtime is linked (the Work tab
     /// then keeps `WorkT3WebGraftView`). `syncWorkGraftAccess()` reports every
@@ -1431,6 +1417,11 @@ final class LiveAppModel {
             return .failed
         }
         let signingOut = context?.runtime
+        if !deletingAccount, !accountAccessFenced, let controller = workGraft?.controller {
+            workSignOutPreflight = installation.generation
+            controller.beginSignOutPreflight(owner: WorkGraftAccess.ownerToken(installationGeneration: installation.generation))
+        }
+        defer { workSignOutPreflight = nil }
         beginSignOutPreflight()
         defer {
             if !deletingAccount, !signOutInProgress, context?.runtime === signingOut, case .signedIn = stage {
@@ -1606,6 +1597,12 @@ final class LiveAppModel {
                 try AttachmentPreparer.purgeLegacyVoiceNotes(accountID: current.runtime.ticket.session.userID)
             }
             let recoverySavePresent = try checkedReceipt()
+            // All interruptible recovery checks passed. Mark Work cleanup
+            // before the local purge can remove the installation.
+            if workSignOutPreflight != nil {
+                workSignOutPreflight = nil
+                syncWorkGraftAccess()
+            }
             if preserveHistory {
                 _ = try strandedArchive.archive(revocations: oidcRevocations, expectedInstallation: current.installation)
                 try localSignOut?.archiveJournalAfterRecovery()
@@ -3217,7 +3214,6 @@ final class LiveAppModel {
     func sceneEnteredBackground() {
         isSceneActive = false
         cancelScheduledDomainReads(background: true)
-        mobileWorkStore.handleEnterBackground()
         handleCompanyWorkDidEnterBackground()
         flushChatListSnapshot()
         captureWake?.cancel()
@@ -4792,14 +4788,10 @@ final class LiveAppModel {
     }
 
     private func resetMobileWorkStore() {
-        mobileWorkBindGeneration &+= 1
-        mobileWorkBindTask?.cancel()
-        mobileWorkBindTask = nil
-        mobileWorkBoundScope = nil
         mobileWorkStore.reset()
         workMobileSyncStore.reset()
-        // Every caller is a sign-out, account switch, fence or client change:
-        // the graft invalidates its generation before the next client serves.
+        // Always reconcile the native host. A transient disconnect can
+        // clear the read while the same installation still owns its drafts.
         syncWorkGraftAccess()
     }
 
@@ -4832,6 +4824,12 @@ final class LiveAppModel {
     /// decision for the same owner, and only lock out a different one.
     func syncWorkGraftAccess(confirmedDenial: Bool = false) {
         guard let controller = workGraft?.controller else { return }
+        if signOutInProgress, let workSignOutPreflight, context?.installation.generation == workSignOutPreflight,
+           !confirmedDenial, !accountAccessFenced {
+            // Recovery can still interrupt this sign-out. This installation's
+            // runtime was fenced synchronously before the first suspension.
+            return
+        }
         let owner: UUID?
         if case let .signedIn(account) = stage, let current = context,
            appAccountInstallationID == current.installation.id,
@@ -4866,14 +4864,13 @@ final class LiveAppModel {
             accountAccessFenced: accountAccessFenced), platform: domainClient)
     }
 
-    /// The binding task owns discovery. An access change cancels the old
-    /// probe before it can publish into the next account or online session.
+    /// A loss of access cancels the old probe before it can publish into
+    /// the next account or online session.
     func syncMobileWorkAccess() {
         let offline = accountConnection == .offline
-        mobileWorkStore.handleConnectivityChanged(isOffline: offline)
         workMobileSyncStore.handleConnectivityChanged(isOffline: offline)
         if betaFeatures && !offline {
-            if mobileWorkBindTask == nil { rebindMobileWorkStore() }
+            rebindMobileWorkStore()
             workGraft?.controller.networkRestored()
         } else {
             resetMobileWorkStore()
@@ -4895,104 +4892,34 @@ final class LiveAppModel {
         workMobileSyncStore.handleConnectivityChanged(isOffline: accountConnection == .offline)
     }
 
-    /// An unenrolled phone may negotiate /me, but only an active registration
-    /// supplies the device identity, Door client and Secure Enclave keys.
     private func rebindMobileWorkStore() {
-        // Keep the setup page mounted while the first enrollment is running.
-        // A bound signer must still be retired at the start of any mutation.
-        if phoneApprovals?.busy == .settingUp, mobileWorkBoundScope?.phoneID == nil,
-           mobileWorkStore.capabilities != nil { return }
-        mobileWorkBindGeneration &+= 1
-        mobileWorkBindTask?.cancel()
-        mobileWorkBindTask = nil
-
+        let store = mobileWorkStore
         guard !signOutInProgress, !accountAccessFenced,
               case let .signedIn(account) = stage,
-              let client = domainClient,
-              let current = context,
+              let client = domainClient, let current = context,
               appAccountInstallationID == current.installation.id,
               account.matrixUserID == current.runtime.ticket.session.userID,
-              phoneApprovals?.owner == account.matrixUserID, phoneApprovals?.busy == nil,
-              let ownerAccount = try? boundAccount(current) else {
-            mobileWorkBoundScope = nil
-            mobileWorkStore.reset()
+              let owner = try? boundAccount(current) else {
+            store.reset()
             return
         }
 
-        let generation = mobileWorkBindGeneration
-        let accountID = current.runtime.ticket.session.userID
-        let installation = current.installation
-        let ownerPrincipal = ownerAccount.principal
-
-        if let bound = mobileWorkBoundScope,
-           bound.clientID != ObjectIdentifier(client)
-               || bound.accountID != accountID
-               || bound.ownerPrincipal != ownerPrincipal {
-            mobileWorkBoundScope = nil
-            mobileWorkStore.reset()
+        // A previous interrupted account deletion can owe an approval-key
+        // sweep. Never race an active enrollment or bind across a failed wipe.
+        let id = account.matrixUserID
+        if usesLiveAccountCleanup, store.isKeyWipePending(for: id) {
+            guard phoneApprovals?.owner == id, phoneApprovals?.busy == nil,
+                  store.retryPendingKeyWipe(owner: id, vault: SecureEnclavePhoneKeyVault()) else {
+                store.reset()
+                return
+            }
         }
-
-        mobileWorkBindTask = Task { @MainActor [weak self] in
-            defer {
-                if self?.mobileWorkBindGeneration == generation { self?.mobileWorkBindTask = nil }
-            }
-            let registration = await PhoneApprovalLive.registration(owner: accountID)
-            guard let self,
-                  !Task.isCancelled,
-                  self.mobileWorkBindGeneration == generation,
-                  !self.signOutInProgress, !self.accountAccessFenced,
-                  case let .signedIn(active) = self.stage, active.matrixUserID == accountID,
-                  self.appAccountInstallationID == installation.id,
-                  self.domainClient === client,
-                  self.context?.installation == installation,
-                  self.context?.runtime.ticket.session.userID == accountID else {
-                return
-            }
-            let vault = SecureEnclavePhoneKeyVault()
-            if self.usesLiveAccountCleanup, self.mobileWorkStore.isKeyWipePending(for: accountID) {
-                self.mobileWorkStore.retryPendingKeyWipe(owner: accountID, vault: vault)
-                // The registration read above predates the key sweep.
-                self.resetMobileWorkStore()
-                return
-            }
-            guard self.betaFeatures, self.accountConnection != .offline else {
-                self.resetMobileWorkStore()
-                return
-            }
-            let phoneID = registration.flatMap { try? NativeID($0.deviceServiceId.uuidString.lowercased()) }
-            guard registration == nil || (registration?.owner == accountID && phoneID != nil) else {
-                self.resetMobileWorkStore()
-                return
-            }
-            let nextScope = MobileWorkBoundScope(
-                clientID: ObjectIdentifier(client),
-                accountID: accountID,
-                ownerPrincipal: ownerPrincipal,
-                phoneID: phoneID,
-                phoneEpoch: registration?.enrollmentEpoch,
-                keyNamespace: registration?.namespace.value
-            )
-            let store = self.mobileWorkStore
-            if self.mobileWorkBoundScope != nextScope {
-                // A first enrollment for the same owner can upgrade the existing
-                // discovery binding in place, keeping the selected Work tab.
-                if self.mobileWorkBoundScope == nil || self.mobileWorkBoundScope?.phoneID != nil {
-                    store.bindForDiscovery(accountID: accountID, ownerPrincipal: ownerPrincipal, platform: client)
-                }
-                self.mobileWorkBoundScope = nextScope
-            }
-            store.handleConnectivityChanged(isOffline: false)
-            if store.capabilities == nil {
-                await store.refreshCapabilities(account: ownerAccount) {
-                    self.syncWorkGraftAccess(confirmedDenial: true)
-                }
-            }
-            guard !Task.isCancelled, self.mobileWorkBindGeneration == generation,
-                  self.betaFeatures, self.accountConnection != .offline,
-                  store.capabilities != nil, store.phoneID == nil,
-                  let registration, let phoneID else { return }
-            store.activateEnrolledPhone(phoneID: phoneID, phoneEpoch: registration.enrollmentEpoch,
-                                        door: self.mobileWorkDoor, keys: vault.store(for: registration.namespace))
+        guard betaFeatures, accountConnection != .offline else {
+            store.reset()
+            return
+        }
+        store.bind(accountID: id, account: owner, platform: client) { [weak self] in
+            self?.syncWorkGraftAccess(confirmedDenial: true)
         }
     }
 

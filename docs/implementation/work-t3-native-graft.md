@@ -31,39 +31,47 @@ host, including Mac priority. A release with the verified framework linked
 to the app target resolves `WorkGraftNativeLink.host` and mounts
 `WorkT3NativeGraftView`. Keep the framework out of extension targets.
 
-## Integration check
+The bundle must ship `storageManifest.json`. Missing inventory keeps Work
+locked until the runtime and its cleanup instructions can be verified.
 
-The host shares the current tab bar, Company pages, theme and Matrix SDK
-selection. Native Work reports which chrome to hide only while selected.
-The two host paths use the same personal entitlement. Opening a Company
-space must keep its own navigation and approval flow.
+## Personal and Company Work
 
-For this integration, `python3 -m unittest discover -s tests` passed 111
-checks. The 22 changed Swift files passed `xcrun swiftc -frontend -parse`.
-The Xcode project passed `plutil -lint` and its host source entries matched
-the XcodeGen delta from `ios/project.yml`. These checks cover source and
-project wiring. Verify the linked runtime separately on a phone.
+Personal Work now needs just one account read. `MobileWorkStore` sends
+`x-atum-capabilities: 1` to `/api/matrix/v1/me` through `NativeDomainClient`.
+The client reconciles the OIDC account. Repeated sign-in and shell callbacks
+share one in-flight request. Offline, sign-out or a client change retires it
+before the next owner can see its answer. No phone enrollment is required.
+The old phone routes, signer, polling and thread store have been retired.
+The three frozen fixture packs remain pinned.
 
-The bundle must ship `storageManifest.json` (P1-B inventory). If it is
-missing, the lifecycle refuses to mount and Work stays locked (fail closed).
+The host shares the current tab bar, Company pages, theme and Matrix SDK.
+Company Work still owns its approval flow. Account deletion keeps the
+previous hashed pending-wipe key so a failed key deletion is retried after
+an upgrade. Devices & Macs still offers Mac priority from either host.
 
-## Account rules
+| State | Navigation and access | Local Work data |
+| --- | --- | --- |
+| Starting or missing a capability result | Wait for a verified personal account and entitlement | Preserve the owner fence |
+| Offline, failed lookup or identity mismatch | Withdraw the tab and reject stale replies | No inferred deletion |
+| Signed-in beta account with an entitled relay | Allow the personal tab for this installation only | Check the fence before mounting |
+| Sign-out recovery in progress | Invalidate the bridge generation synchronously and dispose the runtime | Keep the fence, drafts and outbox until the final receipt check |
+| Recovery interrupted | Require a fresh binding and capability decision | Only the same installation can reopen its data |
+| Confirmed denial, account switch, fence or committed sign-out | Retire access even if preflight is still stopping | Record the cleanup marker before wiping and verifying the inventory |
+| Cleanup failed | Keep Work locked, including for another account | Retry from the marker or require a relaunch |
+| Company space selected | Keep Company navigation independent | No owner change |
 
-- Owner token: SHA-256 of the installation generation (a random UUID minted at
-  each explicit sign-in), formatted as a v4 UUID
-  (`WorkGraftAccess.ownerToken(installationGeneration:)`).
-- `LiveAppModel.syncWorkGraftAccess()` runs from every `resetMobileWorkStore()`
-  call (sign-out preflight, account switch, fence, domain-client change) and
-  on each change of `workGraftAccessKey` (sign-in, entitlement, beta, fence).
-- Sign-out, account switch, fence and a known loss of `work_relay` dispose the
-  runtime and wipe T3 storage. Unknown capabilities (offline, rebinding) never
-  wipe: they keep the decision for the same owner and only lock out a
-  different owner. A fresh process does nothing until the account is signed in
-  and its capabilities are known; mounting then checks the owner fence.
-- An owner-matched negative response from discovery is reported before the
-  app loses the distinction between a denial and an unavailable response.
-  A missing capabilities document alone does not authorize a wipe.
-- Switching company space does not touch the graft.
+The owner token is scoped to the random installation generation minted on
+explicit sign-in. An app update keeps it. The host records validated tunnel
+origins before disclosing them to the runtime.
+
+## Verification
+
+Run `python3 -m unittest discover -s tests` from the repository root and
+`swift test --filter 'Work|PhoneApproval|Company|TeamSpace|AtumCopyTable|MultiMac|SpaceShellState|SessionLifecycle'`
+from `ios`. Keep `docs/contracts` in the checkout for the Company board
+greetings. Exercise the linked runtime separately on a phone. Check that
+choosing Your Macs, reconnecting once, opening Devices & Macs and switching
+to Company all preserve navigation. Test automatic connection independently.
 
 ## Wire contract (JS `apps/mobile/src/atum/hostBridge.ts`)
 
@@ -85,12 +93,10 @@ missing, the lifecycle refuses to mount and Work stays locked (fail closed).
 - Every tunnel origin is recorded in the lifecycle fence before a snapshot or
   credential carrying it reaches JS; if recording fails, nothing is sent.
 
-P1-D1 answers `peers.probe` with `{kind, event}` for a current recovery or
-`{kind: "ambiguous"}`. A revocation can arrive before the first snapshot.
-A Reconnect tap is single-use and expires after two seconds. If VoiceOver
-activates a control without a touch or JS preflight takes longer, a native
-Reconnect button names the Mac and authorizes only the pending request.
-The prompt expires after ten seconds, before the JS request timeout.
+A reconnect confirmation names the Mac and applies only to the pending
+request. The native prompt expires after 40 seconds. The JS user reconnect
+request allows 60 seconds. Leaving Work or revoking access cancels a pending
+confirmation.
 
 ## Tab bar
 

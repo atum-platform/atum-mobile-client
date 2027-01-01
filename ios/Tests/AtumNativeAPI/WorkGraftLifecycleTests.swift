@@ -187,6 +187,44 @@ final class WorkGraftLifecycleTests: XCTestCase {
                        [.initialize, .detach, .dispose, .initializeInstance, .detach, .dispose, .initializeInstance])
     }
 
+    func testRecoveryInterruptionPreservesOutboxAcrossColdLaunchOnlyForItsOwner() async throws {
+        let host = Host()
+        let life = host.process()
+        await expectMount(life)
+        host.disk.entries.insert(.directory("Documents/composer-drafts"))
+        let before = host.disk.entries
+        let pending = try XCTUnwrap(life.beginSignOutPreflight(owner: ownerA))
+        XCTAssertFalse(life.accepts(generation: 0))
+        XCTAssertNil(host.disk.marker)
+        await pending.value
+        XCTAssertEqual(life.state, .absent)
+        XCTAssertEqual(host.disk.entries, before)
+        XCTAssertEqual(host.disk.fence?.ownerToken, ownerA)
+        let relaunched = host.process()
+        await expectMount(relaunched)
+        XCTAssertEqual(host.disk.entries, before)
+        await expectMount(relaunched, access(ownerB))
+        XCTAssertTrue(host.disk.entries.isEmpty)
+        XCTAssertEqual(host.disk.fence?.ownerToken, ownerB)
+    }
+
+    func testCommitWhileRelaunchRequiredStillOwesCleanup() async throws {
+        let host = Host()
+        let life = host.process(relaunch: true)
+        await expectMount(life)
+        let pause = try XCTUnwrap(life.beginSignOutPreflight(owner: ownerA))
+        await pause.value
+        XCTAssertEqual(life.state, .locked(.relaunchRequired))
+        XCTAssertNil(host.disk.marker)
+        await life.teardown(reason: .signOut).value
+        XCTAssertNotNil(host.disk.marker)
+        let next = host.process()
+        await next.retryCleanup(on: .launch)
+        XCTAssertNil(host.disk.marker)
+        XCTAssertNil(host.disk.fence)
+        XCTAssertTrue(host.disk.entries.isEmpty)
+    }
+
     func testTeardownIsOrderedAndCoversAllNativeLocations() async throws {
         let host = Host()
         let life = host.process()

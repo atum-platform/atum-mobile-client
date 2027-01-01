@@ -107,6 +107,20 @@ public final class WorkGraftController {
 
     // MARK: Inputs from the app model
 
+    /// Fence requests before recovery can suspend. Resuming requires
+    /// a new capability decision for this same installation.
+    public func beginSignOutPreflight(owner: UUID) {
+        mountTask?.cancel()
+        platform = nil
+        access = nil
+        clearSearch()
+        if let operation = lifecycle.beginSignOutPreflight(owner: owner) {
+            follow(operation)
+        } else {
+            syncPhase()
+        }
+    }
+
     /// Call synchronously from the session observer on every change of
     /// sign-in, account, entitlement or fence, even while Work is hidden.
     public func accessChanged(_ access: WorkGraftAccess, platform: (any WorkMobileSyncPlatformAPI)?) {

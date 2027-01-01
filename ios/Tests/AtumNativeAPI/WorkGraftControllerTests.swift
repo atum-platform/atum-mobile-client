@@ -191,6 +191,86 @@ final class WorkGraftControllerTests: XCTestCase {
         XCTAssertEqual(device.reads, 1, "mount prefetch satisfies peers.get without a second /hosts fetch")
     }
 
+    func testInterruptedSignOutStopsRequestsAndKeepsDraftsThroughARebind() async throws {
+        let owner = UUID()
+        let controller = make()
+        let first = await mounted(owner, controller)
+        let outgoing = try XCTUnwrap(first)
+        // A mount starts discovery asynchronously. Record the Mac before
+        // comparing the complete owner fence across the two mounts.
+        controller.bridge.receive(["id": "before-stop", "op": "peers.get", "generation": outgoing])
+        await settle(controller) { self.js.sent.contains { $0["replyTo"] as? String == "before-stop" } }
+        let fence = try XCTUnwrap(device.fence)
+        XCTAssertEqual(fence.tunnelOrigins, [origin])
+        device.removed.removeAll()
+        controller.beginSignOutPreflight(owner: owner)
+        XCTAssertFalse(controller.lifecycle.accepts(generation: outgoing))
+        XCTAssertNil(controller.bridge.generation)
+        XCTAssertNil(controller.access)
+        XCTAssertNil(device.marker)
+        await settle(controller) { controller.phase == .unavailable }
+        XCTAssertTrue(device.removed.isEmpty)
+        XCTAssertEqual(device.fence, fence)
+        XCTAssertEqual(device.disposals, 1)
+        await controller.appear()
+        XCTAssertFalse(controller.phase.isMounted)
+        let second = await mounted(owner, controller)
+        XCTAssertNotNil(second)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(device.fence, fence)
+        XCTAssertTrue(device.removed.isEmpty)
+        XCTAssertFalse(controller.lifecycle.accepts(generation: outgoing))
+    }
+
+    func testSameOwnerCanResumeWhilePreflightIsStopping() async {
+        let owner = UUID()
+        let controller = make()
+        _ = await mounted(owner, controller)
+        device.removed.removeAll()
+        controller.beginSignOutPreflight(owner: owner)
+        controller.accessChanged(access(owner), platform: device)
+        await settle(controller) { controller.phase == .idle }
+        await controller.appear()
+        XCTAssertTrue(controller.phase.isMounted)
+        XCTAssertTrue(device.removed.isEmpty)
+        XCTAssertNil(device.marker)
+    }
+
+    func testSignOutRevocationAndSwitchOverridePreflightBeforeOrAfterStop() async {
+        let owner = UUID()
+        for wait in [false, true] {
+            for next in [access(nil), access(owner, relay: false), access(owner, fenced: true), access(UUID())] {
+                let controller = make()
+                _ = await mounted(owner, controller)
+                device.removed.removeAll()
+                let count = device.disposals
+                controller.beginSignOutPreflight(owner: owner)
+                if wait { await settle(controller) { controller.phase == .unavailable } }
+                controller.accessChanged(next, platform: next.denial == nil ? device : nil)
+                XCTAssertNotNil(device.marker)
+                await settle(controller) { device.marker == nil && !device.removed.isEmpty }
+                XCTAssertNil(device.fence)
+                XCTAssertEqual(device.disposals, count + 1)
+                XCTAssertFalse(controller.phase.isMounted)
+            }
+        }
+    }
+
+    func testColdPreflightKeepsTheFenceUntilSignOutCommits() async {
+        let owner = UUID()
+        let controller = make()
+        device.fence = .init(ownerToken: owner, firstWorkMount: Date())
+        controller.accessChanged(access(owner), platform: device)
+        controller.beginSignOutPreflight(owner: owner)
+        XCTAssertEqual(device.fence?.ownerToken, owner)
+        XCTAssertNil(device.marker)
+        XCTAssertTrue(device.removed.isEmpty)
+        controller.accessChanged(access(nil), platform: nil)
+        XCTAssertNotNil(device.marker)
+        await settle(controller) { device.fence == nil }
+        XCTAssertFalse(device.removed.isEmpty)
+    }
+
     func testAccountSwitchDisposesRuntimeAndWipesRecordedOrigins() async throws {
         let controller = make()
         let first = UUID()

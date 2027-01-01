@@ -1877,7 +1877,6 @@ private struct SignedInShell: View {
                 let on = generation != nil
                 router.setWorkTabEnabled(on)
                 model.syncWorkWebAccess(enabled: on && model.workGraft == nil)
-                if !on { model.mobileWorkStore.closeThread() }
             }
             // Catch an access change between publishSignedIn and mounting the
             // shell, without dispatching a second initial /me request.
@@ -1886,7 +1885,7 @@ private struct SignedInShell: View {
                     model.syncMobileWorkAccess()
                 }
             }
-            // A Work route carries the old phone's host and thread identifiers.
+            // Clear navigation belonging to the previous Work account.
             .onChange(of: model.mobileWorkStore.accountGeneration) { _, _ in
                 if !router.workPath.isEmpty { router.workPath = NavigationPath() }
             }
@@ -2145,7 +2144,7 @@ private struct RootTabsHost: View {
 
 /// RD-7 / REQ-MOBILE-WORK-GRAFT-NAV-01: the personal Work tab's root view,
 /// mounted only when `RedesignGate.drawsWorkTab` is enabled in personal space.
-/// Mounts the real T3 Code mobile web graft directly without any phone-approval gate.
+/// Both Work hosts negotiate account access without requesting a phone approval key.
 private struct WorkTabHost: View {
     let shell: RootShell
 
