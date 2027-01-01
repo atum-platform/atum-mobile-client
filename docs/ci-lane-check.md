@@ -98,6 +98,25 @@ groups of twelve concurrent loopback version requests. The trace held
 120 events and excluded the test header value, endpoint and path.
 That exercise used HTTP. It cannot explain the earlier iPhone TLS timeout.
 
+In the iPhone About test the recording showed a stationary, fully visible
+row. The test took another ten seconds checking the same row and the
+panel stayed open after the touch. The cause of the missed touch is
+unknown. Stop searching as soon as the row is hittable and reuse it for
+one 0.1 second press. The destination still has to appear within three
+seconds on the first attempt. Check the recording and both screenshots
+in the hosted UI shard for
+`AppSidePanelUITests/testAppManageAboutShowsDeclaredRowsWithTheirHosts`.
+The scripted test still checks row order, declared hosts, omission of the
+held support link and the in-app browser.
+
+Swift 6 type checking against the iOS Simulator XCTest framework passed
+for the test class and both test support files with the launch arguments,
+scenario arguments and accessibility identifiers they use. Run the whole
+UI shard to check the gesture. The local Python checks passed all 111
+repository tests and 27 public boundary tests with
+`python3 -B -m unittest discover -s tests` and
+`python3 -B -m unittest scripts/test_public_guard.py`.
+
 ## What stays on the build Mac
 
 - TestFlight archive and upload. These need the signing certificate and the
