@@ -181,7 +181,8 @@ struct GoogleConnectionSection: View {
     // MARK: Calls
 
     private func read() async {
-        guard !Task.isCancelled else { return }
+        // A disconnect in flight reads for itself and keeps its own failure line.
+        guard !Task.isCancelled, !store.isDisconnecting else { return }
         attempt = .read
         await store.refresh()
     }
@@ -202,8 +203,13 @@ struct GoogleConnectionSection: View {
 
     private func connect(generation: UInt64) async {
         attempt = .connect
+        let revision = store.status?.revision
         let url: URL
-        do { url = try await store.beginConnect() } catch { return }
+        do { url = try await store.beginConnect() } catch GoogleConnectionFailure.revisionConflict {
+            // Someone changed it elsewhere: show what the server has now.
+            await store.settle(.revisionConflict, sentAt: revision)
+            return
+        } catch { return }
         guard !Task.isCancelled, generation == store.accountGeneration,
               let operationID = store.pendingAuthorization?.operationId else { return }
         guard let presenter = GoogleWebAuthPresenter.make() else {
@@ -225,17 +231,7 @@ struct GoogleConnectionSection: View {
 
     private func disconnect(revision: Int) async {
         attempt = .disconnect
-        do {
-            try await store.disconnect(expectedRevision: revision)
-            attempt = .read
-            await store.refresh()
-        } catch GoogleConnectionFailure.revisionConflict {
-            // Someone changed it elsewhere: show what the server has now.
-            attempt = .read
-            await store.refresh()
-        } catch {
-            // The row keeps the failure line with the last known state.
-        }
+        await store.disconnectAndSettle(expectedRevision: revision)
     }
 
     private func words(_ phrase: GoogleCopy.Phrase) -> String {

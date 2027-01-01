@@ -167,7 +167,15 @@ struct AssistantNewSheet: View {
                     }
                 }
             } footer: {
-                Text(copy(AssistantCardCopyKey.nameHelper.rawValue))
+                // A name alone enables Create, and creating accepts the Cloud
+                // terms: they read here, before the optional fields.
+                VStack(alignment: .leading, spacing: kit.space(.s2)) {
+                    Text(copy(AssistantCardCopyKey.nameHelper.rawValue))
+                    Text(copy("src.matrix.roster-create-copy.copies.assistantCloudDisclosure"))
+                        .foregroundStyle(atum.color(.muted, scheme: scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("home.newAssistant.disclosure")
+                }
             }
             if showsHandle {
                 handleSection
@@ -188,12 +196,6 @@ struct AssistantNewSheet: View {
                     .accessibilityIdentifier("home.newAssistant.job")
             } header: {
                 Text(copy("desktop.atum.agents.jobLabel"))
-            }
-            Section {
-                Text(copy("src.matrix.roster-create-copy.copies.assistantCloudDisclosure"))
-                    .foregroundStyle(atum.color(.muted, scheme: scheme))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("home.newAssistant.disclosure")
             }
             if let notice {
                 Section {

@@ -233,6 +233,12 @@ public struct GoogleConnectionStatus: Equatable, Sendable, Decodable,
         refusal = try c.decodeIfPresent(GoogleJSONValue.self, forKey: Field("refusal"))
     }
 
+    /// Atum could not confirm that Google closed the grant. The server keeps the
+    /// connection until a disconnect is confirmed, so connecting again is refused.
+    public var disconnectIncomplete: Bool {
+        state == .attention && reason == "revocation_unknown"
+    }
+
     public var connectedAtDate: Date? {
         connectedAt.map { Date(timeIntervalSince1970: Double($0) / 1_000) }
     }
@@ -372,6 +378,8 @@ public enum GoogleConnectionFailure: Error, Equatable, Sendable {
     case missingRevision
     case revisionConflict
     case unauthenticated
+    /// The server refuses this account here (403), unlike an outage.
+    case accessDenied
     case unavailable
     case cancelled
 }
@@ -433,6 +441,8 @@ extension NativeDomainClient: GoogleConnectionAPI {
             catch { throw GoogleConnectionFailure.invalidResponse }
         case 401:
             throw GoogleConnectionFailure.unauthenticated
+        case 403:
+            throw GoogleConnectionFailure.accessDenied
         case 409:
             throw GoogleConnectionFailure.revisionConflict
         case 400, 422:
@@ -515,7 +525,10 @@ public final class GoogleConnectionStore {
         } catch {
             guard accountGeneration == generation, requestSequence == sequence else { return nil }
             isLoading = false
-            lastError = Self.classify(error)
+            let failure = Self.classify(error)
+            // A refused read ends any claim about the connection loaded before it.
+            if failure == .accessDenied || failure == .unauthenticated { status = nil }
+            lastError = failure
             return nil
         }
     }
@@ -542,6 +555,10 @@ public final class GoogleConnectionStore {
             guard accountGeneration == generation else { throw GoogleConnectionFailure.cancelled }
             isConnecting = false
             let failure = Self.classify(error)
+            // A conflict invalidates the offered action even if the next read fails.
+            if failure == .revisionConflict || failure == .accessDenied || failure == .unauthenticated {
+                status = nil
+            }
             lastError = failure
             throw failure
         }
@@ -594,9 +611,35 @@ public final class GoogleConnectionStore {
             guard accountGeneration == generation else { throw GoogleConnectionFailure.cancelled }
             isDisconnecting = false
             let failure = Self.classify(error)
+            if failure == .unauthenticated { status = nil }
             lastError = failure
             throw failure
         }
+    }
+
+    /// Sends one disconnect, then reads what the server has now. The request is
+    /// never sent again here: trying again is the person's choice, on the
+    /// revision this read brings.
+    public func disconnectAndSettle(expectedRevision: Int) async {
+        do {
+            try await disconnect(expectedRevision: expectedRevision)
+            await refresh()
+        } catch let failure as GoogleConnectionFailure {
+            // Nothing was sent, the account changed, or the session ended.
+            guard failure != .cancelled, failure != .unauthenticated else { return }
+            // The request may have landed, so the loaded revision is spent.
+            status = nil
+            await settle(failure, sentAt: expectedRevision)
+        } catch {}
+    }
+
+    /// Reads the server after a change it refused or did not confirm. `failure`
+    /// stays only when the revision has not moved; otherwise the fresh status
+    /// is the explanation.
+    public func settle(_ failure: GoogleConnectionFailure, sentAt revision: Int?) async {
+        let generation = accountGeneration
+        guard let fresh = await refresh(), accountGeneration == generation else { return }
+        if fresh.revision == revision { lastError = failure }
     }
 
     private func dispatchGate(generation: UInt64) -> NativeDispatchGate {

@@ -756,26 +756,27 @@ final class HomeShellUITests: TranscriptUITestCase {
         let disclosure = app.staticTexts.matching(identifier: "home.newAssistant.disclosure").firstMatch
         let name = app.textFields.matching(identifier: "home.newAssistant.name").firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 3))
-        // Resolve the form by index while its name field is visible. A live
-        // `containing(name)` query would stop matching when scrolling unloads
-        // that cell; firstMatch can be the Home list behind the sheet.
-        guard let form = app.collectionViews.allElementsBoundByIndex.first(where: {
-            $0.textFields.matching(identifier: "home.newAssistant.name").firstMatch.exists
-        }) else {
-            XCTFail("no new-assistant form\n\(boundedHierarchy(app))")
-            return
-        }
-        // The form runs under the keyboard and the pinned Create button, so
-        // its centre is on that button. Drag in the visible rows above it.
         let submit = app.buttons.matching(identifier: "home.newAssistant.create").firstMatch
-        XCTAssertTrue(revealByScrolling(disclosure, in: form, above: submit), boundedHierarchy(app))
-        XCTAssertTrue(revealByScrolling(name, in: form, up: false, above: submit), boundedHierarchy(app))
         name.tap()
         // Not "Alfred": the scripted roster already has one, and the sheet
         // refuses a duplicate before anything is created (AS-3, desktop
         // `isDuplicateAssistantName`).
         name.typeText("Mây")
         XCTAssertTrue(submit.isEnabled)
+        // At the decision, with the keyboard up and nothing scrolled: the
+        // name, the Cloud terms and Create, in that order between the sheet's
+        // bar and the keyboard. Frames, because a row under the keyboard can
+        // still report itself hittable.
+        let keyboard = app.keyboards.firstMatch
+        let back = app.navigationBars.buttons.matching(identifier: "BackButton").firstMatch
+        XCTAssertTrue(keyboard.exists, boundedHierarchy(app))
+        XCTAssertTrue(name.isHittable && disclosure.isHittable && submit.isHittable, boundedHierarchy(app))
+        XCTAssertGreaterThanOrEqual(name.frame.minY, back.frame.maxY, "the name is under the bar")
+        XCTAssertGreaterThanOrEqual(disclosure.frame.minY, name.frame.maxY, "the terms come after the name")
+        // Create's pinned bar starts 10 pt above the button.
+        XCTAssertLessThanOrEqual(disclosure.frame.maxY, submit.frame.minY - 10, "the terms are under Create")
+        XCTAssertLessThanOrEqual(submit.frame.maxY, keyboard.frame.minY, "Create is under the keyboard")
+        keepScreenshot("new-assistant-terms-at-create-vi", of: app)
         submit.tap()
         XCTAssertTrue(waitFor(3) { submit.label == "Thử lại" && !name.isEnabled })
         submit.tap()

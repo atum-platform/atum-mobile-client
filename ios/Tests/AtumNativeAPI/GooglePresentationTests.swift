@@ -17,6 +17,7 @@ final class GooglePresentationTests: XCTestCase {
             GoogleCopy.disconnectTitle(GoogleCopy.brand),
             GoogleCopy.disconnectBody(GoogleCopy.brand),
             GoogleCopy.disconnectFailed(GoogleCopy.brand),
+            GoogleCopy.disconnectIncomplete(GoogleCopy.brand),
         ]
         XCTAssertEqual(Set(copy.locales), ["en", "vi", "ja", "zh", "zh-Hant"])
         for phrase in phrases {
@@ -109,6 +110,229 @@ final class GooglePresentationTests: XCTestCase {
         let readFailure = row(ready, error: .unavailable, attempt: .read)
         XCTAssertEqual(readFailure.failure, GoogleCopy.readFailed)
         XCTAssertEqual(readFailure.actions, [.disconnect, .retry])
+    }
+
+    // MARK: An unconfirmed disconnect
+
+    private func attention(_ revision: Int, reason: String) throws -> GoogleConnectionStatus {
+        try NativeAPI.decode(GoogleConnectionStatus.self, from: Data("""
+        {"profile":"atum.google-connection/1","revision":\(revision),"state":"attention",
+         "scopes":["openid"],"approvedAgents":["main"],"latchState":"none",
+         "modelPolicy":"google_protected_only","reason":"\(reason)"}
+        """.utf8))
+    }
+
+    @available(macOS 14.0, *) @MainActor
+    private func row(_ store: GoogleConnectionStore,
+                     attempt: GoogleConnectionAttempt? = .disconnect) -> GoogleConnectionRow {
+        row(store.status, loading: store.isLoading, connecting: store.isConnecting,
+            disconnecting: store.isDisconnecting, error: store.lastError, attempt: attempt)
+    }
+
+    func testIncompleteDisconnectOffersOnlyDisconnect() throws {
+        let incomplete = try attention(6, reason: "revocation_unknown")
+        let shown = row(incomplete)
+        XCTAssertEqual(shown.phase, .attention)
+        XCTAssertEqual(shown.status, GoogleCopy.needsAttention)
+        XCTAssertEqual(shown.line, GoogleCopy.disconnectIncomplete(GoogleCopy.brand))
+        XCTAssertEqual(shown.actions, [.disconnect])
+        XCTAssertNil(shown.failure)
+        XCTAssertFalse(shown.busy)
+
+        XCTAssertEqual(row(incomplete, error: .unavailable).actions, [.disconnect, .retry])
+        let retryFailed = row(incomplete, error: .unavailable, attempt: .disconnect)
+        XCTAssertEqual(retryFailed.actions, [.disconnect])
+        XCTAssertEqual(retryFailed.failure, GoogleCopy.unreachable, "it no longer shows as connected")
+
+        // Any other attention still offers the way back.
+        let expired = row(try attention(6, reason: "provider_unavailable"))
+        XCTAssertEqual(expired.line, GoogleCopy.needsAttention)
+        XCTAssertEqual(expired.actions, [.reconnect, .disconnect])
+    }
+
+    @MainActor
+    func testIncompleteDisconnectSurvivesRestartAndRetriesOnAFreshRevision() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        let api = PresentationConnectionAPI()
+        api.status = GoogleConnectionStatus(revision: 5, state: .ready)
+        let store = GoogleConnectionStore(client: api)
+        store.bindAccount("@me:atum")
+        await store.refresh()
+        // The server accepts the disconnect, but Google does not confirm it.
+        api.status = try attention(6, reason: "revocation_unknown")
+        await store.disconnectAndSettle(expectedRevision: 5)
+        XCTAssertEqual(row(store).actions, [.disconnect])
+        XCTAssertNil(row(store).failure)
+
+        let relaunched = GoogleConnectionStore(client: api)
+        relaunched.bindAccount("@me:atum")
+        await relaunched.refresh()
+        XCTAssertEqual(row(relaunched, attempt: .read), row(store))
+
+        let revision = try XCTUnwrap(relaunched.status?.revision)
+        api.status = GoogleConnectionStatus(revision: 7, state: .disconnected)
+        await relaunched.disconnectAndSettle(expectedRevision: revision)
+        XCTAssertEqual(api.disconnectExpectedRevisions, [5, 6])
+        XCTAssertEqual(row(relaunched).actions, [.connect])
+        XCTAssertNil(row(relaunched).failure)
+    }
+
+    @MainActor
+    func testFailedDisconnectReadsOnceAndNeverResends() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        let ready = GoogleConnectionStatus(revision: 5, state: .ready)
+        let incomplete = try attention(6, reason: "revocation_unknown")
+        let gone = GoogleConnectionStatus(revision: 6, state: .disconnected)
+        let failed = GoogleCopy.disconnectFailed(GoogleCopy.brand)
+        let cases: [(GoogleConnectionFailure, GoogleConnectionStatus, [GoogleConnectionRow.Action], GoogleCopy.Phrase?)] = [
+            (.unavailable, ready, [.disconnect], failed),       // never arrived
+            (.unavailable, incomplete, [.disconnect], nil),     // arrived; only the reply was lost
+            (.invalidResponse, gone, [.connect], nil),          // finished; only the reply was lost
+            (.revisionConflict, GoogleConnectionStatus(revision: 8, state: .ready), [.disconnect], nil),
+            (.accessDenied, gone, [.connect], nil),             // already disconnected elsewhere
+            (.accessDenied, ready, [.disconnect], failed),      // refused, nothing changed
+        ]
+        for (failure, after, actions, line) in cases {
+            let api = PresentationConnectionAPI()
+            api.status = after
+            api.nextDisconnect = .failure(failure)
+            let store = GoogleConnectionStore(client: api)
+            store.bindAccount("@me:atum")
+            await store.disconnectAndSettle(expectedRevision: 5)
+            XCTAssertEqual(api.disconnectExpectedRevisions, [5], "\(failure)")
+            XCTAssertEqual(api.statusCalls, 1, "\(failure)")
+            XCTAssertEqual(store.status, after, "\(failure)")
+            XCTAssertEqual(row(store).actions, actions, "\(failure)")
+            XCTAssertEqual(row(store).failure, line, "\(failure)")
+        }
+    }
+
+    @MainActor
+    func testUnreadableOutcomeOffersOnlyACheck() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        for (readFailure, line) in [(GoogleConnectionFailure.unavailable, GoogleCopy.disconnectUnknown),
+                                    (.accessDenied, GoogleCopy.readFailed)] {
+            let api = PresentationConnectionAPI()
+            api.status = GoogleConnectionStatus(revision: 5, state: .ready, googleEmail: "me@example.com")
+            let store = GoogleConnectionStore(client: api)
+            store.bindAccount("@me:atum")
+            await store.refresh()
+            api.nextStatus = .failure(readFailure)
+            api.nextDisconnect = .failure(GoogleConnectionFailure.unavailable)
+            await store.disconnectAndSettle(expectedRevision: 5)
+            XCTAssertNil(store.status, "the spent revision can't be sent again")
+            XCTAssertEqual(row(store).line, line)
+            XCTAssertEqual(row(store).actions, [.retry])
+        }
+    }
+
+    @MainActor
+    func testReadFailureKeepsTheRowUnlessAccessIsDenied() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        let api = PresentationConnectionAPI()
+        let ready = GoogleConnectionStatus(revision: 5, state: .ready, googleEmail: "me@example.com")
+        api.status = ready
+        let store = GoogleConnectionStore(client: api)
+        store.bindAccount("@me:atum")
+        await store.refresh()
+        api.nextStatus = .failure(GoogleConnectionFailure.unavailable)
+        await store.refresh()
+        XCTAssertEqual(store.status, ready)
+        api.nextStatus = .failure(GoogleConnectionFailure.accessDenied)
+        await store.refresh()
+        XCTAssertNil(store.status)
+        XCTAssertEqual(row(store, attempt: .read).actions, [.retry])
+    }
+
+    @MainActor
+    func testAccountChangeDropsAnUnconfirmedDisconnect() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        let api = PresentationConnectionAPI()
+        let delayed = DelayedOutcome<GoogleDisconnectResponse>()
+        api.delayedDisconnect = delayed
+        let store = GoogleConnectionStore(client: api)
+        store.bindAccount("@first:atum")
+        let task = Task { await store.disconnectAndSettle(expectedRevision: 5) }
+        await delayed.waitUntilStarted()
+        store.bindAccount("@second:atum")
+        delayed.resume(with: .failure(GoogleConnectionFailure.unavailable))
+        await task.value
+        XCTAssertEqual(api.statusCalls, 0)
+        XCTAssertNil(store.status)
+        XCTAssertNil(store.lastError)
+
+        // The same change while the follow-up read is out.
+        api.nextDisconnect = .failure(GoogleConnectionFailure.unavailable)
+        let lateRead = DelayedOutcome<GoogleConnectionStatus>()
+        api.delayedStatus = lateRead
+        let second = Task { await store.disconnectAndSettle(expectedRevision: 5) }
+        await lateRead.waitUntilStarted()
+        store.bindAccount("@third:atum")
+        lateRead.resume(with: .success(GoogleConnectionStatus(revision: 5, state: .ready)))
+        await second.value
+        XCTAssertNil(store.status)
+        XCTAssertNil(store.lastError)
+    }
+
+    @MainActor
+    func testRefusedReconnectCannotReuseAnOldOfferWhenStatusIsUnavailable() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        for failure in [GoogleConnectionFailure.revisionConflict, .accessDenied, .unauthenticated] {
+            let api = PresentationConnectionAPI()
+            let store = GoogleConnectionStore(client: api)
+            store.bindAccount("@me:atum")
+            api.status = try attention(5, reason: "provider_unavailable")
+            await store.refresh()
+            XCTAssertEqual(row(store).actions, [.reconnect, .disconnect])
+            api.nextConnect = .failure(failure)
+            api.nextStatus = .failure(GoogleConnectionFailure.unavailable)
+            do {
+                _ = try await store.beginConnect()
+                XCTFail("expected a refused reconnect")
+            } catch {
+                XCTAssertEqual(error as? GoogleConnectionFailure, failure)
+            }
+            if failure == .revisionConflict { await store.settle(failure, sentAt: 5) }
+            XCTAssertEqual(api.statusCalls, failure == .revisionConflict ? 2 : 1)
+            XCTAssertNil(store.pendingAuthorization)
+            XCTAssertNil(store.status)
+            XCTAssertEqual(row(store, attempt: .connect).actions, [.retry])
+        }
+    }
+
+    @MainActor
+    func testTerminalAuthenticationRefusalDropsCachedDisconnect() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        let api = PresentationConnectionAPI()
+        let store = GoogleConnectionStore(client: api)
+        store.bindAccount("@me:atum")
+        api.status = try attention(5, reason: "revocation_unknown")
+        await store.refresh()
+        api.nextDisconnect = .failure(GoogleConnectionFailure.unauthenticated)
+        await store.disconnectAndSettle(expectedRevision: 5)
+        XCTAssertEqual(api.statusCalls, 1)
+        XCTAssertEqual(api.disconnectExpectedRevisions, [5])
+        XCTAssertEqual(row(store).actions, [.retry])
+        await store.refresh()
+        api.nextStatus = .failure(GoogleConnectionFailure.unauthenticated)
+        await store.refresh()
+        XCTAssertNil(store.status)
+        XCTAssertEqual(row(store, attempt: .read).actions, [.retry])
+    }
+
+    @MainActor
+    func testRefusedConnectShowsTheUnfinishedDisconnect() async throws {
+        guard #available(macOS 14.0, *) else { return }
+        let api = PresentationConnectionAPI()
+        let store = GoogleConnectionStore(client: api)
+        store.bindAccount("@me:atum")
+        api.status = try attention(6, reason: "revocation_unknown")
+        await store.settle(.revisionConflict, sentAt: 5)
+        XCTAssertEqual(row(store, attempt: .connect).actions, [.disconnect])
+        XCTAssertNil(row(store, attempt: .connect).failure)
+        // Nothing moved: the refused tap still says so.
+        await store.settle(.revisionConflict, sentAt: 6)
+        XCTAssertEqual(row(store, attempt: .connect).failure, GoogleCopy.unreachable)
     }
 
     func testCallbackStep() {

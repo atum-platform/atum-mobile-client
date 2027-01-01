@@ -71,6 +71,97 @@ precision, deferred voice cleanup and backup exclusion after cache removal.
 Device memory pressure and actual simulator test counts require runtime
 checks.
 
+Keep `AgentDeskBellUITests` in the iPhone UI shard. Each of the four
+English and Vietnamese light and dark cases runs the desk, export recovery
+and both notification states. Giving each case its own XCTest keeps all
+sixteen launches while applying the per-test time limit to each case.
+
+In the English light case on 87b53c03 the quiet account face dimmed on
+the tap, but the test never found Settings. Keep the single tap and the
+eight-second wait. On failure, compare the first four recorded ring
+changes with the screen recording and accessibility hierarchy. A true
+value means the face registered as open. A following false means it
+closed. An empty list is inconclusive, including when the probe file
+was unavailable. The test still requires the Settings screen itself.
+
+The two-device app-start test gives both devices the same initial empty
+room lookup. They still submit independent rooms and compete for the
+canonical room. This makes the real arbitration and losing-room cleanup
+assertions run even when one task finishes before the other is scheduled.
+Run `swift test --package-path ios -j 2 --filter AppStartTests` for this
+path. A focused Swift 6.4.4 build of the three dependencies and this
+test file passed all 42 app-start tests. Twenty more runs of the
+competing-device case passed with ten rounds each.
+
+The RC3 Swift and Rust rotation test prints up to 120 local events on
+early exit. The test server records elapsed milliseconds, iteration,
+connection number and fixed event names. Look for the last accepted
+connection, TLS state, first byte, request class and send completion.
+Keep payloads, credentials, URLs and headers out of the trace. The
+original timeout, failure and assertions remain in force.
+
+Run the RC3 step in the public client workflow for the complete check.
+An isolated Swift 6 check of the same server on macOS served three
+groups of twelve concurrent loopback version requests. The trace held
+120 events and excluded the test header value, endpoint and path.
+That exercise used HTTP. It cannot explain the earlier iPhone TLS timeout.
+
+In the iPhone About test the recording showed a stationary, fully visible
+row. The test took another ten seconds checking the same row and the
+panel stayed open after the touch. The cause of the missed touch is
+unknown. Stop searching as soon as the row is hittable and reuse it for
+one 0.1 second press. The destination still has to appear within three
+seconds on the first attempt. Check the recording and both screenshots
+in the hosted UI shard for
+`AppSidePanelUITests/testAppManageAboutShowsDeclaredRowsWithTheirHosts`.
+The scripted test still checks row order, declared hosts, omission of the
+held support link and the in-app browser.
+
+Swift 6 type checking against the iOS Simulator XCTest framework passed
+for the test class and both test support files with the launch arguments,
+scenario arguments and accessibility identifiers they use. Run the whole
+UI shard to check the gesture. The local Python checks passed all 111
+repository tests and 27 public boundary tests with
+`python3 -B -m unittest discover -s tests` and
+`python3 -B -m unittest scripts/test_public_guard.py`.
+
+A name enables Create in the new assistant sheet. Show the Cloud terms
+below the name helper, before the optional fields. In the failed Vietnamese
+recording a row below the keyboard could report itself hittable, and all
+six return gestures moved the sheet while leaving its content in place.
+Remove the special drag path. The UI test now enters a unique name and
+checks the order and bounds of the field, terms and Create between the
+navigation bar and keyboard. It still checks the disabled name, retry
+and original setup. Inspect `new-assistant-terms-at-create-vi` in the
+hosted run of
+`HomeShellUITests/testNewAssistantShowsCloudDisclosureAndKeepsTheSameSetupRunning`.
+Check the shelf and large text separately.
+
+`swiftc -parse` passed on the sheet and both changed test files.
+With the iOS Simulator XCTest framework, Swift 6 type checking passed
+for HomeShellUITests, AtumUITestCase, SettingsUITestSupport and
+TranscriptUITestSupport using the app launch arguments and the scenario
+and identifier declarations they reference. The project file passed
+`plutil -lint`, the design lint baseline held, and both Python commands
+above passed again (111 and 27 tests). Hosted UI execution is separate.
+
+### Reaching optional fields with the keyboard visible
+
+On `7e1cd78a` the [Vietnamese assistant test](https://github.com/atum-platform/atum-mobile-client/actions/runs/53103921621)
+entered a name and verified the handle, then failed to find the job field.
+In the result bundle, use `xcrun xcresulttool export attachments` for
+`AssistantsWave3UITests/testNewAssistantHasDesktopsFieldsAndTheHandleFollowsTheName()`.
+Compare the screen recording at 24 and 96 seconds with the touch coordinates
+in the synthesized events. All 24 swipes started on the keyboard at (195, 522)
+and ended at (195, 322). The form stayed still.
+
+Drag inside the form, clear of the text fields. For photo, description and
+job require the whole control to be visible and hittable between Back and
+Create. Keep the keyboard open, check Create's label and never submit.
+Inspect `as3-new-assistant` in the next hosted run. The revised test and
+its three support files passed focused Swift 6 type checking against the
+iOS Simulator XCTest framework.
+
 ## What stays on the build Mac
 
 - TestFlight archive and upload. These need the signing certificate and the

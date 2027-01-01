@@ -358,7 +358,10 @@ final class AppSidePanelUITests: TranscriptUITestCase {
         try XCTSkipIf(isPad, "iPhone sheet")
         let app = launchMoonPanel("pages", manage: "linked", about: "declared")
         let row = element(app, "info.app.about")
-        for _ in 0..<5 where !(row.exists && row.isHittable) { element(app, "info.sheet").swipeUp() }
+        for _ in 0..<5 {
+            if row.exists && row.isHittable { break }
+            element(app, "info.sheet").swipeUp()
+        }
         XCTAssertTrue(row.waitForExistence(timeout: 3), boundedHierarchy(app))
         XCTAssertTrue(row.label.contains("Giới thiệu về Moon"), row.label)
         let pin = element(app, "info.pin")
@@ -367,7 +370,9 @@ final class AppSidePanelUITests: TranscriptUITestCase {
                              "About comes after Settings")
         keepScreenshot("app-manage-about-row-vi", of: app)
 
-        _ = openManageScreen("info.app.about", in: app)
+        // The row is already in reach: one press, with no second search for it.
+        row.press(forDuration: 0.1)
+        XCTAssertTrue(element(app, "info.app.about.screen").waitForExistence(timeout: 3), boundedHierarchy(app))
         XCTAssertTrue(element(app, "info.app.about.description").waitForExistence(timeout: 3), boundedHierarchy(app))
         XCTAssertTrue(app.staticTexts["Ứng dụng mẫu cho phần Giới thiệu."].exists)
         XCTAssertTrue(element(app, "info.app.about.developer").label.contains("Scripted Studio"))

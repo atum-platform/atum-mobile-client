@@ -1285,6 +1285,8 @@ final class AppStartTests: XCTestCase {
         var bot: String
         var unavailable: AppBotStartAnswer.Reason?
         var routeAbsent = false
+        /// The next asks without a room that read the platform before any room was named.
+        var emptyReads = 0
         var calls = [AppBotStartRequest]()
         init(bot: String) { self.bot = bot }
     }
@@ -1319,6 +1321,10 @@ final class AppStartTests: XCTestCase {
             if platform.routeAbsent { return .routeAbsent }
             if let reason = platform.unavailable { return .answer(.unavailable(reason)) }
             guard let proposed = value.roomID else {
+                if platform.emptyReads > 0 {
+                    platform.emptyReads -= 1
+                    return .answer(.create(botUserID: platform.bot))
+                }
                 return .answer(platform.canonical.map { .ready(roomID: $0, botUserID: platform.bot) }
                                ?? .create(botUserID: platform.bot))
             }
@@ -1495,6 +1501,8 @@ final class AppStartTests: XCTestCase {
     func testTwoDevicesStartingTogetherEndWithOneRoom() async throws {
         for _ in 0..<10 {
             let platform = Platform(bot: acmeBot)
+            // Both first asks read before either write, however the tasks are scheduled.
+            platform.emptyReads = 2
             let phone = try device("phone", platform)
             let mac = try device("mac", platform)
             async let first = start(phone)

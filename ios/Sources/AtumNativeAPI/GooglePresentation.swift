@@ -47,6 +47,14 @@ public enum GoogleCopy {
         Phrase("src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.notDone", [name])
     }
 
+    /// "Atum couldn’t confirm the disconnect. Check again to see where it stands."
+    public static let disconnectUnknown = Phrase("src.matrix.app-bots.panel-copy.manageCopy.account.disconnect.unknown")
+
+    /// "Atum couldn’t confirm that Google was told about the disconnect."
+    public static func disconnectIncomplete(_ name: String) -> Phrase {
+        Phrase("src.matrix.app-bots.panel-copy.manageCopy.account.state.cleanupUnconfirmed", [name])
+    }
+
     // MARK: Proposal cards
 
     private static let write = "shared.matrix-google-write-copy.MATRIX_GOOGLE_WRITE_COPY."
@@ -110,7 +118,7 @@ public enum GoogleCopy {
     /// Every fixed key above, for the copy-pin test.
     public static var allFixedPhrases: [Phrase] {
         [google, connected, needsAttention, checking, notConnected, revoking, connect, reconnect, disconnect,
-         confirmDisconnect, cancel, tryAgain, readFailed, unreachable,
+         confirmDisconnect, cancel, tryAgain, readFailed, unreachable, disconnectUnknown,
          approve, decline, approving, declining, approved, declined, changed, closed, superseded, retry,
          showMore, showLess, sendEmail, createDraft, updateDraft, createEvent, updateEvent, createLabel,
          to, cc, bcc, subject, attachments, forwarded, inReplyTo, title, start, end, location, quote,
@@ -181,9 +189,15 @@ public enum GoogleConnectionPresentation {
         }
         guard let status else {
             if let error, !isLoading, !isConnecting {
-                // Connect can fail before any status loaded; Try again reads first.
-                let failure = lastAttempt == .connect && error != .unauthenticated
-                    ? GoogleCopy.unreachable : GoogleCopy.readFailed
+                // Connect can fail before any status loaded, and a disconnect can
+                // end with none; Try again reads first.
+                let failure: GoogleCopy.Phrase
+                switch (error, lastAttempt) {
+                case (.unauthenticated, _), (.accessDenied, _): failure = GoogleCopy.readFailed
+                case (_, .connect?): failure = GoogleCopy.unreachable
+                case (_, .disconnect?): failure = GoogleCopy.disconnectUnknown
+                default: failure = GoogleCopy.readFailed
+                }
                 return GoogleConnectionRow(phase: .readFailed, line: failure, email: nil, status: nil,
                                            actions: [.retry], busy: false, failure: nil)
             }
@@ -203,7 +217,8 @@ public enum GoogleConnectionPresentation {
             // An additive server state is offered the same way back as attention.
             phase = .attention
             statusWord = GoogleCopy.needsAttention
-            actions = [.reconnect, .disconnect]
+            // An unconfirmed disconnect can only be finished, not connected over.
+            actions = status.disconnectIncomplete ? [.disconnect] : [.reconnect, .disconnect]
         case .disconnected, .authorizationRequired:
             phase = .notConnected
             statusWord = nil
@@ -217,7 +232,10 @@ public enum GoogleConnectionPresentation {
         let failure: GoogleCopy.Phrase?
         switch (error, lastAttempt) {
         case (nil, _): failure = nil
-        case (_?, .disconnect?): failure = GoogleCopy.disconnectFailed(GoogleCopy.brand)
+        // "Still shows as connected" is only true while it does.
+        case (_?, .disconnect?) where phase == .notConnected: failure = nil
+        case (_?, .disconnect?) where !status.disconnectIncomplete:
+            failure = GoogleCopy.disconnectFailed(GoogleCopy.brand)
         case (_?, .read?): failure = GoogleCopy.readFailed
         case (_?, _): failure = GoogleCopy.unreachable
         }
@@ -231,6 +249,8 @@ public enum GoogleConnectionPresentation {
     private static func lineFor(_ status: GoogleConnectionStatus?) -> GoogleCopy.Phrase {
         switch status?.state {
         case .ready?: GoogleCopy.connected
+        case .attention? where status?.disconnectIncomplete == true:
+            GoogleCopy.disconnectIncomplete(GoogleCopy.brand)
         case .attention?, .unknown?: GoogleCopy.needsAttention
         case .revoking?: GoogleCopy.revoking
         case .disconnected?, .authorizationRequired?: GoogleCopy.notConnected
