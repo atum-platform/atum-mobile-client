@@ -85,6 +85,19 @@ path. A focused Swift 6.4.4 build of the three dependencies and this
 test file passed all 42 app-start tests. Twenty more runs of the
 competing-device case passed with ten rounds each.
 
+The RC3 Swift and Rust rotation test prints up to 120 local events on
+early exit. The test server records elapsed milliseconds, iteration,
+connection number and fixed event names. Look for the last accepted
+connection, TLS state, first byte, request class and send completion.
+Keep payloads, credentials, URLs and headers out of the trace. The
+original timeout, failure and assertions remain in force.
+
+Run the RC3 step in the public client workflow for the complete check.
+An isolated Swift 6 check of the same server on macOS served three
+groups of twelve concurrent loopback version requests. The trace held
+120 events and excluded the test header value, endpoint and path.
+That exercise used HTTP. It cannot explain the earlier iPhone TLS timeout.
+
 ## What stays on the build Mac
 
 - TestFlight archive and upload. These need the signing certificate and the
