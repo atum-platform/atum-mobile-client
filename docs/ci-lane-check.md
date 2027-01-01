@@ -145,6 +145,23 @@ and identifier declarations they reference. The project file passed
 `plutil -lint`, the design lint baseline held, and both Python commands
 above passed again (111 and 27 tests). Hosted UI execution is separate.
 
+### Reaching optional fields with the keyboard visible
+
+On `7e1cd78a` the [Vietnamese assistant test](https://github.com/atum-platform/atum-mobile-client/actions/runs/53103921621)
+entered a name and verified the handle, then failed to find the job field.
+In the result bundle, use `xcrun xcresulttool export attachments` for
+`AssistantsWave3UITests/testNewAssistantHasDesktopsFieldsAndTheHandleFollowsTheName()`.
+Compare the screen recording at 24 and 96 seconds with the touch coordinates
+in the synthesized events. All 24 swipes started on the keyboard at (195, 522)
+and ended at (195, 322). The form stayed still.
+
+Drag inside the form, clear of the text fields. For photo, description and
+job require the whole control to be visible and hittable between Back and
+Create. Keep the keyboard open, check Create's label and never submit.
+Inspect `as3-new-assistant` in the next hosted run. The revised test and
+its three support files passed focused Swift 6 type checking against the
+iOS Simulator XCTest framework.
+
 ## What stays on the build Mac
 
 - TestFlight archive and upload. These need the signing certificate and the

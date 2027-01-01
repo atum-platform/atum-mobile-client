@@ -34,6 +34,44 @@ final class AssistantsWave3UITests: TranscriptUITestCase {
         for _ in 0..<attempts where !(target.exists && target.isHittable) { app.swipeUp() }
     }
 
+    /// Scrolls the New assistant form until `field` is whole inside `rows`, the
+    /// heights between the sheet's Back and the pinned Create. `app.swipeUp()`
+    /// cannot do it with the keyboard up: on a 390x844 phone it ran from y 522
+    /// to 322, so it began on the keyboard and the form never moved. Each drag
+    /// here begins in the form, clear of its text fields, and is only as long
+    /// as it takes to bring `field` to the middle.
+    @MainActor
+    private func revealFormField(_ field: XCUIElement, in app: XCUIApplication, rows: ClosedRange<CGFloat>) -> Bool {
+        func visible() -> Bool {
+            guard field.exists, field.isHittable else { return false }
+            let frame = field.frame
+            return frame.minY >= rows.lowerBound && frame.maxY <= rows.upperBound
+        }
+        let inputs = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", [
+            "home.newAssistant.name", "home.newAssistant.handle", "home.newAssistant.who", "home.newAssistant.job",
+        ]))
+        let top = rows.lowerBound + 16, bottom = rows.upperBound - 16
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let x = app.frame.midX
+        for _ in 0..<3 {
+            if visible() { return true }
+            // A row below the screen is not built yet: a full drag toward it.
+            let offset = field.exists ? field.frame.midY - (top + bottom) / 2 : bottom - top
+            let taken = inputs.allElementsBoundByIndex.map { $0.frame.insetBy(dx: 0, dy: -16) }
+            let clear = stride(from: top, through: bottom, by: 8).filter { y in
+                !taken.contains { $0.minY <= y && y <= $0.maxY }
+            }
+            guard let start = offset > 0 ? clear.last : clear.first else { return false }
+            let travel = offset > 0 ? min(offset, start - top) : min(-offset, bottom - start)
+            guard travel > 24 else { return false }
+            let end = offset > 0 ? start - travel : start + travel
+            origin.withOffset(CGVector(dx: x, dy: start))
+                .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: x, dy: end)),
+                       withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        return visible()
+    }
+
     // MARK: AS-3
 
     @MainActor
@@ -50,13 +88,23 @@ final class AssistantsWave3UITests: TranscriptUITestCase {
         XCTAssertTrue(status.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["@tiep_thi_bot còn trống."].waitForExistence(timeout: 3)
                       || (status.label.contains("tiep_thi_bot")), "no available line: \(status.label)")
-        for id in ["home.newAssistant.photo", "home.newAssistant.who", "home.newAssistant.job"] {
-            let field = element(app, id)
-            scrollTo(field, in: app)
-            XCTAssertTrue(field.exists, "missing \(id)")
+        // The keyboard stays up: every field must still scroll into view above Create.
+        let keyboard = app.keyboards.firstMatch
+        let back = app.navigationBars.buttons.matching(identifier: "BackButton").firstMatch
+        let create = app.buttons.matching(identifier: "home.newAssistant.create").firstMatch
+        guard keyboard.exists, back.exists, create.exists else {
+            return XCTFail("no keyboard, Back or Create: \(boundedHierarchy(app))")
         }
+        // Create's pinned bar starts 10 pt above the button.
+        let top = back.frame.maxY, bottom = min(create.frame.minY - 10, keyboard.frame.minY)
+        guard bottom - top > 120 else { return XCTFail("no room for the form: \(top) to \(bottom)") }
+        for id in ["home.newAssistant.photo", "home.newAssistant.who", "home.newAssistant.job"] {
+            XCTAssertTrue(revealFormField(element(app, id), in: app, rows: top...bottom),
+                          "\(id) does not scroll into view: \(boundedHierarchy(app))")
+        }
+        XCTAssertTrue(keyboard.exists, "the keyboard left while scrolling")
         keepScreenshot("as3-new-assistant", of: app)
-        assertPrimaryLabelIsReadable(app.buttons.matching(identifier: "home.newAssistant.create").firstMatch, in: app)
+        assertPrimaryLabelIsReadable(create, in: app)
     }
 
     /// A solid ink button must draw its words in a contrasting colour: some
